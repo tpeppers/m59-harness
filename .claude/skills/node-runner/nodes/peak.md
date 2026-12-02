@@ -1,5 +1,21 @@
 # Seafarer's Peak — room 515, r20c17
 
+## 2026-12-01: normal-entry room traversal verified on the current controller
+
+A current quiet native run started at the normal room-local entrance r50c31,
+reached r20c17 through the two independently declared running falls, and walked
+back to r50c31 in **141,974ms**, with sampled **36HP** and the native baseline
+restored. No node activation, monster survival or ordinary town approach is
+claimed. The broad NavMesh rollout was reverted; this run uses the existing
+checked rail/native movement controllers. The two fall declarations retain
+their historical exact-landing evidence and pass current timed-motion proof.
+
+See the sanitized current receipt in
+`docs/reproductions/mana-node-movement-2026-12-01.json` and historical flight
+proofs in `docs/reproductions/peak-falls-2026-11-12.json`. This supersedes the
+old normal-boarding uncertainty below, without promoting acquisition/circuit
+status.
+
 ## 2026-10-06: upper-stair section verified; normal boarding still missing
 
 A quiet native character started at an **authored high staircase point**, client

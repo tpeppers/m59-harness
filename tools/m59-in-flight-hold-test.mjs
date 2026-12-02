@@ -27,6 +27,7 @@ const ok = (what, cond) => {
 function harness() {
   const calls = [], notes = [];
   const ap = Object.create(Autopilot.prototype);
+  ap.s = {};
   for (const stage of PASS_STAGES) ap[stage] = async () => { calls.push(stage); return CONTINUE; };
   ap.note = (what, detail) => notes.push({ what, detail });
   ap.tally = {};

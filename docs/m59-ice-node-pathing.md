@@ -1,5 +1,23 @@
 # Ice Caves node pathing, 2026-10-06
 
+## 2026-12-01: current controller and separate external window trial
+
+The current specialized controller completed an authored normal entrance
+r46c25 -> chamber r25c20 -> entrance r46c25 run in **176,986ms**, with sampled
+**36HP** and native baseline restoration. Both door operations and movement
+used the existing native controllers. This is room-local quiet movement evidence.
+
+A separate authored chamber-side trial simulated the external Yeti event
+through maintenance, then used actual native gate motion and activation to
+receive the distinctive **melded** verdict at r25c22. It does not prove Yeti
+combat, a first-time max-mana/node-bit grant, or a complete acquisition circuit.
+Closed-gate r25c21 is native-model legal and inside the normal node's +/-2
+activation box; closed-gate activation itself has not been tested.
+
+The public whitelist projection and provenance limitations are in
+[the current node evidence](reproductions/mana-node-movement-2026-12-01.json).
+The historical trials below retain their own scene and code scopes.
+
 Goal: enter room 750 from Druid Hills, reach **r25c20 in the main chamber**,
 and return to the entry at **r46c25**, without killing the yeti or activating the
 stone. The stone is r25c23; reaching a nearby square outside the chamber does not

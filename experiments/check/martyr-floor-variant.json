@@ -1,0 +1,19 @@
+{
+  "format": "m59-floor-variant-evidence/1",
+  "room": 47,
+  "rooFile": "canyons2.roo",
+  "predicateVersion": 7,
+  "baseline_matches": true,
+  "state": "sector1@340",
+  "sectors": [
+    {
+      "id": 1,
+      "index": 63,
+      "floor": 5440
+    }
+  ],
+  "maskSha256": "e47557cc71b490e5365ac954e9ecb9164488944beff19b0cce5f10387f9ede22",
+  "otherRoomsUnchanged": true,
+  "source": "kod/object/active/holder/room/monsroom/objroom/canyon2.kod:118-125 FirstUserEntered",
+  "command": "bakeRoomDoors(47,loadMap().rooms[47].rooFile,[[{sector:1,height:340}]],{baselineMask:table.rooms[47].stepMask})"
+}

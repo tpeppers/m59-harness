@@ -523,6 +523,119 @@
    "observed_by": "offline only, 2026-11-04: proveDeclaredJump (tools/m59-declared-jump.mjs, LIVE_FALL_TRACE) PROVED at stand points, drop 384, air span 1556/2204, 400 ms. NOT YET WALKED BY A BOT; the operator patrols this cave by hand and his loop enters the pocket on the r50c34 -> r23c53 leg. The first patrol lap writes a jump-outcomes row; remove this entry if it does not land.",
    "part_of_cycle": true,
    "note": "The way INTO the Icky Cave pocket (rows 17-34, cols 45-56) that holds two of the room's generators, which every mover check called one-way: from the 1280 shelf at r36c46 run north over the row-35 trench (floor 0) and land on the 896 ramp foot at r34c46, which climbs to the 1500-1900 plateau round r23c53. geo.path already planned exactly this edge as an auto-detected fall; the bake dropped it because an undeclared fall is not a step (walksOnTheMover), which is why 50,34>23,53 had reach 1 and no route. The way out is the ordinary drop at the pocket edge (23,53>35,58 is baked). Siblings r36c45->r34c46 and r37c46->r34c46 also prove; r36c46 is declared because it is the one geo.path chose."
+  },
+  {
+   "room": 47,
+   "room_name": "Martyr's Battleground",
+   "from": {
+    "row": 31,
+    "col": 56
+   },
+   "to": {
+    "row": 31,
+    "col": 57
+   },
+   "from_fine": {
+    "x": 56576,
+    "y": 30976
+   },
+   "to_fine": {
+    "x": 57344,
+    "y": 30720
+   },
+   "kind": "fall",
+   "requires": {
+    "running": true
+   },
+   "part_of_cycle": false,
+   "observed_by": "Owned isolated native quiet lab, 2026-12-01. Exact takeoff CLIENT x56576/y30976 at floor6400 and exact landing x57344/y30720 at floor5920 confirmed by the server, then walked to the observed return portal and entered Hermits Hut room37. Source-controlled external puzzle opening, quiet rooms, baseline restored. See docs/reproductions/mana-node-movement-2026-12-01.json.",
+   "evidence": {
+    "source": "docs/reproductions/mana-node-movement-2026-12-01.json",
+    "native_observed": true,
+    "exact_takeoff": true,
+    "exact_landing": true,
+    "baseline_restored": true,
+    "scope": "The north-to-portal tail was a separate native trial from the exactly matched landing of the source south wrap. No combat or meld/acquisition proof."
+   },
+   "note": "One-way transfer into the Stonehenge component used by the Martyr return circuit. Walk from the node to the native south boundary wrap, observe its reset to r1c28, then walk to this takeoff. Canyon2.FirstUserEntered opens floor sector1 to340 earlier in the approach. Continue to the observed portal at r25c61 for the normal return to Hermits Hut37. The fall itself does not depend on floor sector1."
+  },
+  {
+   "room": 599,
+   "room_name": "Ukgoth, Holy Land of Trolls",
+   "from": {
+    "row": 31,
+    "col": 56
+   },
+   "to": {
+    "row": 31,
+    "col": 57
+   },
+   "from_fine": {
+    "x": 56576,
+    "y": 30976
+   },
+   "to_fine": {
+    "x": 57344,
+    "y": 30720
+   },
+   "kind": "fall",
+   "requires": {
+    "running": true
+   },
+   "observed_by": "2026-12-01 owned isolated native quiet lab. Normal eastern arrival to Stonehenge approach with sector 1 held at 340. Confirmed exact landing x57344/y30720 on floor 5920 and node endpoint on floor 5824. Baseline restored. See docs/reproductions/mana-node-movement-2026-12-01.json.",
+   "note": "One-way transfer into the Stonehenge component. The relic floor must be crossed earlier on the approach; the fall itself is independent of that floor."
+  },
+  {
+   "room": 515,
+   "room_name": "Seafarer's Peak",
+   "from": {
+    "row": 22,
+    "col": 10
+   },
+   "to": {
+    "row": 24,
+    "col": 8
+   },
+   "from_fine": {
+    "x": 9600,
+    "y": 21712
+   },
+   "to_fine": {
+    "x": 7264,
+    "y": 24224
+   },
+   "kind": "fall",
+   "requires": {
+    "running": true
+   },
+   "observed_by": "Owned isolated native quiet lab, 2026-11-12: two independent takeoff-only trials plus two complete normal-entrance-to-node-and-walking-return trials. Fresh server reads confirmed exact landing XY and floor 8064 from takeoff floor 8896. Native baseline restored after every trial. See docs/reproductions/peak-falls-2026-11-12.json.",
+   "note": "One-way boarding from the normal entrance component toward the western upper stairs. Walk to CLIENT x5824/y24000, then follow the separately declared upper fall. Quiet movement evidence; no combat, activation, acquisition or circuit promotion. Current post-revert normal-entry/node/return native trial also passed on 2026-12-01; see docs/reproductions/mana-node-movement-2026-12-01.json."
+  },
+  {
+   "room": 515,
+   "room_name": "Seafarer's Peak",
+   "from": {
+    "row": 25,
+    "col": 8
+   },
+   "to": {
+    "row": 23,
+    "col": 10
+   },
+   "from_fine": {
+    "x": 7952,
+    "y": 25584
+   },
+   "to_fine": {
+    "x": 10128,
+    "y": 23408
+   },
+   "kind": "fall",
+   "requires": {
+    "running": true
+   },
+   "observed_by": "Owned isolated native quiet lab, 2026-11-12: both complete normal-entrance-to-node-and-walking-return trials confirmed exact landing XY and floor 10080 from takeoff floor 11136. Node footing x16768/y19840 on floor 11104 also confirmed exactly; walking return reached the entrance floor 5056 within 23 CLIENT units. Native baseline restored. See docs/reproductions/peak-falls-2026-11-12.json. Earlier upper-section native proof is recorded in docs/m59-vale-peak-node-pathing.md.",
+   "note": "One way, after walking the upper stairs. Continue on foot to r20c17; return to r50c31 uses ordinary walking and does not reverse either fall. Quiet movement evidence only. Current post-revert native round-trip evidence: docs/reproductions/mana-node-movement-2026-12-01.json."
   }
  ]
 }

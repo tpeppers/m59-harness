@@ -73,7 +73,7 @@ export function createRailObserver({fleet,agent,discover=()=>discoverRailKeepers
  // ambiguous and is never retried here.
  observe.action=async(name,args,{timeoutMs=660000}={})=>{
   if(!keeper)await observe();
-  const own=args?.origin?.source==='fleetscript'&&['walk_rail','walk_fine','walk_to','walk','step','jump'].includes(name);
+  const own=args?.origin?.source==='fleetscript'&&['walk_rail','walk_fine','walk_to','walk','step','jump','node_route','ice_node_route'].includes(name);
   const walks=own?(globalThis.__m59OwnWalks??=new Map()):null,previous=walks?.get(agent),until=now()+timeoutMs;
   if(walks)walks.set(agent,Math.max(previous??0,until));
   let evidence;

@@ -1,0 +1,245 @@
+{
+  "format": "m59-ukgoth-gate-diagnostic/1",
+  "created": "2026-12-01T23:57:28.637Z",
+  "candidate": {
+    "fromFine": {
+      "x": 56576,
+      "y": 30976
+    },
+    "toFine": {
+      "x": 57344,
+      "y": 30720
+    },
+    "model_proof": {
+      "model_proved": true,
+      "reason": null,
+      "from_floor_client": 6400,
+      "to_floor_client": 5920,
+      "span_client": 809.5430810031062,
+      "max_span_client": 2369.1186760102687,
+      "chord_span_client": 809.5430810031052,
+      "air_phases": [
+        {
+          "leave": {
+            "x": 56576,
+            "y": 30976
+          },
+          "touch": {
+            "x": 57344,
+            "y": 30719.999999999996
+          },
+          "drop": 480,
+          "span": 810,
+          "max_span": 2369,
+          "air_ms": 336
+        }
+      ],
+      "trace": {
+        "available": true,
+        "x": 57344,
+        "y": 30719.999999999996,
+        "moved": true,
+        "arrived": true,
+        "blocked": false,
+        "slid": false,
+        "reason": null,
+        "motionZ": {
+          "min": 5920,
+          "max": 5920
+        },
+        "destinationFloor": 5920,
+        "fall_motion": {
+          "dt": 16,
+          "elapsed_ms": 352,
+          "waited_ms": 192
+        }
+      },
+      "from_wire": {
+        "ok": true,
+        "protocol": {
+          "x": 3600,
+          "y": 2000
+        },
+        "client": {
+          "x": 56576,
+          "y": 30976
+        },
+        "floor": 6400,
+        "wanted": 6400,
+        "distance": 0
+      },
+      "to_wire": {
+        "ok": true,
+        "protocol": {
+          "x": 3648,
+          "y": 1984
+        },
+        "client": {
+          "x": 57344,
+          "y": 30720
+        },
+        "floor": 5920,
+        "wanted": 5920,
+        "distance": 0
+      },
+      "wire_trace": {
+        "available": true,
+        "x": 57344,
+        "y": 30719.999999999996,
+        "moved": true,
+        "arrived": true,
+        "blocked": false,
+        "slid": false,
+        "reason": null,
+        "motionZ": {
+          "min": 5920,
+          "max": 5920
+        },
+        "destinationFloor": 5920,
+        "fall_motion": {
+          "dt": 16,
+          "elapsed_ms": 352,
+          "waited_ms": 192
+        }
+      }
+    }
+  },
+  "sector": 1,
+  "closedHeightKod": 440,
+  "openHeightKod": 340,
+  "animationSpeedKodPerSecond": 16,
+  "timerMs": 10000,
+  "fullyLoweredAfterMs": 6250,
+  "lastClosedSideIndex": 2447,
+  "firstClearSideIndex": 2463,
+  "stage": {
+    "x": 43456,
+    "y": 49344
+  },
+  "clear": {
+    "x": 43776,
+    "y": 48320
+  },
+  "windowWaypoints": [
+    {
+      "x": 43456,
+      "y": 49344
+    },
+    {
+      "x": 43520,
+      "y": 49280
+    },
+    {
+      "x": 43584,
+      "y": 49216
+    },
+    {
+      "x": 43648,
+      "y": 49152
+    },
+    {
+      "x": 43712,
+      "y": 49088
+    },
+    {
+      "x": 43776,
+      "y": 49024
+    },
+    {
+      "x": 43776,
+      "y": 48960
+    },
+    {
+      "x": 43776,
+      "y": 48896
+    },
+    {
+      "x": 43776,
+      "y": 48832
+    },
+    {
+      "x": 43776,
+      "y": 48768
+    },
+    {
+      "x": 43776,
+      "y": 48704
+    },
+    {
+      "x": 43776,
+      "y": 48640
+    },
+    {
+      "x": 43776,
+      "y": 48576
+    },
+    {
+      "x": 43776,
+      "y": 48512
+    },
+    {
+      "x": 43776,
+      "y": 48448
+    },
+    {
+      "x": 43776,
+      "y": 48384
+    },
+    {
+      "x": 43776,
+      "y": 48320
+    }
+  ],
+  "windowSteps": 16,
+  "windowDistanceClient": 1156.5483399593904,
+  "remainingToFallSteps": 271,
+  "closedBeforeProved": true,
+  "closedAfterProved": true,
+  "frozenHeightChecks": [
+    {
+      "height": 356,
+      "proved": false,
+      "failed": [
+        2448,
+        2449,
+        2450,
+        2451,
+        2452,
+        2453
+      ]
+    },
+    {
+      "height": 355,
+      "proved": false,
+      "failed": [
+        2448,
+        2449,
+        2450,
+        2451,
+        2452,
+        2453
+      ]
+    },
+    {
+      "height": 354,
+      "proved": true,
+      "failed": []
+    },
+    {
+      "height": 353,
+      "proved": true,
+      "failed": []
+    },
+    {
+      "height": 352,
+      "proved": true,
+      "failed": []
+    },
+    {
+      "height": 340,
+      "proved": true,
+      "failed": []
+    }
+  ],
+  "scope": "Frozen-height collision and closed-side split only. Native timed opening/crossing/closure not yet observed."
+}

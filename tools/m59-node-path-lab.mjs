@@ -16,8 +16,9 @@ import {doorsFor} from './m59-doorplan.mjs';
 import {protocolToClient} from './m59-finepos.mjs';
 import {quantizeRailPoint,landingCheck} from './m59-railfollow.mjs';
 import {parseNodeSquare,auditNodeWalk} from './m59-node-route-audit.mjs';
+import {runIceNodeRoute} from './m59-ice-node-route.mjs';
 const args=process.argv.slice(2),has=n=>args.includes('--'+n),flag=n=>args[args.indexOf('--'+n)+1];
-if(has('help')){console.log('Explicit --config FILE --scene FILE --to rNcM --out DIR; optional --via rNcM --door --return rNcM --horizon-ms N --quiet --candidate-jumps 1..3 --travel-to ROOM --return-town ROOM --quiet-rooms 521,522');process.exit(0);}
+if(has('help')){console.log('Explicit --config FILE --scene FILE --to rNcM --out DIR; optional --via rNcM --door --return rNcM --horizon-ms N --quiet --candidate-jumps 1..3 --travel-to ROOM --return-town ROOM --quiet-rooms 521,522 --ice-route --objective NODE');process.exit(0);}
 for(const n of ['config','scene','to','out'])if(!has(n))throw Error('--'+n+' required');
 const scene=JSON.parse(readFileSync(flag('scene'),'utf8')),goal=parseNodeSquare(flag('to')),
   via=has('via')?parseNodeSquare(flag('via')):null,back=has('return')?parseNodeSquare(flag('return')):null;
@@ -35,7 +36,7 @@ const out=resolve(flag('out'));mkdirSync(out,{recursive:true});
 const receipt={format:'m59-node-path-lab/1',at:new Date().toISOString(),goal,via,return_to:back,travel_to:travelTo,return_town:returnTown,quiet_extra_rooms:quietExtraRooms,quiet:has('quiet'),candidate_jumps:candidateJumps,scope:travelTo!=null?'Connected authored town start, ordinary Session.travel, then checked room-local spawn-location approach; quiet planned rooms do not prove monster survival or acquisition.':'Authored start to target; a partial high-start trial does not prove entrance access or acquisition.',legs:[],poses:[],finished:false};
 let adapter,timer,result,active,aborted=false;
 try{
-  if(travelTo!=null){
+  if(travelTo!=null||has('ice-route')||has('objective')){
     const config=JSON.parse(readFileSync(flag('config'),'utf8')),
       roster=JSON.parse(readFileSync(resolve(resolve(flag('config'),'..'),config.fleet_file),'utf8'));
     if(Number(roster[config.agent]?.credentials?.port)!==17959)throw Error('connected node trial requires the isolated 17959 lab');
@@ -149,6 +150,22 @@ try{
         receipt.start={room,row:s.client.self.row,col:s.client.self.col};
         if(travelTo!=null){const r=await journey(travelTo,'outbound_journey');if(!r.arrived)return r;
           room=Number(s.world.room.num);receipt.connected_entry={room,row:s.client.self.row,col:s.client.self.col,x:s.client.self.x,y:s.client.self.y};}
+        if(has('ice-route')||has('objective')){
+          const key=has('objective')?flag('objective'):'ice';
+          const runner=key==='ice'?runIceNodeRoute:(await import('./m59-node-acquire.mjs')).runNodeRoute;
+          const trial=mode=>runner(s,{node:key,mode,maxMs:horizonMs-(Date.now()-began),isInterrupted:()=>aborted,maxPlanningMs:10000});
+          receipt.approach=await trial('approach');
+          const logRoute=(label,r)=>console.log(JSON.stringify({label,node:key,arrived:r.arrived,status:r.status,reason:r.reason,position:r.position}));
+          logRoute('objective-approach',receipt.approach);
+          if(!receipt.approach.arrived)return receipt.approach;
+          if(back){
+            receipt.return=await trial('return');
+            logRoute('objective-return',receipt.return);
+            if(!receipt.return.arrived)return receipt.return;
+          }
+          if(returnTown!=null){const r=await journey(returnTown,'return_journey');if(!r.arrived)return r;}
+          return {arrived:true,approach_verified:true,return_verified:back?true:null,start_room:receipt.start.room,end_room:s.world.room.num};
+        }
         if(via){const r=await walk(via,'door-approach');receipt.staging=r;if(!r.arrived)return r;}
         let prepared=null;
         if(has('door')){const opened=await openFor(goal,'door');if(!opened.ok)return {arrived:false,reason:opened.reason};prepared=opened.prepared;}
