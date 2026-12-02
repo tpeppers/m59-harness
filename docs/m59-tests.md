@@ -1,5 +1,20 @@
 # The offline test suites, and what each one pins
 
+`m59-node-objectives-test.mjs` checks all thirteen source objectives, exact
+location/range semantics, guest and existing-Underworld boundaries, observed
+karma eligibility and access windows. `m59-peak-falls-test.mjs` preserves two
+historically native-verified falls and re-proves their current timed motion.
+`m59-node-acquire-test.mjs` checks the bounded native worker, reused rails,
+ordinary fallback and guarded activation. `m59-node-evidence-test.mjs` guards
+public evidence projection against private identity and credential leakage.
+These are part of the movement suite; see [node objectives](m59-node-objectives.md).
+The optional `m59-node-objective-acceptance.mjs` uses the actual worker and
+controller rails with independent native/wire/goal audits. Its report keeps
+controller sequences and unresolved prerequisites explicit, and records source
+and rail-book hashes. It opens no game connection. Exit1 indicates a failed
+positive/negative control or changed inputs; exit2 indicates explicitly
+unresolved/controller-only scope, rather than silently counting it as success.
+
 `m59-pilot-watch-test.mjs` (35) pins the watcher: the keeper the broker attaches to a person's
 proxied connection so reads stay live while they play (docs/m59-plan-tab.md, "Live reads while you
 play"). It runs on the wire against the same lockstep fake server as the spectate suite, and checks

@@ -443,7 +443,8 @@ export function drift({ kodRoot = KOD_ROOT, map = null } = {}) {
   // The first version reported the runner as `has 0 — MISSING every room` the moment it was
   // fixed to read STONES, which is the differ punishing the repair it exists to prompt.
   const reads = (src) => /from '\.\/m59-stones\.mjs'/.test(src) ||
-                         /from '\.\.\/m59-stones\.mjs'/.test(src);
+                         /from '\.\.\/m59-stones\.mjs'/.test(src) ||
+                         /from ['\"]\.\.?\/m59-node-objectives\.mjs['\"]/.test(src);
   const errand = nodesFromFleetscript(errandSrc);
   const runner = nodesFromRunner(runnerSrc);
   // And THIS file's table, which is the one everything else should be reading. Checked against

@@ -1,0 +1,999 @@
+{
+  "format": "m59-node-movement-evidence/1",
+  "created": "2026-12-02T00:35:20.158Z",
+  "scope": "Explicitly separated owned quiet native movement, simulated external windows and frozen-state sections. No ordinary-server survivability or all-thirteen acquisition/circuit claim.",
+  "completedReceiptsOnly": true,
+  "martyr": {
+    "status": "split-native-sections-exact-join",
+    "connectedSingleRunVerified": false,
+    "movementSegmentsVerified": true,
+    "phaseReceiptSha256": [
+      "33319987eb3ac1dca53458ad65fea37b494ccbdb71eefba80d7d6466aa742ca8",
+      "ac8c0ceded112c5c17bcf68c6ecc3de2080aa3222ed37f7a9a1ca34cfd1ee526"
+    ],
+    "join": {
+      "observed": {
+        "room": 47,
+        "units": "protocol64/square",
+        "row": 1,
+        "col": 28,
+        "x": 1824,
+        "y": 96,
+        "client": {
+          "x": 28160,
+          "y": 512
+        },
+        "floorClient": 6144,
+        "predicted": false
+      },
+      "authored": {
+        "room": 47,
+        "units": "protocol64/square",
+        "row": 1,
+        "col": 28,
+        "x": 1824,
+        "y": 96,
+        "client": {
+          "x": 28160,
+          "y": 512
+        },
+        "floorClient": 6144
+      },
+      "exact": true
+    },
+    "externalPuzzleConditionSimulated": true,
+    "nodeAcquisitionVerified": false,
+    "final": {
+      "room": 37,
+      "units": "protocol64/square",
+      "row": 5,
+      "col": 4,
+      "x": 288,
+      "y": 352,
+      "client": {
+        "x": 3584,
+        "y": 4608
+      },
+      "floorClient": 0,
+      "predicted": false
+    }
+  },
+  "trials": [
+    {
+      "kind": "ice-movement",
+      "receiptSha256": "ae1f2a30a9b53681f8b8541d60b656739750aa7f2f9c6a9b6f6bc0aeddc8a203",
+      "driverSha256": null,
+      "at": "2026-12-01T23:49:50.773Z",
+      "baselineRestored": true,
+      "scope": "Owned quiet room-local authored entrance approach and return; no ordinary world entry, combat or node acquisition claimed",
+      "quiet": true,
+      "finished": true,
+      "elapsedMs": 176986,
+      "verified": {
+        "arrived": true,
+        "approach_verified": true,
+        "return_verified": true,
+        "start_room": 750,
+        "end_room": 750
+      },
+      "start": {
+        "room": 750,
+        "row": 46,
+        "col": 25,
+        "sample": {
+          "units": "protocol64/square",
+          "room": 750,
+          "row": 46,
+          "col": 25,
+          "x": 1632,
+          "y": 2976,
+          "client": {
+            "x": 25088,
+            "y": 46592
+          },
+          "floorClient": 7424
+        }
+      },
+      "approach": {
+        "arrived": true,
+        "status": "approached",
+        "position": {
+          "units": "protocol64/square",
+          "room": 750,
+          "row": 25,
+          "col": 20,
+          "x": 1280,
+          "y": 1601,
+          "client": {
+            "x": 19456,
+            "y": 24592
+          },
+          "floorClient": 6080
+        }
+      },
+      "return": {
+        "arrived": true,
+        "status": "returned",
+        "position": {
+          "units": "protocol64/square",
+          "room": 750,
+          "row": 46,
+          "col": 25,
+          "x": 1608,
+          "y": 2976,
+          "client": {
+            "x": 24704,
+            "y": 46592
+          },
+          "floorClient": 7424
+        }
+      },
+      "sampledHealth": {
+        "count": 348,
+        "min": 36,
+        "max": 36
+      },
+      "server": {
+        "image_id": "sha256:1f6d74022530f07c8a69f8f6944d59adcb8e2275f60f435b91ec2e8d3612bd36",
+        "source_commit": "1fb1f51478d14a2a7fa37a2bb5899899c0115c44",
+        "patch_sha256": "ab79891bfe2243a606ba8b63bbe28bbf4a883aba17f0519381e1df6839758938",
+        "temporary_account_delete": "v1"
+      },
+      "harness": {
+        "commit": "f899f121294f2016580e791fbe69c10bdc0959b1",
+        "source_sha256": "4741e3a3d5f77c2d7bd142bd23be93b42c8802ea3a3eb65069652d0a5f60ea49",
+        "dirty": true,
+        "node": "v25.2.1"
+      },
+      "movementEvents": [],
+      "returnEvents": []
+    },
+    {
+      "kind": "peak-movement",
+      "receiptSha256": "a672342236c421816e327ba9db90188fb2012e27ab841429f7ef2f88a3d156a8",
+      "driverSha256": null,
+      "at": "2026-12-02T00:00:20.577Z",
+      "baselineRestored": true,
+      "scope": "Owned quiet room-local authored entrance approach and return; no ordinary world entry, combat or node acquisition claimed",
+      "quiet": true,
+      "finished": true,
+      "elapsedMs": 141974,
+      "verified": {
+        "arrived": true,
+        "approach_verified": true,
+        "return_verified": true,
+        "start_room": 515,
+        "end_room": 515
+      },
+      "start": {
+        "room": 515,
+        "row": 50,
+        "col": 31,
+        "sample": {
+          "units": "protocol64/square",
+          "room": 515,
+          "row": 50,
+          "col": 31,
+          "x": 2016,
+          "y": 3232,
+          "client": {
+            "x": 31232,
+            "y": 50688
+          },
+          "floorClient": 5056
+        }
+      },
+      "approach": {
+        "arrived": true,
+        "status": "approached",
+        "position": {
+          "units": "protocol64/square",
+          "room": 515,
+          "row": 20,
+          "col": 17,
+          "x": 1112,
+          "y": 1304,
+          "predicted": false,
+          "client": {
+            "x": 16768,
+            "y": 19840
+          },
+          "floorClient": 11104
+        }
+      },
+      "return": {
+        "arrived": true,
+        "status": "returned",
+        "position": {
+          "units": "protocol64/square",
+          "room": 515,
+          "row": 50,
+          "col": 31,
+          "x": 2016,
+          "y": 3232,
+          "predicted": false,
+          "client": {
+            "x": 31232,
+            "y": 50688
+          },
+          "floorClient": 5056
+        }
+      },
+      "sampledHealth": {
+        "count": 280,
+        "min": 36,
+        "max": 36
+      },
+      "server": {
+        "image_id": "sha256:1f6d74022530f07c8a69f8f6944d59adcb8e2275f60f435b91ec2e8d3612bd36",
+        "source_commit": "1fb1f51478d14a2a7fa37a2bb5899899c0115c44",
+        "patch_sha256": "ab79891bfe2243a606ba8b63bbe28bbf4a883aba17f0519381e1df6839758938",
+        "temporary_account_delete": "v1"
+      },
+      "harness": {
+        "commit": "f899f121294f2016580e791fbe69c10bdc0959b1",
+        "source_sha256": "62fe58b01dd8ea6f6b5dd7beba56453506bf9be3d0e9b814a6cbe58e67741d6b",
+        "dirty": true,
+        "node": "v25.2.1"
+      },
+      "movementEvents": [],
+      "returnEvents": []
+    },
+    {
+      "kind": "ukgoth-movement",
+      "receiptSha256": "fed63f9c81c1502e590efe7ccada1e8a74c4dd64cde8dad908a1ad9eaeee4c48",
+      "driverSha256": null,
+      "at": "2026-12-01T23:57:01.866Z",
+      "baselineRestored": true,
+      "scope": "Owned quiet authored typed movement using an offline native-proved plan; floor state held open externally, not a relic timing, world-entry or acquisition proof",
+      "quiet": true,
+      "complete": true,
+      "sceneSha256": "56ee5a2f952d5a0441889c44a746fab7eef48fa1fe1f2b61dc814a540573e177",
+      "planSha256": "6fcc27f4264daaa60cae9a4da5987ed15be8b0a86d919a73b468bfb2509bcffc",
+      "runs": [
+        {
+          "trial": 1,
+          "finished": true,
+          "arrived": true,
+          "baselineRestored": true,
+          "elapsedMs": 151968,
+          "start": {
+            "room": 599,
+            "units": "protocol64/square",
+            "row": 4,
+            "col": 63,
+            "x": 4064,
+            "y": 288,
+            "client": {
+              "x": 64000,
+              "y": 3584
+            },
+            "floorClient": 4416,
+            "hp": 36
+          },
+          "server": {
+            "image_id": "sha256:1f6d74022530f07c8a69f8f6944d59adcb8e2275f60f435b91ec2e8d3612bd36",
+            "source_commit": "1fb1f51478d14a2a7fa37a2bb5899899c0115c44",
+            "patch_sha256": "ab79891bfe2243a606ba8b63bbe28bbf4a883aba17f0519381e1df6839758938",
+            "temporary_account_delete": "v1"
+          },
+          "harness": {
+            "commit": "f899f121294f2016580e791fbe69c10bdc0959b1",
+            "source_sha256": "95288309ada74b9fd04b514e35138779e7852958ef4d1fd299e44d0937a6b86f",
+            "dirty": true,
+            "node": "v25.2.1"
+          },
+          "events": [
+            {
+              "kind": "fall_landing",
+              "label": "approach",
+              "legIndex": 1,
+              "landing": {
+                "ok": true,
+                "distance": 0,
+                "floor": 5920,
+                "wantedFloor": 5920,
+                "tolerance": 48,
+                "floorKnown": true
+              },
+              "pose": {
+                "room": 599,
+                "units": "protocol64/square",
+                "row": 31,
+                "col": 57,
+                "x": 3648,
+                "y": 1984,
+                "client": {
+                  "x": 57344,
+                  "y": 30720
+                },
+                "floorClient": 5920,
+                "hp": 36
+              }
+            },
+            {
+              "kind": "route_endpoint",
+              "label": "approach",
+              "landing": {
+                "ok": true,
+                "distance": 0,
+                "floor": 5824,
+                "wantedFloor": 5824,
+                "tolerance": 48,
+                "floorKnown": true
+              },
+              "goal": {
+                "kind": "square",
+                "row": 27,
+                "col": 61
+              },
+              "matched": true,
+              "pose": {
+                "room": 599,
+                "units": "protocol64/square",
+                "row": 27,
+                "col": 61,
+                "x": 3944,
+                "y": 1776,
+                "client": {
+                  "x": 62080,
+                  "y": 27392
+                },
+                "floorClient": 5824,
+                "hp": 36
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "avar-movement",
+      "receiptSha256": "937fee5c7bfb97f86655d48f8f622072e5b2b275247651f51705a96d329800fa",
+      "driverSha256": null,
+      "at": "2026-12-02T00:05:00.775Z",
+      "baselineRestored": true,
+      "scope": "Owned quiet room-local authored entrance approach and return; no ordinary world entry, combat or node acquisition claimed",
+      "quiet": true,
+      "finished": true,
+      "elapsedMs": 135391,
+      "verified": {
+        "arrived": true,
+        "approach_verified": true,
+        "return_verified": true,
+        "start_room": 2154,
+        "end_room": 2154
+      },
+      "start": {
+        "room": 2154,
+        "row": 16,
+        "col": 1,
+        "sample": {
+          "units": "protocol64/square",
+          "room": 2154,
+          "row": 16,
+          "col": 1,
+          "x": 96,
+          "y": 1056,
+          "client": {
+            "x": 512,
+            "y": 15872
+          },
+          "floorClient": 4800
+        }
+      },
+      "approach": {
+        "arrived": true,
+        "status": "approached",
+        "position": {
+          "units": "protocol64/square",
+          "room": 2154,
+          "row": 34,
+          "col": 52,
+          "x": 3328,
+          "y": 2224,
+          "predicted": false,
+          "client": {
+            "x": 52224,
+            "y": 34560
+          },
+          "floorClient": 1280
+        }
+      },
+      "return": {
+        "arrived": true,
+        "status": "returned",
+        "position": {
+          "units": "protocol64/square",
+          "room": 2154,
+          "row": 16,
+          "col": 1,
+          "x": 96,
+          "y": 1056,
+          "predicted": false,
+          "client": {
+            "x": 512,
+            "y": 15872
+          },
+          "floorClient": 4800
+        }
+      },
+      "sampledHealth": {
+        "count": 267,
+        "min": 36,
+        "max": 36
+      },
+      "server": {
+        "image_id": "sha256:1f6d74022530f07c8a69f8f6944d59adcb8e2275f60f435b91ec2e8d3612bd36",
+        "source_commit": "1fb1f51478d14a2a7fa37a2bb5899899c0115c44",
+        "patch_sha256": "ab79891bfe2243a606ba8b63bbe28bbf4a883aba17f0519381e1df6839758938",
+        "temporary_account_delete": "v1"
+      },
+      "harness": {
+        "commit": "f899f121294f2016580e791fbe69c10bdc0959b1",
+        "source_sha256": "7ef610a739bbbea8dbacddc866958485b9a162e45fea26d146246437307f971d",
+        "dirty": true,
+        "node": "v25.2.1"
+      },
+      "movementEvents": [],
+      "returnEvents": []
+    },
+    {
+      "kind": "martyr-partial-movement",
+      "receiptSha256": "33319987eb3ac1dca53458ad65fea37b494ccbdb71eefba80d7d6466aa742ca8",
+      "driverSha256": null,
+      "at": "2026-12-02T00:11:04.525Z",
+      "baselineRestored": true,
+      "scope": "Owned quiet authored Ukgoth portal staging with the external puzzle condition supplied through maintenance. Actual portal ingress, node approach and same-room south wrap are separate from an overall completed return.",
+      "tailOnly": false,
+      "declaredOnly": false,
+      "complete": false,
+      "arrived": false,
+      "elapsedMs": 512520,
+      "destination": 47,
+      "externalPrerequisiteSimulated": true,
+      "start": {
+        "room": 599,
+        "units": "protocol64/square",
+        "row": 26,
+        "col": 61,
+        "x": 3936,
+        "y": 1664,
+        "client": {
+          "x": 61952,
+          "y": 25600
+        },
+        "floorClient": 5824
+      },
+      "observations": [
+        {
+          "kind": "ingress",
+          "status": null,
+          "reason": null,
+          "pose": {
+            "room": 47,
+            "units": "protocol64/square",
+            "row": 27,
+            "col": 61,
+            "x": 3936,
+            "y": 1760,
+            "client": {
+              "x": 61952,
+              "y": 27136
+            },
+            "floorClient": 5824,
+            "predicted": false
+          }
+        },
+        {
+          "kind": "approach",
+          "arrived": true,
+          "status": "approached",
+          "reason": null,
+          "pose": {
+            "room": 47,
+            "units": "protocol64/square",
+            "row": 57,
+            "col": 45,
+            "x": 2912,
+            "y": 3680,
+            "client": {
+              "x": 45568,
+              "y": 57856
+            },
+            "floorClient": 6720,
+            "predicted": false
+          }
+        },
+        {
+          "kind": "return",
+          "arrived": false,
+          "status": "stopped",
+          "reason": "martyr_wrap_not_observed",
+          "pose": {
+            "room": 47,
+            "units": "protocol64/square",
+            "row": 1,
+            "col": 28,
+            "x": 1824,
+            "y": 96,
+            "client": {
+              "x": 28160,
+              "y": 512
+            },
+            "floorClient": 6144,
+            "predicted": false
+          }
+        }
+      ],
+      "provenanceLimitation": "This custom section receipt has no complete replay-attestation block; partial observations do not become a connected full-return claim."
+    },
+    {
+      "kind": "martyr-partial-movement",
+      "receiptSha256": "fa94009c61d6466ba26b901471f40d402a2c285f162b9d9727ef3539f04370fd",
+      "driverSha256": null,
+      "at": "2026-12-02T00:21:31.793Z",
+      "baselineRestored": true,
+      "scope": "Owned quiet authored exact previously observed northern wrap landing; native fall, preportal approach and actual portal crossing to37. Earlier ingress, node approach and wrap are proved by a separate receipt.",
+      "tailOnly": true,
+      "declaredOnly": false,
+      "complete": true,
+      "arrived": true,
+      "elapsedMs": 104161,
+      "destination": 37,
+      "externalPrerequisiteSimulated": true,
+      "start": {
+        "room": 47,
+        "units": "protocol64/square",
+        "row": 1,
+        "col": 28,
+        "x": 1824,
+        "y": 96,
+        "client": {
+          "x": 28160,
+          "y": 512
+        },
+        "floorClient": 6144
+      },
+      "observations": [
+        {
+          "kind": "walk_prepared",
+          "status": null,
+          "reason": null,
+          "pose": {
+            "room": 47,
+            "units": "protocol64/square",
+            "row": 1,
+            "col": 28,
+            "x": 1824,
+            "y": 96,
+            "client": {
+              "x": 28160,
+              "y": 512
+            },
+            "floorClient": 6144
+          }
+        },
+        {
+          "kind": "fall_landing",
+          "status": null,
+          "landing": {
+            "ok": true,
+            "distance": 0,
+            "floor": 5920,
+            "wantedFloor": 5920,
+            "tolerance": 48,
+            "floorKnown": true
+          },
+          "reason": null,
+          "pose": {
+            "room": 47,
+            "units": "protocol64/square",
+            "row": 31,
+            "col": 57,
+            "x": 3648,
+            "y": 1984,
+            "client": {
+              "x": 57344,
+              "y": 30720
+            },
+            "floorClient": 5920
+          }
+        },
+        {
+          "kind": "walk_prepared",
+          "status": null,
+          "reason": null,
+          "pose": {
+            "room": 47,
+            "units": "protocol64/square",
+            "row": 31,
+            "col": 57,
+            "x": 3648,
+            "y": 1984,
+            "client": {
+              "x": 57344,
+              "y": 30720
+            },
+            "floorClient": 5920
+          }
+        },
+        {
+          "kind": "route_endpoint",
+          "status": null,
+          "landing": {
+            "ok": true,
+            "distance": 0,
+            "floor": 5824,
+            "wantedFloor": 5824,
+            "tolerance": 48,
+            "floorKnown": true
+          },
+          "goal": {
+            "kind": "point",
+            "x": 61952,
+            "y": 25600
+          },
+          "matched": true,
+          "reason": null,
+          "pose": {
+            "room": 47,
+            "units": "protocol64/square",
+            "row": 26,
+            "col": 61,
+            "x": 3936,
+            "y": 1664,
+            "client": {
+              "x": 61952,
+              "y": 25600
+            },
+            "floorClient": 5824
+          }
+        },
+        {
+          "kind": "return",
+          "arrived": true,
+          "status": "returned",
+          "reason": null,
+          "pose": {
+            "room": 37,
+            "units": "protocol64/square",
+            "row": 5,
+            "col": 4,
+            "x": 288,
+            "y": 352,
+            "client": {
+              "x": 3584,
+              "y": 4608
+            },
+            "floorClient": 0,
+            "predicted": false
+          }
+        }
+      ],
+      "provenanceLimitation": "This custom section receipt has no complete replay-attestation block; partial observations do not become a connected full-return claim."
+    },
+    {
+      "kind": "martyr-partial-movement",
+      "receiptSha256": "ac8c0ceded112c5c17bcf68c6ecc3de2080aa3222ed37f7a9a1ca34cfd1ee526",
+      "driverSha256": null,
+      "at": "2026-12-02T00:28:49.903Z",
+      "baselineRestored": true,
+      "scope": "Owned quiet authored exact previously observed northern wrap landing; native fall, preportal approach and actual portal crossing to37. Earlier ingress, node approach and wrap are proved by a separate receipt.",
+      "tailOnly": true,
+      "declaredOnly": true,
+      "complete": true,
+      "arrived": true,
+      "elapsedMs": 124494,
+      "destination": 37,
+      "externalPrerequisiteSimulated": true,
+      "start": {
+        "room": 47,
+        "units": "protocol64/square",
+        "row": 1,
+        "col": 28,
+        "x": 1824,
+        "y": 96,
+        "client": {
+          "x": 28160,
+          "y": 512
+        },
+        "floorClient": 6144
+      },
+      "observations": [
+        {
+          "kind": "return",
+          "arrived": true,
+          "status": "returned",
+          "reason": null,
+          "pose": {
+            "room": 37,
+            "units": "protocol64/square",
+            "row": 5,
+            "col": 4,
+            "x": 288,
+            "y": 352,
+            "client": {
+              "x": 3584,
+              "y": 4608
+            },
+            "floorClient": 0,
+            "predicted": false
+          }
+        }
+      ],
+      "provenanceLimitation": "This custom section receipt has no complete replay-attestation block; partial observations do not become a connected full-return claim."
+    },
+    {
+      "kind": "ice-timed-meld",
+      "receiptSha256": "4742397cca70a91007b29d86378f4035c2c00264a25be0f12c3edb0f5ea09ba1",
+      "driverSha256": "c19c1c1ac4db34a1ad8aa1ed47afd973bc43dc0b4efc84d63cbf2ce376244a6a",
+      "at": null,
+      "baselineRestored": true,
+      "scope": "Owned quiet authored chamber start; external Yeti event simulated through maintenance, actual native gate movement and activation. No Yeti combat proof.",
+      "outcome": "survived_window",
+      "arrived": true,
+      "status": "melded",
+      "position": {
+        "units": "protocol64/square",
+        "room": 750,
+        "row": 25,
+        "col": 22,
+        "x": 1440,
+        "y": 1632,
+        "client": {
+          "x": 22016,
+          "y": 25088
+        },
+        "floorClient": null
+      },
+      "activation": {
+        "verdict": "melded"
+      },
+      "sectorEvents": [],
+      "openingToClosingMs": null,
+      "provenanceLimitation": "This small receipt has no independent max-mana/node-bit measurement or full replay-attestation block."
+    },
+    {
+      "kind": "ukgoth-timed-crossing",
+      "receiptSha256": "d679cd91f3e68a2bdaf081470a249e5aba7c4ad07054a71b440906b849c3758c",
+      "driverSha256": "aaae77d945e82fe77302f990ea73303a30c7ecb2cf2e276aa38999fa9c7f7a94",
+      "at": null,
+      "baselineRestored": true,
+      "scope": "Owned quiet exact authored gate staging; external relic event simulated through maintenance, actual native floor animation and crossing. No relic possession/consumption or full-route timing proof.",
+      "outcome": "survived_window",
+      "arrived": true,
+      "status": "inner_path_ready",
+      "position": null,
+      "activation": null,
+      "sectorEvents": [
+        {
+          "height": 440,
+          "from": null,
+          "type": 4,
+          "speed": 0,
+          "at": 1796169872919
+        },
+        {
+          "height": 340,
+          "from": 440,
+          "type": 4,
+          "speed": 16,
+          "at": 1796169874283
+        },
+        {
+          "height": 440,
+          "from": 340,
+          "type": 4,
+          "speed": 16,
+          "at": 1796169884300
+        }
+      ],
+      "openingToClosingMs": 10017,
+      "provenanceLimitation": "This small receipt has no independent max-mana/node-bit measurement or full replay-attestation block."
+    },
+    {
+      "kind": "ukgoth-integrated-movement",
+      "receiptSha256": "82ec4708a94a0f000904000c003a31d35c57aa180e89af2cb0f48dd701a204a8",
+      "driverSha256": "2030fb9e6984d8b8ccea4e36fdccd8ad992b4a5ece3fbec07c6912f0c72e01e4",
+      "at": null,
+      "baselineRestored": true,
+      "scope": "Owned quiet authored eastern arrival in599; current public worker staged, crossed an authentic floor animation after the external relic condition was simulated, reached the exact node and used a checked outlet crossing. No relic consumption or node acquisition proof.",
+      "externalPrerequisiteSimulated": true,
+      "stage": {
+        "arrived": true,
+        "status": null,
+        "position": {
+          "units": "protocol64/square",
+          "room": 599,
+          "row": 49,
+          "col": 43,
+          "x": 2780,
+          "y": 3148,
+          "predicted": false,
+          "client": {
+            "x": 43456,
+            "y": 49344
+          },
+          "floorClient": null
+        }
+      },
+      "approach": {
+        "arrived": true,
+        "status": "approached",
+        "position": {
+          "units": "protocol64/square",
+          "room": 599,
+          "row": 27,
+          "col": 61,
+          "x": 3944,
+          "y": 1776,
+          "predicted": false,
+          "client": {
+            "x": 62080,
+            "y": 27392
+          },
+          "floorClient": null
+        }
+      },
+      "sectorEvents": [
+        {
+          "height": 440,
+          "from": null,
+          "type": 4,
+          "speed": 0,
+          "at": 1796171037310
+        },
+        {
+          "height": 340,
+          "from": 440,
+          "type": 4,
+          "speed": 16,
+          "at": 1796171154291
+        },
+        {
+          "height": 440,
+          "from": 340,
+          "type": 4,
+          "speed": 16,
+          "at": 1796171164313
+        }
+      ],
+      "openingToClosingMs": 10022,
+      "movementEvents": [
+        {
+          "kind": "relic-floor",
+          "at": 1796171161150
+        },
+        {
+          "kind": "plan",
+          "at": 1796171161937,
+          "plan": {
+            "ok": true,
+            "room": 599,
+            "legs": [
+              {
+                "kind": "walk",
+                "from": {
+                  "x": 43776,
+                  "y": 48320
+                },
+                "to": {
+                  "x": 56576,
+                  "y": 30976
+                }
+              },
+              {
+                "kind": "jump",
+                "from": {
+                  "row": 31,
+                  "col": 56
+                },
+                "to": {
+                  "row": 31,
+                  "col": 57
+                }
+              },
+              {
+                "kind": "walk",
+                "from": {
+                  "x": 57344,
+                  "y": 30720
+                },
+                "to": {
+                  "x": 62080,
+                  "y": 27392
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "walk",
+          "at": 1796171180983
+        },
+        {
+          "kind": "jump",
+          "at": 1796171182158
+        },
+        {
+          "kind": "walk",
+          "at": 1796171188063
+        }
+      ],
+      "return": {
+        "arrived": true,
+        "leftRoom": true,
+        "originEdgePosition": {
+          "units": "protocol64/square",
+          "row": 71,
+          "col": 2,
+          "x": 144,
+          "y": 4545,
+          "client": {
+            "x": 1280,
+            "y": 71696
+          },
+          "floorClient": null
+        },
+        "crossing": {
+          "reported": true,
+          "destination": 589,
+          "usedExit": {
+            "kind": "edge",
+            "direction": "south",
+            "to": 589
+          },
+          "standOn": {
+            "row": 71,
+            "col": 2
+          }
+        },
+        "freshDestinationPositionMeasured": false
+      },
+      "provenanceLimitation": "The checked crossing reports destination589; its position is the old room edge, not a fresh destination body. This receipt has no complete replay-attestation block. The separately confirmed public return wrapper is a distinct trial."
+    },
+    {
+      "kind": "ukgoth-public-return",
+      "receiptSha256": "8467d7b94e2cc1475e3a5a6da203a3c0352fba6c8a13d350bb62f185cb0cf650",
+      "driverSha256": "2624bc941132c8adea9e8f7ed9e679c9ae19c0ee3d6cca99f1d4002628704e0e",
+      "at": null,
+      "baselineRestored": true,
+      "scope": "Owned quiet public mode=return trial authored at the exact previously observed node endpoint in599. Independently confirmed the native destination body in589. Separate from the entrance-to-node trial; no relic consumption or acquisition claim.",
+      "elapsedMs": 127883,
+      "arrived": true,
+      "status": "returned",
+      "destination": 589,
+      "start": {
+        "units": "protocol64/square",
+        "room": 599,
+        "row": 27,
+        "col": 61,
+        "x": 3944,
+        "y": 1776,
+        "predicted": false,
+        "client": {
+          "x": 62080,
+          "y": 27392
+        },
+        "floorClient": null
+      },
+      "final": {
+        "units": "protocol64/square",
+        "room": 589,
+        "row": 21,
+        "col": 43,
+        "x": 2784,
+        "y": 1376,
+        "predicted": false,
+        "client": {
+          "x": 43520,
+          "y": 20992
+        },
+        "floorClient": null
+      },
+      "freshDestinationPositionMeasured": true,
+      "provenanceLimitation": "This dedicated return receipt has no complete replay-attestation block; it does not convert separate approach and return trials into one public round trip."
+    }
+  ]
+}

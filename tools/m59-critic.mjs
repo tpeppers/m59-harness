@@ -126,6 +126,7 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolvePostmortemStores } from './m59-postmortems.mjs';
+import { STONES } from './m59-stones.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -759,19 +760,11 @@ function loadDossiers() {
   } catch { return []; }
 }
 
-// NODES IS READ OUT OF THE SOURCE RATHER THAN IMPORTED. It is a frozen object literal with no
-// runtime dependencies, and importing `fleetscripts/mana-node.mjs` drags in the whole of
-// `m59-fleetscript.mjs` — a module that takes leases and knows about live brokers — for one
-// table. A report has no business loading that to print eight rows.
+// Read literal tables from older FleetScript sources in archived diagnostics.
 export function nodesFromSource(src) {
   const m = String(src).match(/export const NODES = Object\.freeze\((\{[\s\S]*?\n\s*\})\);/);
   if (!m) return {};
   try { return Function(`"use strict"; return (${m[1]});`)(); } catch { return {}; }
-}
-
-function loadNodes() {
-  try { return nodesFromSource(readFileSync(join(HERE, 'fleetscripts/mana-node.mjs'), 'utf8')); }
-  catch { return {}; }
 }
 
 const STORE = join(REPO, 'substrate', 'critic');
@@ -864,8 +857,7 @@ function reportNode(cands) {
   console.log('Every one of these stands in a room a person can walk to in the retail client.');
   console.log('"Unreachable" is a fact about substrate/m59-falljumps.json, not about the world.');
   console.log(`Epoch: ${MOVER_VERDICT._epoch}\n`);
-  if (!cands.length) { console.log('  no node table found — is this checkout missing '
-                                 + 'tools/fleetscripts/mana-node.mjs?\n'); return; }
+  if (!cands.length) { console.log('  no node candidates in the catalog\n'); return; }
   for (const c of cands) {
     console.log(`  ${c.subject}`);
     console.log(`    declared jumps in this room: ${c.declared_jumps}`
@@ -958,7 +950,7 @@ async function main(argv) {
   }
 
   if (cmd === 'all' || cmd === 'node') {
-    const cands = nodeCandidates({ nodes: loadNodes(), jumps: loadJumps(),
+    const cands = nodeCandidates({ nodes: STONES, jumps: loadJumps(),
                                    dossiers: loadDossiers() });
     bundle.candidates.push(...cands);
     if (!has('tasks')) reportNode(cands);

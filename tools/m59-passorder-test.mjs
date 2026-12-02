@@ -101,6 +101,7 @@ function harness({ verdicts = {} } = {}) {
   const calls = [];
   const notes = [];
   const ap = Object.create(Autopilot.prototype);
+  ap.s = {};
 
   for (const stage of PASS_STAGES) {
     ap[stage] = async () => {

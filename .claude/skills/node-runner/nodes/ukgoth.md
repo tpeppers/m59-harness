@@ -1,5 +1,21 @@
 # ukgoth — NODE_i9, room 599, stone at r27c61
 
+## Current movement status — 2026-12-01
+
+The current public worker reached the exact node from the authored eastern
+arrival: `mode=stage` confirmed r49c43, then it crossed the authentic timed
+440→340 floor animation after a maintenance-simulated relic event, used the
+canonical running fall and confirmed the node spawn at protocol x3944,y1776.
+The same trial’s checked outlet action reported room589. A separate127.883s
+`mode=return` trial began at that exact node endpoint and independently
+confirmed room589r21c43 at protocol x2784,y1376, predicted false. Both restored
+the isolated lab baseline. These are separate approach and public-return
+trials; no consumed relic, acquisition, ordinary-world entry or populated
+survival is claimed. See the [sanitized evidence](../../../../docs/reproductions/mana-node-movement-2026-12-01.json)
+and [objective catalog](../../../../docs/m59-node-objectives.md).
+
+The historical errand and source constraints below remain applicable.
+
 **A KEY, A PASSWORD, A TEN-SECOND FLOOR AND A CLOCK.** This stone is in the room this fleet
 loses characters in — 599 is in `KNOWN_TRAPS`, it is the gutter every Castle Victoria run
 crosses, and it killed two characters on 2026-09-10. Nothing in this repository knew there was

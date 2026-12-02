@@ -2867,18 +2867,16 @@ const server = createServer(async (req, res) => {
             json(r ?? { ok: true });
             return;
           }
-          // FINE MOVEMENT, WHICH THE PROXY ANSWERED WITH null AND NOTHING ELSE.
-          //
-          // `KeeperProxy.walkFine` was `return Promise.resolve(null)` — a stub that moves
-          // nobody and reports success by saying nothing at all. With `movement_mode fine`
-          // on, EVERY walk_to took that branch, so a keeper-backed character could not walk
-          // in fine coordinates at all. Thirty-one calls in a row returned null and the
-          // character never left its square.
-          //
-          // Fine movement is not a nicety here: the coarse grid is 64 units to the square
-          // and cannot represent a walkable strip narrower than one, which is exactly what
-          // the ledges in 579 and the catwalk in 108 are. Without this a bot cannot walk a
-          // sliver, and slivers are where the interesting places in this game are.
+          case 'node_route': {
+            if(args.origin?.source==='fleetscript'&&session.keeperRecoveryTravel){json({arrived:false,reason:'keeper_recovery_trip_active',trip_id:session.keeperRecoveryTravel.id});return;}
+            const recovery=currentSurvivalDecision(session),health=session.client?.vitals?.()?.health;
+            if(args.origin?.source==='fleetscript'&&health?.value<health?.max&&isActiveRecoveryDecision(recovery)){
+              json({arrived:false,reason:'keeper_recovery_active',decision_id:recovery.id});return;
+            }
+            const {runNodeRoute}=await import('./m59-node-acquire.mjs');
+            json(await asWalkOrder(args,'node '+args.node+' '+(args.mode??'meld'),()=>runNodeRoute(session,args)));
+            return;
+          }
           case 'walk_rail': {
             if(args.origin?.source==='fleetscript'&&session.keeperRecoveryTravel){json({arrived:false,reason:'keeper_recovery_trip_active',trip_id:session.keeperRecoveryTravel.id});return;}
             const recovery=currentSurvivalDecision(session),health=session.client?.vitals?.()?.health;
@@ -2889,6 +2887,22 @@ const server = createServer(async (req, res) => {
             json(await asWalkOrder(args,'checked rail in room '+args.room,()=>walkCheckedRail(session,args)));
             return;
           }
+          case 'ice_node_route': {
+            const recovery = currentSurvivalDecision(session);
+            const health = session.client?.vitals?.()?.health;
+            if (session.keeperRecoveryTravel || health?.value < health?.max && isActiveRecoveryDecision(recovery)) {
+              json({ arrived: false, reason: 'keeper_recovery_active' });
+              return;
+            }
+            const { runIceNodeRoute } = await import('./m59-ice-node-route.mjs');
+            json(await asWalkOrder(args,'Ice Cave mana node',() => runIceNodeRoute(session,{
+              mode:args.mode, maxMs:args.maxMs,
+            })));
+            return;
+          }
+          // FINE MOVEMENT, WHICH THE PROXY ANSWERED WITH null AND NOTHING ELSE.
+          // `KeeperProxy.walkFine` used to return null without moving. Routes
+          // in 579 and 108 rely on footing narrower than a coarse square.
           case 'walk_fine': {
             if(args.origin?.source==='fleetscript'&&session.keeperRecoveryTravel){json({arrived:false,reason:'keeper_recovery_trip_active',trip_id:session.keeperRecoveryTravel.id});return;}
             const recovery=currentSurvivalDecision(session),health=session.client?.vitals?.()?.health;

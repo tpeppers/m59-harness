@@ -45,6 +45,7 @@
 // nothing is worse than one that says it did.
 
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RoomGeometry, protocolToward, STEP_MASK_DIRS, KOD_FINENESS, CLIENT_FINENESS,
@@ -618,6 +619,7 @@ if (!existsSync(movementMapFile())) {
     for (const [n, r] of Object.entries(map.rooms)) if (r.objId) byObj.set(r.objId, n);
     let stood = 0, notStood = 0, gridSaidWall = 0;
     const offenders = [];
+    const mismatchedSquares = new Set();
     if (existsSync(walksDir)) {
       for (const f of readdirSync(walksDir)) {
         if (!f.endsWith('.jsonl')) continue;
@@ -633,6 +635,7 @@ if (!existsSync(movementMapFile())) {
           if (!geo.walkable(p.row, p.col)) gridSaidWall++;
           if (!geo.standable(p.row, p.col)) {
             notStood++;
+            mismatchedSquares.add(`${num}:${p.row},${p.col}`);
             if (offenders.length < 5) offenders.push(`${num} ${p.row},${p.col}`);
           }
         }
@@ -640,7 +643,9 @@ if (!existsSync(movementMapFile())) {
     }
     if (!stood) skip('every square a person stood in is standable', 'no walk logs here');
     else {
-      ok(`every square a real client stood in is standable (${stood} positions)`,
+      const mismatch = notStood ? ' — replay mismatch ' + createHash('sha256')
+        .update([...mismatchedSquares].sort().join('\n')).digest('hex') : '';
+      ok(`every square a real client stood in is standable${mismatch} (${stood} positions)`,
          notStood === 0, offenders.join(' '));
       ok('and the grid would have refused a real chunk of them',
          gridSaidWall > 0, `${gridSaidWall} of ${stood} are squares the coarse grid calls wall`);

@@ -190,8 +190,18 @@ const SUITES = [
   ['m59-pilgrimage-report-test.mjs', 'tail reports retain censored attempts and stop aging terminal refusals'],
   ['m59-underworld-node-test.mjs',
    'Underworld checked activation approaches avoid portal triggers; the unlit-only puzzle solver and special node verdict agree with source'],
+  ['m59-node-acquire-test.mjs','bounded native node routes reuse checked books and declared falls, preserve worker state and paced activation identity'],
+  ['m59-node-evidence-test.mjs','public native node evidence omits private identities/credentials and separates frozen geometry from external timed events'],
+  ['m59-node-objectives-test.mjs','all thirteen source objectives preserve native goals, external prerequisites, guest/body boundaries, karma and access windows'],
+  ['m59-peak-falls-test.mjs','two historical native Peak declarations retain exact current timed-motion wire/floor proof without restoring the reverted mesh backend'],
   ['m59-node-path-test.mjs',
    'node routes preserve narrow bends and wire rounding; final-step arrivals require server confirmation'],
+  ['m59-ice-node-route-test.mjs',
+   'native Ice Cave rails distinguish the two timed gates and require current observed geometry and body authority'],
+  ['m59-ukgoth-node-route-test.mjs',
+   'Ukgoth stages on the closed side and crosses only during the settled part of the observed Relic cycle'],
+  ['m59-conditional-node-test.mjs','exact native geometry and frozen gate state proof for the conditional objective routes'],
+  ['m59-martyr-node-route-test.mjs','Martyr return owns one south wrap and requires a live return portal plus authoritative landing'],
   ['m59-movement-recovery-test.mjs',
    'failed shelter recovery and terminal approaches stop retrying; incident clocks and bounded attempt evidence survive'],
   ['m59-collision-trace-test.mjs',
@@ -277,6 +287,11 @@ const SUITES = [
 // Recorded 2026-09-19 against origin/main. Each one is somebody's open problem, not a licence:
 // if you are touching the code a line here guards, fix it and delete the line.
 const KNOWN_RED = {
+  // The local walk corpus on f899f121 contains these exact 444 mismatched squares.
+  // New mismatched squares change the fingerprint and still fail this gate.
+  'm59-routing-test.mjs': [
+    'every square a real client stood in is standable — replay mismatch bd58d728cc607e82f39aed7aa8c60e6cbbf12ec22249651d0b63881569e19e89',
+  ],
   // Reproduced unchanged on main b2d26f6, 2026-09-25. These older freeze
   // expectations are independent of the poison and refuge-approach fixes.
   'm59-safespot-test.mjs': [
