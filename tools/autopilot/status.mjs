@@ -342,6 +342,8 @@ export class StatusPart {
       // or `waived` by a usable spare), the free space against it, the last pickup left for it, and what the unarmed
       // remedy last did (`remedy`: armed / room / blocked / held, with what it dropped and what stayed).
       weapon_reserve: (() => { try { return this.weaponReserveStatus?.() ?? null; } catch { return null; } })(),
+      // THE UNDERWORLD NODE ON DEATH (m59-underworld-node-death.mjs): the policy and the last decision or attempt.
+      underworld_node: { enabled: this.policy?.underworldNode !== false, last: this.lastUnderworldNode ?? null },
       vigor: this.vigor.engagements || this.vigor.waited ? {
         floor_now: this.fightFloor(), want: WANT_FIGHT_VIGOR,
         engagements: this.vigor.engagements,

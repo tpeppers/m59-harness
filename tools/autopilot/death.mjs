@@ -24,6 +24,7 @@ import * as watchdog from '../m59-watchdog.mjs';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { CONTINUE, HANDLED, ITEM_VALUE, POSTMORTEM_DIR, UNDERWORLD_ROOM_OBJECT_ID, pct, vigorOf } from '../m59-autopilot.mjs';
 import { survivalOffOf } from '../m59-hazards.mjs';
+import { underworldNodeOnDeath } from '../m59-underworld-node-death.mjs';
 
 // How many escape attempts an island death spends on the rip before it will take any portal.
 // The rip is never unlit, so a miss is a walk that did not land; three passes is a minute or
@@ -840,7 +841,24 @@ export class DeathPart {
       // see `diedInKocatan` in m59-underworld.mjs. If it reads the island and this attempt
       // cannot get through it, the first few attempts HOLD OUT rather than take a side portal
       // to the mainland; after KOCATAN_RIP_HOLD_ATTEMPTS, out is out.
-      let e = await skills.escapeUnderworld(s, { maxSeconds: 60, nearestTo: diedIn,
+      // THE UNDERWORLD NODE, ONCE PER CHARACTER (operator, 2026-12-03; m59-underworld-node-death.mjs).
+      // Only on the first pass of a death, only without the node in node memory, at most
+      // UNDERWORLD_NODE_MAX_ATTEMPTS per character ever, and bounded under the corpse's ten
+      // minutes. Its exit is the rip, which lands on the corpse (uworld.kod ZaptoCorpse). Anything
+      // short of a confirmed exit falls through to the ordinary escape below, unchanged.
+      let e = null;
+      if (this.underworldTries === 1) {
+        const node = await underworldNodeOnDeath({
+          s, character: this.who(), enabled: this.policy?.underworldNode !== false,
+          isInterrupted: () => this.stopping === true,
+          run: this.underworldNodeRunner ?? null,   // a test seam; null is runUnderworldNode
+        }).catch(err => ({ attempted: false, left: false, why: 'threw: ' + (err?.message ?? err) }));
+        this.lastUnderworldNode = { at: Date.now(), ...node };
+        if (node.attempted || this.policy?.underworldNode !== false)
+          this.note(node.attempted ? 'underworld node attempt' : 'underworld node skipped', node);
+        if (node.left) e = { left: true, arrived_in: node.arrived_in, via: node.via, underworld_node: node.status ?? null };
+      }
+      e ??= await skills.escapeUnderworld(s, { maxSeconds: 60, nearestTo: diedIn,
         kocatanHoldOut: this.underworldTries <= KOCATAN_RIP_HOLD_ATTEMPTS });
       console.error(`[autopilot] ${this.policy?.agent ?? '?'} escapeUnderworld result: left=${e.left} reason=${e.reason ?? 'none'} tried=${JSON.stringify(e.tried ?? [])}`);
       // If the legacy escape failed with a pathfinding error, try a
@@ -889,6 +907,7 @@ export class DeathPart {
           ...(e.wanted ? { wanted: e.wanted, got_it: e.got_what_was_wanted !== false } : {}),
           ...(diedIn != null ? { died_in_room: diedIn, hops_from_death: e.hops_from_death ?? null } : {}),
           ...(e.kocatan ? { kocatan: e.kocatan } : {}),
+          ...(e.underworld_node !== undefined ? { underworld_node: e.underworld_node } : {}),
         });
       } else {
         this.noProgress('stuck in the Underworld: ' + (e.reason || 'no portal took us'));
