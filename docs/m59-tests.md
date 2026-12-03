@@ -3397,3 +3397,14 @@ a fake fetch), so the lease is taken on the keeper that is steering, and every b
 the driver changes. **Chat:** the control-chat poller listens to every keeper-driven character, a
 relinquished one included, and still skips one a person plays. `rowHumanHeld` is the rule a `fleet`-row
 reader uses: `human_held` when the broker sends it, `piloted` from an older broker.
+
+## m59-underworld-node-death-test.mjs (35) — the Underworld node on a first death
+
+Offline, node memory in a temp directory. Pins the operator's "once per character": a first
+death without the node runs the walk and records `melded`; a character node memory shows bonded
+(or that the server answered `already bonded`) never runs it; a failed attempt falls through to
+the ordinary `escapeUnderworld` in the same pass, a later pass of that death does not retry, and
+a character never gets a third attempt; `underworld_node: false` never runs it; attempt rows
+change no node belief; a session without the walk (every older fake) is skipped. Drives the real
+`passUnderworld` with an injected runner (`underworldNodeRunner`).
+

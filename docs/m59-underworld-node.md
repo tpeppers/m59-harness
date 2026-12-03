@@ -127,3 +127,31 @@ restarted or deployed. Native execution used the isolated development code;
 the integrated main differs only by the other session's three independently
 checked castle farming/refuge files and documentation.
 
+
+## The keeper takes it on a first death (2026-12-03)
+
+Operator: *"If anyone dies, have them get the underworld node ... 1x for each character that
+doesn't have it yet."* `passUnderworld` (tools/autopilot/death.mjs) now asks
+`underworldNodeOnDeath` (tools/m59-underworld-node-death.mjs) on the FIRST pass of a death,
+before the ordinary portal escape:
+
+- **policy `underworldNode`** (broker `autopilot underworld_node`, or keeper `POST /policy`),
+  default `true`; `false` is the ordinary escape only. Not a strategy key: the Underworld
+  exit is recovery, which is the keeper's.
+- **"Already has it" is node memory** (`m59-node-memory.mjs`, bit 128, scoped by server and
+  character). A `melded` (`corpsenode_meld`) or the server's own
+  `You have already bonded with the corpsenode.` (corpnode.kod:27,145-149) sets it, so a second
+  death never walks the puzzle again.
+- **Bounded.** Each attempt is written (`kind: 'attempt'`, which never touches the mask) BEFORE
+  the walk, at most two per character ever, five minutes each: the player corpse decays at
+  600 s (body.kod:94), after which the rip and every portal send the ghost to safety rather
+  than to its corpse (uworld.kod ZaptoCorpse, :336-385). The rip itself lives 60 s
+  (uworld.kod:18,434).
+- **Any failure falls through** — rip absent, window expired, cancelled, a session without the
+  walk — to the unchanged `escapeUnderworld` in the same pass. A bond observed before a failed
+  exit is still remembered.
+- **Its exit is the rip**, which lands on the corpse (`ZaptoCorpse`), so the walk back for the
+  gear is shorter than the ordinary city portal.
+
+`autopilot status` → `underworld_node: { enabled, last }`. Guard:
+`node tools/m59-underworld-node-death-test.mjs` (35, offline).

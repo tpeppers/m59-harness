@@ -27,7 +27,7 @@ export async function readNodeMemory(who,{dir=defaultDir()}={}){
   const id=identity(who);let r;
   try{r=JSON.parse(await readFile(memoryPath(who,dir),'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;
     return {format:'m59-node-memory/1',...id,mask:0,known_mask:0,observations:{},revision:0,history:[]};}
-  if(r.format!=='m59-node-memory/1'||r.server!==id.server||r.character!==id.character||!Number.isInteger(r.revision)||!r.observations||!Array.isArray(r.history))throw Error('invalid node memory');
+  if(r.format!=='m59-node-memory/1'||r.server!==id.server||r.character!==id.character||!Number.isInteger(r.revision)||!r.observations||!Array.isArray(r.history)||(r.attempts!=null&&typeof r.attempts!=='object'))throw Error('invalid node memory');
   mask(r.mask);mask(r.known_mask);if((r.mask&r.known_mask)!==r.mask)throw Error('node belief outside known mask');return r;
 }
 export async function updateNodeMemory(who,event,{dir=defaultDir()}={}){
@@ -47,6 +47,14 @@ export async function updateNodeMemory(who,event,{dir=defaultDir()}={}){
     }else if(event.kind==='set'){
       r.mask=mask(event.mask);r.known_mask=ALL_NODE_BITS;
       for(const bit of Object.values(NODE_BITS))r.observations[bit]={at,status:r.mask&bit?'present':'lost',evidence:event.evidence};
+    }else if(event.kind==='attempt'){
+      // An ATTEMPT is not a belief about the node: it never touches mask/known_mask. It is how a
+      // bounded errand (the keeper's Underworld node on death) knows it has already spent its tries.
+      const bit=nodeBit(event.node);if(!bit)throw Error('unknown KOD node');
+      if(!['start','end'].includes(event.phase))throw Error('attempt phase must be start or end');
+      r.attempts??={};const a=r.attempts[bit]??={count:0,first_at:at};
+      if(event.phase==='start'){a.count++;a.last_at=at;a.last_outcome='started';}
+      else a.last_outcome=String(event.outcome??'unknown').slice(0,300);
     }else if(event.kind==='forget'){
       const bits=mask(event.mask);r.mask&=~bits;r.known_mask&=~bits;
       for(const bit of Object.values(NODE_BITS))if(bits&bit)r.observations[bit]={at,status:'unknown',evidence:event.evidence};
