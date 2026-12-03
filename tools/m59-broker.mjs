@@ -12851,7 +12851,7 @@ const TOOLS = [
         'resets to the default' },
       underworld_node: { type: ['boolean', 'null'], description: 'THE UNDERWORLD NODE ON DEATH (m59-underworld-node-death.mjs). ' +
         'true (default): on the first pass of a death, a character node memory does not show bonded to NODE_CORPSENODE solves ' +
-        'the brazier puzzle, melds the rip and leaves through it to its corpse; at most twice per character ever, five minutes ' +
+        'the brazier puzzle, melds the rip and leaves through it to its corpse; at most twice per character ever, six minutes ' +
         'each, then the ordinary portal escape. false: the ordinary escape only. null resets to the default' },
       lock_no_combat: { type: 'boolean', description: 'THE NO-COMBAT LOCK, a lockdown that accepts ANY NO_COMBAT room (every ' +
         'inn, shop, bank and hall): the keeper locks the character (assigned_room and confine_rooms) to the no-combat room ' +

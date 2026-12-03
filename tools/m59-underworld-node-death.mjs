@@ -38,9 +38,9 @@ export const UNDERWORLD_NODE_KEY = 'corpse';     // m59-stones.mjs / m59-node-ob
 // Two, not one: a failed first try (another ghost relit a brazier, the rip expired on the return)
 // gets one more death's chance; never a third. A success or "already bonded" ends it at once.
 export const UNDERWORLD_NODE_MAX_ATTEMPTS = 2;
-// Native runs took 201 s and 219 s (docs/m59-underworld-node.md). Five minutes leaves the
-// ordinary escape inside the corpse's ten (body.kod:94).
-export const UNDERWORLD_NODE_MAX_MS = 300_000;
+// Native runs took 201 s and 219 s (docs/m59-underworld-node.md), and 247 s from a keeper death on the lab
+// (2026-12-03). Six minutes still leaves the ordinary escape inside the corpse's ten (body.kod:94).
+export const UNDERWORLD_NODE_MAX_MS = 360_000;
 
 /** true | false; null/undefined resets to the default (true). Anything else is refused. */
 export function normUnderworldNode(v) {

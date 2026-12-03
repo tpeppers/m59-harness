@@ -143,7 +143,7 @@ before the ordinary portal escape:
   `You have already bonded with the corpsenode.` (corpnode.kod:27,145-149) sets it, so a second
   death never walks the puzzle again.
 - **Bounded.** Each attempt is written (`kind: 'attempt'`, which never touches the mask) BEFORE
-  the walk, at most two per character ever, five minutes each: the player corpse decays at
+  the walk, at most two per character ever, six minutes each: the player corpse decays at
   600 s (body.kod:94), after which the rip and every portal send the ghost to safety rather
   than to its corpse (uworld.kod ZaptoCorpse, :336-385). The rip itself lives 60 s
   (uworld.kod:18,434).
@@ -155,3 +155,14 @@ before the ordinary portal escape:
 
 `autopilot status` → `underworld_node: { enabled, last }`. Guard:
 `node tools/m59-underworld-node-death-test.mjs` (35, offline).
+
+**Lab evidence, 2026-12-03** (container `m59-lab`, 127.0.0.1:15959; throwaway account made
+with `create automated`, killed by DM `send object <id> Killed` in room 50; the real
+`passUnderworld` from this branch on a real `Session`). Death 1 at 00:31:41Z: six braziers
+(`Waving your hand past the cold brazier, a warm flame ignites.`), bond at 00:35:48Z
+(`... you feel the course of magic flow through your veins.`), exit 00:35:51Z
+(`Entering the portal you wander about the netherworld, but find yourself drawn out...`)
+onto the corpse's room 50; 246.8 s, max mana 15 -> 18, admin `piNodeList = INT 128`, node
+memory mask 128, attempts 1. Death 2 at 00:36:08Z: `underworld node skipped` ("already has
+the Underworld node (node memory: melded)"), ordinary portal escape to the Yonder Inn of
+Jasper, attempts still 1. A failed attempt was exercised offline only.

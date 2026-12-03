@@ -54,7 +54,7 @@ try {
   const who = { server: '127.0.0.1:15959', character: 'Alpha' };
   const sA = session('Alpha');
   const first = await underworldNodeOnDeath({ s: sA, character: 'Alpha', run: async (s, o) => {
-    ran++; ok(o.exit === true && o.maxMs <= 300_000, 'exits through the rip, bounded');
+    ran++; ok(o.exit === true && o.maxMs <= 360_000, 'exits through the rip, bounded');
     o.onEvent({ kind: 'activate_node', verdict: { verdict: 'melded' } });
     s.world.room.num = 584;
     return { complete: true, status: 'melded', escaped: true, exit_room: 584, mana_grant: 5 };

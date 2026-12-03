@@ -2441,7 +2441,7 @@ export class Autopilot {
       weaponReserve: true,
       // THE UNDERWORLD NODE ON DEATH (m59-underworld-node-death.mjs; autopilot `underworld_node`). true: on the first
       // pass of a death, a character that node memory does not show bonded to NODE_CORPSENODE solves the brazier
-      // puzzle, melds the rip and leaves through it to its corpse — at most twice per character ever, five minutes
+      // puzzle, melds the rip and leaves through it to its corpse — at most twice per character ever, six minutes
       // each, then the ordinary portal escape. false: the ordinary escape only, as before 2026-12-03.
       underworldNode: true,
       // CREATURES NEVER SWUNG AT, even when they attack (m59-spare.mjs): ['spider'] keeps the Icky
