@@ -15,6 +15,7 @@ import {landingCheck} from './m59-railfollow.mjs';
 import {avoidUnderworldTriggers} from './m59-underworld-node.mjs';
 import {nodeObjective,nodeObjectiveGate} from './m59-node-objectives.mjs';
 import {meldVerdict,classifyNode} from './m59-nodecheck.mjs';
+import {enterPeakFromHills,HILLS_ROOM,PEAK_ROOM} from './m59-peak-node-entry.mjs';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const near=(a,b)=>a&&b&&Math.hypot(a.x-b.x,a.y-b.y)<.1;
 export function nodeJumpDeclaration(geo,room,leg){
@@ -194,11 +195,18 @@ export async function runNodeRoute(session,{node,mode='meld',maxMs=600000,maxPla
    {objective:{...objective,returnGoal:goal,approachGoal:goal}})});
  }
  if(!['approach','meld','return','stage'].includes(mode)||mode==='stage'&&objective.key!=='ukgoth')throw Error('node mode must be approach, meld, return or Ukgoth stage');
- const c=session.need(),connection=c.sock,roomId=c.room.id,body=c.selfId,generation=session.movementGeneration,until=now()+Math.max(1,Math.min(900000,Number(maxMs)||600000));
+ const c=session.need(),connection=c.sock,body=c.selfId,generation=session.movementGeneration;
+ const until=now()+Math.max(1,Math.min(900000,Number(maxMs)||600000));
  const events=[],emit=(kind,data)=>events.push({kind,at:now(),...data});
- const fence=()=>session.client!==c||c.sock!==connection||c.room.id!==roomId||c.selfId!==body||session.movementWasCancelled(generation)||isInterrupted();
  const result=(status,extra={})=>({arrived:['approached','melded','already','returned','relic_stage_ready','inner_path_ready'].includes(status),status,node:objective.key,mode,events,
   position:c.self?{room:session.world.room.num,row:c.self.row,col:c.self.col,x:c.self.x,y:c.self.y,predicted:!!c.self.predicted}:null,...extra});
+ if(!givenObjective&&objective.key==='peak'&&mode!=='return'&&Number(session.world.room.num)===HILLS_ROOM){
+  const entered=await enterPeakFromHills(session,{deadline:until,isInterrupted},{now,walk});
+  emit('peak-entry',{reply:entered});
+  if(!entered.arrived||Number(session.world.room.num)!==PEAK_ROOM)return result('stopped',{reason:entered.reason??'peak_entry_crossing_unconfirmed'});
+ }
+ const roomId=c.room.id;
+ const fence=()=>session.client!==c||c.sock!==connection||c.room.id!==roomId||c.selfId!==body||session.movementWasCancelled(generation)||isInterrupted();
  const fresh=async()=>!!await session.confirmPosition()&&!fence()&&!!c.self&&!c.self.predicted;
  if(objective.guestOnly)return result('unavailable',{reason:'guest_only_node'});
  if(!await fresh())return result('stopped',{reason:fence()?'movement_cancelled':'position_confirmation_timeout'});
