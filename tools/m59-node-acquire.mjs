@@ -1,7 +1,7 @@
 // Node objectives through the existing native checked-rail and declared-fall controllers.
 // Planning runs in a bounded worker. External prerequisites are observed, never manufactured.
 import {Worker,parentPort,workerData} from 'node:worker_threads';
-import {RoomGeometry} from './m59-roo.mjs';
+import {RoomGeometry,MAX_STEP_HEIGHT} from './m59-roo.mjs';
 import {fineRouter} from './m59-fineroute.mjs';
 import {readFileSync} from 'node:fs';
 import {protocolToClient,clientToProtocol} from './m59-finepos.mjs';
@@ -16,6 +16,7 @@ import {avoidUnderworldTriggers} from './m59-underworld-node.mjs';
 import {nodeObjective,nodeObjectiveGate} from './m59-node-objectives.mjs';
 import {meldVerdict,classifyNode} from './m59-nodecheck.mjs';
 import {enterPeakFromHills,HILLS_ROOM,PEAK_ROOM} from './m59-peak-node-entry.mjs';
+import {fleetName} from './m59-fleetpath.mjs';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const near=(a,b)=>a&&b&&Math.hypot(a.x-b.x,a.y-b.y)<.1;
 export function nodeJumpDeclaration(geo,room,leg){
@@ -40,6 +41,26 @@ export function inNodeGoal(body,goal){
 }
 const clientInGoal=(p,goal)=>goal.kind==='point'?Math.hypot(p.x-goal.x,p.y-goal.y)<=32:
  Math.abs(Math.floor(p.y/1024)+1-goal.row)<=Number(goal.within??goal.range??0)&&Math.abs(Math.floor(p.x/1024)+1-goal.col)<=Number(goal.within??goal.range??0);
+// Recovery beside Peak's measured rail is still ordinary walking. Require the
+// exact wire microsteps and keep the entire bridge within one native step of
+// its starting floor; an adjacent lower limb is not permission for a new fall.
+function peakRailBridge(geo,from,to){
+ const distance=Math.hypot(to.x-from.x,to.y-from.y),startFloor=geo.floorBaseAtClient(from.x,from.y);
+ if(distance>3072||!Number.isFinite(startFloor))return null;
+ const whole=geo.traceFineMoveClient(from.x,from.y,to.x,to.y,{slide:false});
+ if(!whole?.arrived||whole.blocked||!near(whole,to))return null;
+ const points=[from],n=Math.max(1,Math.ceil(distance/64));let previousFloor=startFloor;
+ for(let i=1;i<=n;i++){
+  const p=protocolToClient(clientToProtocol({x:from.x+(to.x-from.x)*i/n,y:from.y+(to.y-from.y)*i/n}));
+  if(near(points.at(-1),p))continue;
+  const floor=geo.floorBaseAtClient(p.x,p.y);
+  if(!Number.isFinite(floor)||Math.abs(floor-startFloor)>MAX_STEP_HEIGHT||Math.abs(floor-previousFloor)>MAX_STEP_HEIGHT)return null;
+  const previous=points.at(-1),trace=geo.traceFineMoveClient(previous.x,previous.y,p.x,p.y,{slide:false});
+  if(Math.hypot(p.x-previous.x,p.y-previous.y)>96||!trace?.arrived||trace.blocked||!near(trace,p))return null;
+  points.push(p);previousFloor=floor;
+ }
+ return near(points.at(-1),to)?{points,distance,startFloor,endFloor:previousFloor}:null;
+}
 export function nodeRailCandidates(room,security,from,goal,geo=null){
  const candidates=[];
  // Explicit small, source-attested directional books. Every point, wire chord
@@ -51,7 +72,7 @@ export function nodeRailCandidates(room,security,from,goal,geo=null){
   for(const route of routes){
    const first=route?.legs?.find(l=>l.kind==='walk')?.waypoints?.[0],last=route?.legs?.at(-1)?.waypoints?.at(-1);
    if(!first||!last||!clientInGoal(last,goal))continue;
-   let boarding=null;
+   let boarding=null,bridge=null;
    if(geo){
     const z=geo.floorBaseAtClient(from.x,from.y);
     for(let li=route.legs.length-1;li>=0&&!boarding;li--){const leg=route.legs[li];if(leg.kind!=='walk')continue;
@@ -61,6 +82,16 @@ export function nodeRailCandidates(room,security,from,goal,geo=null){
       if(near(from,p)||trace?.arrived===true&&!trace.blocked&&near(trace,p)){boarding={li,pi};break;}
      }
     }
+    // Keep the canonical one-square boarding choice above unchanged. A body
+    // stopped beside Peak's entrance rail may need a short checked connector.
+    if(!boarding&&Number(room)===PEAK_ROOM&&path==='../substrate/m59-peak-node-rails.json'){
+     for(let li=route.legs.length-1;li>=0&&!boarding;li--){const leg=route.legs[li];if(leg.kind!=='walk')continue;
+      for(let pi=leg.waypoints.length-1;pi>=0;pi--){const p=leg.waypoints[pi];
+       if(Math.hypot(p.x-from.x,p.y-from.y)>3072)continue;
+       const proof=peakRailBridge(geo,from,p);if(proof){boarding={li,pi};bridge=proof;break;}
+      }
+     }
+    }
    }else if(Math.hypot(first.x-from.x,first.y-from.y)<=1024)boarding={li:0,pi:0};
    if(!boarding)continue;
    const legs=structuredClone(route.legs.slice(boarding.li));legs[0].waypoints=legs[0].waypoints.slice(boarding.pi);
@@ -68,8 +99,10 @@ export function nodeRailCandidates(room,security,from,goal,geo=null){
     const known=fallJumpsIn(Number(room)).find(j=>near(j.from_fine,leg.declared_from??leg.fromFine)&&near(j.to_fine,leg.declared_to??leg.toFine));
     if(known)Object.assign(leg,{from:known.from,to:known.to,declared_from:known.from_fine,declared_to:known.to_fine,declared:true});
    }
-   if(!near(from,legs[0].waypoints[0]))legs[0].waypoints.unshift(from);
-   candidates.push({ok:true,room:Number(room),legs,all_declared:true,jumps:legs.filter(l=>l.kind==='jump').length,source:path});
+   if(bridge)legs[0].waypoints=[...bridge.points.slice(0,-1),...legs[0].waypoints];
+   else if(!near(from,legs[0].waypoints[0]))legs[0].waypoints.unshift(from);
+   candidates.push({ok:true,room:Number(room),legs,all_declared:true,jumps:legs.filter(l=>l.kind==='jump').length,source:path,
+    ...(bridge?{boarding:{kind:'peak-nearby-native-walk',leg:boarding.li,index:boarding.pi,distance:bridge.distance,startFloor:bridge.startFloor,endFloor:bridge.endFloor,points:bridge.points}}:{})});
   }
  }
  return candidates;
@@ -121,7 +154,7 @@ export function planNodeApproach(geo,map,from,goal,{room=geo.roomNum,maxMs=5000,
    }else return null;
   }
   const last=legs.at(-1)?.waypoints?.at(-1);if(!last||!clientInGoal(last,goal))return null;
-  return {ok:true,room:Number(room),goal,legs,jumps:plan.jumps,audit,all_declared:true,source:plan.source??'fine-router'};
+  return {ok:true,room:Number(room),goal,legs,jumps:plan.jumps,audit,all_declared:true,source:plan.source??'fine-router',...(plan.boarding?{boarding:plan.boarding}:{})};
  };
  try{
   for(const plan of nodeRailCandidates(room,geo.security,from,goal,guarded)){const hit=validate(plan);if(hit)return hit;}
@@ -162,8 +195,13 @@ export function planNodeApproach(geo,map,from,goal,{room=geo.roomNum,maxMs=5000,
 export function planNodeApproachAsync(geo,map,from,goal,{room,maxMs=5000,maxJumps=4,cancelled=()=>false}={}){
  if(cancelled())return Promise.resolve({ok:false,cancelled:true,reason:'movement_cancelled'});
  return new Promise(resolve=>{
-  const worker=new Worker(new URL(import.meta.url),{execArgv:[],resourceLimits:{maxOldGenerationSizeMb:256},workerData:{kind:'m59-node-route/1',
-   geometry:geo.toJSON({includeSurfaces:false,graphEntrySquares:[],edgeDirections:[]}),stepMask:geo._stepMask,room,map:{rooms:{[room]:Object.fromEntries(Object.entries(map.rooms[room]).filter(([key,value])=>!key.startsWith('_')&&typeof value!=='function'))}},from,goal,maxMs,maxJumps}});
+  let worker;
+  try{
+   // Dependencies resolve their fleet while importing, before the worker body
+   // runs. Bind argv explicitly, including '-' when the parent chose unnamed.
+   worker=new Worker(new URL(import.meta.url),{execArgv:[],argv:['--fleet',fleetName()||'-'],resourceLimits:{maxOldGenerationSizeMb:256},workerData:{kind:'m59-node-route/1',
+    geometry:geo.toJSON({includeSurfaces:false,graphEntrySquares:[],edgeDirections:[]}),stepMask:geo._stepMask,room,map:{rooms:{[room]:Object.fromEntries(Object.entries(map.rooms[room]).filter(([key,value])=>!key.startsWith('_')&&typeof value!=='function'))}},from,goal,maxMs,maxJumps}});
+  }catch(error){resolve({ok:false,reason:'node_route_worker_error',error:error.message});return;}
   let done=false;const finish=result=>{if(done)return;done=true;clearTimeout(timer);clearInterval(poll);resolve(result);};
   // Do not terminate a compiling worker: Windows Node25 can crash its keeper.
   // The native-trace deadline throws inside the search, so it also ends naturally.
@@ -231,7 +269,10 @@ export async function runNodeRoute(session,{node,mode='meld',maxMs=600000,maxPla
   emit('plan',{plan:prepared});
   if(!prepared.ok){
    const ordinary=new Set(['victoria','sentinel','ancient','badlands','cave','peak','avar','fey']);
-   if(!ordinary.has(objective.key)||fence()||now()>=until||prepared.cancelled)
+   // A search that reached its own bound can retain the existing native walk.
+   // A worker that never initialized has supplied no movement proposal.
+   const boundedRefusal=['node_route_not_proved','node_route_planning_budget'].includes(prepared.reason);
+   if(!boundedRefusal||!ordinary.has(objective.key)||fence()||now()>=until||prepared.cancelled)
     return result('stopped',{reason:prepared.reason,missing:gate(objective.key,state(),{purpose:'meld',now:now()}).missing});
    // A bounded planning refusal is not a geography claim. Preserve the ordinary
    // native walker on established routes, with exactly one owned attempt. A
