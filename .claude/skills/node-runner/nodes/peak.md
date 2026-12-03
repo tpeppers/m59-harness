@@ -13,6 +13,9 @@ The script now travels to The Hills (516) and lets the same keeper take the
 checked fine opening into Peak (515) before climbing to the node. The former
 coarse r1c19 anchor used a different shelf and repeatedly exhausted exits.
 Characters already in Peak start at their current confirmed footing.
+This includes characters left near r38c25 by an earlier failed attempt. The
+planner can join the measured rail there through a checked walk. A planner
+startup failure stops movement and is reported in the `NODE` receipt.
 
 On December 2, 2026 a quiet native regression started at The Hills' normal
 arrival from Druid Hills, crossed the north boundary at r1c20, made both

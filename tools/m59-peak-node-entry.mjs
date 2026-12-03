@@ -63,7 +63,8 @@ export async function enterPeakFromHills(session, { deadline, isInterrupted = ()
       return stopped(crossed.reason??crossed.crossing?.reason??'peak_entry_crossing_unconfirmed',{exit,crossed});
     if (!await session.confirmPosition() || !owns() || room()!==PEAK_ROOM || !client.self || client.self.predicted)
       return stopped('peak_entry_landing_unconfirmed',{exit,crossed});
-    return {arrived:true,exit,opening:goal,crossed};
+    const {row,col,x,y}=client.self;
+    return {arrived:true,exit,opening:goal,landing:{room:PEAK_ROOM,row,col,x,y},crossed};
   }
   return stopped(openings.length?'peak_entry_rail_not_proved':'peak_entry_opening_not_published');
 }

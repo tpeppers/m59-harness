@@ -2,13 +2,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {bastionHarness} from './fixtures/bastion-fallback-client.mjs';
-import {runNodeRoute,planNodeApproach,planNodeApproachAsync,nodeJumpDeclaration} from './m59-node-acquire.mjs';
+import {runNodeRoute,planNodeApproach,planNodeApproachAsync,nodeJumpDeclaration,nodeRailCandidates} from './m59-node-acquire.mjs';
 import {nodeObjective} from './m59-node-objectives.mjs';
 import {protocolToClient} from './m59-finepos.mjs';
 import {script,runSingleNode,checkNodeRequest} from './fleetscripts/mana-node.mjs';
 import {enterPeakFromHills} from './m59-peak-node-entry.mjs';
 import {loadMap} from './m59-map.mjs';
 import {RoomGeometry} from './m59-roo.mjs';
+import {mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {auditNodeWalk} from './m59-node-route-audit.mjs';
 const h=await bastionHarness();
 function fixture(key='victoria',outcome='melded'){
  const f=h.fixture({from:{room:535,x:736,y:992}},{maxPackets:40,maxMs:30000}),messages=[],activations=[];
@@ -37,6 +42,44 @@ test('node planning has an internal deadline rather than leaving a runaway timed
  const f=fixture();let tick=0;
  const p=planNodeApproach(f.s.world.geometry,f.s.world.map,protocolToClient(f.c.self),{kind:'square',row:35,col:11},{room:535,maxMs:2,now:()=>tick++});
  assert.equal(p.ok,false);assert.equal(p.reason,'node_route_planning_budget');assert.equal(f.packets.length,0);
+});
+
+test('node worker retains an argv-only fleet and explicit unnamed binding before dependency initialization',()=>{
+ const directory=mkdtempSync(join(tmpdir(),'m59-node-worker-fleet-')),marker=join(directory,'fleet-default'),child=join(directory,'check.mjs');
+ writeFileSync(marker,'!require-explicit\n');
+ const module=file=>new URL(file,import.meta.url).href;
+ writeFileSync(child,`import assert from 'node:assert/strict';
+import {loadMap} from ${JSON.stringify(module('./m59-map.mjs'))};
+import {sharedRoomGeometry} from ${JSON.stringify(module('./m59-roo.mjs'))};
+import {fleetName} from ${JSON.stringify(module('./m59-fleetpath.mjs'))};
+import {planNodeApproachAsync} from ${JSON.stringify(module('./m59-node-acquire.mjs'))};
+const expected=process.argv.at(-1)==='-'?'':process.argv.at(-1);
+assert.equal(fleetName(),expected);
+const map=loadMap(),geo=sharedRoomGeometry(map.rooms[515]);
+const plan=await planNodeApproachAsync(geo,map,{x:31232,y:50688},{kind:'square',row:20,col:17},{room:515,maxMs:5000,maxJumps:2});
+assert.equal(plan.ok,true,JSON.stringify(plan));
+console.log(JSON.stringify({fleet:fleetName(),ok:plan.ok,source:plan.source}));\n`);
+ try{
+  for(const [fleet,environmentFleet] of [['node-argv-only',''],['-','bad/fleet']]){
+   const output=execFileSync(process.execPath,[child,'--fleet',fleet],{windowsHide:true,encoding:'utf8',timeout:15000,
+    env:{...process.env,M59_FLEET:environmentFleet,M59_FLEET_DEFAULT_FILE:marker}});
+   const result=JSON.parse(output.trim().split(/\r?\n/).at(-1));
+   assert.equal(result.fleet,fleet==='-'?'':fleet);assert.equal(result.ok,true);assert.match(result.source,/m59-peak-node-rails/);
+  }
+ }finally{unlinkSync(child);unlinkSync(marker);rmdirSync(directory);}
+});
+
+test('worker initialization, exit and timeout failures cannot authorize ordinary movement',async()=>{
+ for(const reason of ['node_route_worker_error','node_route_worker_exit','node_route_worker_budget','node_route_planning_error']){
+  const f=fixture(),goal={kind:'square',row:35,col:11};let nativeCalls=0;
+  f.s.walkTo=async()=>{nativeCalls++;throw Error('infrastructure failure must not move');};
+  const result=await runNodeRoute(f.s,{node:'victoria',mode:'approach'},{...f.settings,objective:{...f.objective,approachGoal:goal},
+   plan:async()=>({ok:false,reason,error:'worker dependency initialization failed'})});
+  assert.equal(result.reason,reason);assert.equal(result.arrived,false);assert.equal(nativeCalls,0);assert.equal(f.packets.length,0);assert.equal(f.activations.length,0);
+ }
+ const f=fixture(),failedGeometry={toJSON(){throw Error('geometry serialization failed');}};
+ const result=await planNodeApproachAsync(failedGeometry,f.s.world.map,{x:0,y:0},{kind:'square',row:35,col:11},{room:535});
+ assert.equal(result.reason,'node_route_worker_error');assert.equal(result.error,'geometry serialization failed');assert.equal(f.packets.length,0);
 });
 
 test('an approach records location without activating or granting memory',async()=>{
@@ -86,7 +129,7 @@ test('a missing node and an unproved route cannot trigger activation',async()=>{
  const f=fixture();f.c.room.objects.delete(900);
  const missing=await runNodeRoute(f.s,{node:'victoria'},f.settings);
  assert.equal(missing.arrived,false);assert.equal(f.activations.length,0);
- const blocked=await runNodeRoute(f.s,{node:'victoria'}, {...f.settings,objective:{...f.objective,target:{row:35,col:11}},plan:async()=>({ok:false,reason:'bounded_route_refusal'})});
+ const blocked=await runNodeRoute(f.s,{node:'victoria'}, {...f.settings,objective:{...f.objective,target:{row:35,col:11}},plan:async()=>({ok:false,reason:'node_route_not_proved'})});
  assert.equal(blocked.arrived,false);assert.equal(blocked.reason,'node-observed');assert.equal(f.activations.length,0);
 });
 
@@ -152,6 +195,7 @@ test('Peak entry cuts from the standard arrival and the reported failure pose to
   }});
   assert.equal(result.arrived,true,JSON.stringify(result));
   assert.deepEqual(result.opening,{x:1306,y:96});
+  assert.deepEqual(result.landing,{room:515,row:50,col:31,x:2016,y:3232});
  }
 });
 
@@ -209,6 +253,7 @@ test('Peak and Avar reuse narrow native-proved directional books for approach an
   const p=await planNodeApproachAsync(f.s.world.geometry,f.s.world.map,from,goal,{room,maxMs:5000,maxJumps:jumps});
   assert.equal(p.ok,true,JSON.stringify(p));assert.equal(p.audit.ok,true);assert.equal(p.jumps,jumps);
   assert.match(p.source,/m59-(peak|avar)-node-rails/);
+  assert.equal(p.boarding,undefined);
   for(const leg of p.legs.filter(l=>l.kind==='jump'))assert(nodeJumpDeclaration(f.s.world.geometry,room,leg));
  }
 });
@@ -224,10 +269,10 @@ test('square-only Cave declarations retain existing supported native takeoff/lan
 test('ordinary native fallback keeps one bounded owned attempt and never replays after movement failure',async()=>{
  const f=fixture(),goal={kind:'range',row:17,col:11,within:0};let calls=0;
  f.s.walkTo=async(col,row,options)=>{calls++;assert.equal(options.movementGeneration,0);assert.equal(options.maxSteps,12);f.c.room.objects.set(f.c.selfId,{...f.c.self,row,col,x:col*64+32,y:row*64+32,predicted:false});return {arrived:true};};
- const r=await runNodeRoute(f.s,{node:'victoria',mode:'approach',maxSteps:12},{...f.settings,objective:{...f.objective,approachGoal:goal},plan:async()=>({ok:false,reason:'bounded_plan'})});
+ const r=await runNodeRoute(f.s,{node:'victoria',mode:'approach',maxSteps:12},{...f.settings,objective:{...f.objective,approachGoal:goal},plan:async()=>({ok:false,reason:'node_route_not_proved'})});
  assert.equal(r.arrived,true);assert.equal(calls,1);assert.equal(f.activations.length,0);
  const failed=fixture();failed.s.walkTo=async()=>{calls++;return {arrived:false,reason:'movement_deviation'};};
- const q=await runNodeRoute(failed.s,{node:'victoria',mode:'approach',maxSteps:12},{...failed.settings,objective:{...failed.objective,approachGoal:goal},plan:async()=>({ok:false,reason:'bounded_plan'})});
+ const q=await runNodeRoute(failed.s,{node:'victoria',mode:'approach',maxSteps:12},{...failed.settings,objective:{...failed.objective,approachGoal:goal},plan:async()=>({ok:false,reason:'node_route_planning_budget'})});
  assert.equal(q.arrived,false);assert.equal(q.reason,'movement_deviation');assert.equal(calls,2);
 });
 
@@ -258,6 +303,40 @@ test('an actual lower-limb footing boards a native-proved suffix without replayi
  const p=await planNodeApproachAsync(f.s.world.geometry,f.s.world.map,{x:10128,y:23408},goal,{room:515,maxMs:5000,maxJumps:0});
  assert.equal(p.ok,true,JSON.stringify(p));assert.equal(p.jumps,0);assert(p.legs.every(l=>l.kind==='walk'));
  assert.deepEqual(p.legs[0].sourceWaypoints?.[0]??p.legs[0].waypoints[0],{x:10128,y:23408});
+});
+
+test('Peak recovery boards a checked walk from the exact stopped and survival-adjusted bodies',async()=>{
+ const map=loadMap(),geo=RoomGeometry.fromJSON(map.rooms[515].roo),goal={kind:'range',row:20,col:17,within:2};
+ for(const source of [{x:1696,y:2464},{x:1696,y:2656},{x:1656,y:2464}]){
+  const from=protocolToClient(source),plan=await planNodeApproachAsync(geo,map,from,goal,{room:515,maxMs:5000,maxJumps:2});
+  assert.equal(plan.ok,true,JSON.stringify(plan));assert.match(plan.source,/m59-peak-node-rails/);assert.equal(plan.jumps,2);
+  assert.equal(plan.boarding.kind,'peak-nearby-native-walk');assert(plan.boarding.distance>1024&&plan.boarding.distance<=3072);
+  assert.deepEqual(plan.boarding.points[0],from);assert.deepEqual(plan.legs[0].sourceWaypoints[0],from);
+  const floor=geo.floorBaseAtClient(from.x,from.y);
+  for(const [index,p] of plan.boarding.points.entries()){
+   assert.equal(p.x%16,0);assert.equal(p.y%16,0);assert(Math.abs(geo.floorBaseAtClient(p.x,p.y)-floor)<=384);
+   if(index){const a=plan.boarding.points[index-1];assert(Math.hypot(p.x-a.x,p.y-a.y)<=96);assert.equal(geo.traceFineMoveClient(a.x,a.y,p.x,p.y,{slide:false}).arrived,true);}
+  }
+  assert.equal(auditNodeWalk(plan,geo).ok,true);
+ }
+ const canonical=await planNodeApproachAsync(geo,map,{x:31232,y:50688},goal,{room:515,maxMs:5000,maxJumps:2});
+ assert.equal(canonical.ok,true);assert.equal(canonical.boarding,undefined);
+ const completedFalls=await planNodeApproachAsync(geo,map,{x:10128,y:23408},goal,{room:515,maxMs:5000,maxJumps:0});
+ assert.equal(completedFalls.ok,true);assert.equal(completedFalls.jumps,0);assert.equal(completedFalls.boarding,undefined);
+});
+
+test('Peak recovery cannot bridge a wall or an intermediate committing drop',()=>{
+ const map=loadMap(),geo=RoomGeometry.fromJSON(map.rooms[515].roo),from={x:26112,y:38400},goal={kind:'range',row:20,col:17,within:2};
+ for(const obstruction of ['wall','drop']){
+  const guarded=new Proxy(geo,{get(target,key){
+   if(obstruction==='wall'&&key==='traceFineMoveClient')return(ax,ay,bx,by,options)=>ax===from.x&&ay===from.y&&Math.hypot(bx-ax,by-ay)>1024
+    ?{arrived:false,blocked:true}:target.traceFineMoveClient(ax,ay,bx,by,options);
+   if(obstruction==='drop'&&key==='floorBaseAtClient')return(x,y,...args)=>x>from.x+64&&x<from.x+1024
+    ?target.floorBaseAtClient(x,y,...args)-512:target.floorBaseAtClient(x,y,...args);
+   const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;
+  }});
+  assert.equal(nodeRailCandidates(515,geo.security,from,goal,guarded).length,0,obstruction);
+ }
 });
 
 test('a blocked final stone point is still a confirmed per-axis activation-region arrival',async()=>{
