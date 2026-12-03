@@ -6,6 +6,9 @@ import {runNodeRoute,planNodeApproach,planNodeApproachAsync,nodeJumpDeclaration}
 import {nodeObjective} from './m59-node-objectives.mjs';
 import {protocolToClient} from './m59-finepos.mjs';
 import {script,runSingleNode,checkNodeRequest} from './fleetscripts/mana-node.mjs';
+import {enterPeakFromHills} from './m59-peak-node-entry.mjs';
+import {loadMap} from './m59-map.mjs';
+import {RoomGeometry} from './m59-roo.mjs';
 const h=await bastionHarness();
 function fixture(key='victoria',outcome='melded'){
  const f=h.fixture({from:{room:535,x:736,y:992}},{maxPackets:40,maxMs:30000}),messages=[],activations=[];
@@ -94,6 +97,7 @@ test('all thirteen catalog nodes have a public FleetScript selector and five-nod
   if(key==='corpse'||key==='mausoleum')assert.equal(steps.some(s=>s.do==='walk'),false);
  }
  const martyr=await script.steps({node:'martyr'});assert.deepEqual(martyr.filter(s=>s.do==='walk').map(s=>s.candidates),[[598,599,47],[599,47]]);
+ const peak=await script.steps({node:'peak',mode:'meld'});assert.deepEqual(peak.filter(s=>s.do==='walk').map(s=>s.candidates),[[516,515]]);
  const returning=await script.steps({node:'peak',mode:'return'});assert.equal(returning.some(s=>s.do==='walk'),false);
 });
 
@@ -110,6 +114,44 @@ test('only attested meld/already outcomes update node memory through the FleetSc
   const f=rpcFixture(status,{mode}),r=await runSingleNode(f.ctx,f.options,f.deps);
   assert.equal(f.memory.length,count);assert.equal(f.actions.length,1);
   assert.equal(r.ok,status!=='awaiting_mana_gate');
+ }
+});
+
+test('Peak dispatch lets the same keeper own the final map crossing and meld',async()=>{
+ const f=rpcFixture('melded',{key:'peak'});
+ f.scene.room.num=516;
+ const action=f.deps.observer.action;
+ f.deps.observer.action=async(...args)=>{
+  const reply=await action(...args);
+  f.scene.room.num=515;
+  return reply;
+ };
+ const result=await runSingleNode(f.ctx,f.options,f.deps);
+ assert.equal(result.status,'melded');
+ assert.deepEqual(f.actions.map(a=>[a.name,a.args.node,a.args.mode]),[['node_route','peak','meld']]);
+ assert.equal(result.end.room,515);
+});
+
+test('Peak entry cuts from the standard arrival and the reported failure pose to the exact north opening',async()=>{
+ const map=loadMap(),geometry=RoomGeometry.fromJSON(map.rooms[516].roo);
+ for(const start of [{row:41,col:7,x:480,y:2656},{row:34,col:33,x:2174,y:2182}]){
+  const client={self:start,selfId:12,sock:{},room:{id:16}};
+  const world={room:{num:516},geometry,map};
+  const session={client,world,need:()=>client,confirmPosition:async()=>client.self,
+   movementGeneration:1,movementWasCancelled:()=>false};
+  const result=await enterPeakFromHills(session,{deadline:Date.now()+15000},{walk:async(_session,{leg,exit})=>{
+   assert.deepEqual(exit,{to:515,row:1,col:20});
+   const from=leg.waypoints[0],end=leg.waypoints.at(-1);
+   assert.deepEqual({x:from.x,y:from.y},protocolToClient(start));
+   assert.deepEqual({x:end.x,y:end.y},{x:19872,y:512});
+   assert(leg.waypoints.slice(1).every((p,i)=>{
+    const a=leg.waypoints[i];return geometry.traceFineMoveClient(a.x,a.y,p.x,p.y,{slide:false}).arrived;
+   }));
+   world.room={num:515};client.room={id:15};client.self={row:50,col:31,x:2016,y:3232};
+   return {arrived:true,left_room:true};
+  }});
+  assert.equal(result.arrived,true,JSON.stringify(result));
+  assert.deepEqual(result.opening,{x:1306,y:96});
  }
 });
 
@@ -132,6 +174,29 @@ test('normal characters cannot start a guest acquisition or travel to the Underw
  const health={fleet:'test',game_server:{host:'127.0.0.1',port:15959},session_characters:{fixture:'Fixture'}},ctx={agent:'fixture',fleet:'test',state:{},call:async()=>({room:{num:2}})};
  await assert.rejects(checkNodeRequest(ctx,{node:'mausoleum'},{health,rostered:health.game_server}),/guest_only/);
  await assert.rejects(checkNodeRequest(ctx,{node:'corpse'},{health,rostered:health.game_server}),/existing-underworld/);
+});
+
+test('Peak preflight reads live broker health at the resolved control URL',async t=>{
+ const control='http://127.0.0.1:18901/';
+ const previous=process.env.M59_CONTROL_URL;
+ process.env.M59_CONTROL_URL=control;
+ t.after(()=>{if(previous===undefined)delete process.env.M59_CONTROL_URL;else process.env.M59_CONTROL_URL=previous;});
+ const game={host:'192.0.2.59',port:15959};
+ const health={fleet:'test',game_server:game,session_characters:{fixture:'Fixture'}};
+ const requests=[];
+ t.mock.method(globalThis,'fetch',async url=>{
+  requests.push(String(url));
+  return new Response(JSON.stringify(health));
+ });
+ const ctx={agent:'fixture',fleet:'test',state:{},call:async name=>{
+  assert.equal(name,'look');
+  return {room:{num:2}};
+ }};
+ await assert.rejects(checkNodeRequest(ctx,{node:'peak',mode:'meld'},{rostered:game}),/remote_requires_exact_expected_game/);
+ assert.equal(await checkNodeRequest(ctx,{node:'peak',mode:'meld',expectedGame:'192.0.2.59:15959'},{rostered:game}),true);
+ assert.deepEqual(requests,[control+'health',control+'health']);
+ assert.equal(ctx.state.nodeRequest.mode,'meld');
+ assert.equal(ctx.state.nodeEntryRoom,516);
 });
 
 test('Peak and Avar reuse narrow native-proved directional books for approach and return',async()=>{

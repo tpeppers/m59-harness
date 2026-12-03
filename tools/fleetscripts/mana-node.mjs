@@ -6,6 +6,7 @@ import {createRailObserver} from '../m59-rail-observer.mjs';
 import {railIdentityProblem} from '../m59-node-tour-policy.mjs';
 import {rosterGameEndpoint,stateFileFor,resolveControlUrl} from '../m59-fleetpath.mjs';
 import {updateNodeMemory} from '../m59-node-memory.mjs';
+import {HILLS_ROOM} from '../m59-peak-node-entry.mjs';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -16,7 +17,14 @@ const requested=(node,mode)=>{const objective=nodeObjective(node);if(!objective)
  return {objective,mode:purpose};};
 export async function checkNodeRequest(ctx,options,{health=null,rostered=null}={}){
  const {objective,mode}=requested(options.node,options.mode);
- const live=health??await(await fetch(new URL('health',resolveControlUrl()),{signal:AbortSignal.timeout(10000)})).json();
+ let live=health;
+ if(!live){
+  const control=resolveControlUrl();
+  if(!control.url)throw Error(control.why??'node_broker_control_url_required');
+  const response=await fetch(new URL('/health',control.url),{signal:AbortSignal.timeout(10000)});
+  if(!response.ok)throw Error('node_broker_health_http_'+response.status);
+  live=await response.json();
+ }
  const fleet=ctx.fleet??live.fleet;
  const problem=railIdentityProblem({fleet,agent:ctx.agent,health:live,expectedGame:options.expectedGame,
   rostered:rostered??rosterGameEndpoint(stateFileFor(fleet)),checkedRail:true,candidates:false});
@@ -27,7 +35,8 @@ export async function checkNodeRequest(ctx,options,{health=null,rostered=null}={
  if(!gate.ok)throw Error(gate.reason);
  ctx.state.nodeIdentity={fleet,character:live.session_characters[ctx.agent],server:live.session_game_servers?.[ctx.agent]??live.game_server};
  ctx.state.nodeRequest={node:objective.key,mode,prerequisites:objective.prerequisites,movement:objective.movement};
- ctx.state.nodeEntryRoom=look.room?.num===objective.room?objective.room:objective.entry.kind==='portal'?objective.entry.room:objective.room;
+ ctx.state.nodeEntryRoom=look.room?.num===objective.room?objective.room:
+  objective.key==='peak'?HILLS_ROOM:objective.entry.kind==='portal'?objective.entry.room:objective.room;
  ctx.state.nodeFirstRoad=['ukgoth','martyr'].includes(objective.key)&&![599,47].includes(look.room?.num)?598:ctx.state.nodeEntryRoom;
  return true;
 }
@@ -68,7 +77,9 @@ export async function runSingleNode(ctx,options,{observer=null,writeReceipt=null
     }
    }
   }
-  if(!reply&&scene.room?.num!==objective.room&&!(mode==='return'&&objective.key==='martyr'&&scene.room?.num===objective.exit?.destination))reply={arrived:false,status:'stopped',reason:'node_destination_room_required',destination:objective.room};
+  const peakEntry=objective.key==='peak'&&mode!=='return'&&scene.room?.num===HILLS_ROOM;
+  const returnedMartyr=mode==='return'&&objective.key==='martyr'&&scene.room?.num===objective.exit?.destination;
+  if(!reply&&scene.room?.num!==objective.room&&!peakEntry&&!returnedMartyr)reply={arrived:false,status:'stopped',reason:'node_destination_room_required',destination:objective.room};
   if(!reply){
    checkOwner(scene);
    const action=objective.key==='ice'?'ice_node_route':'node_route';
@@ -98,7 +109,7 @@ export async function runSingleNode(ctx,options,{observer=null,writeReceipt=null
 export const script={
  name:'mana-node',describe:'Approach or meld one source-backed node using native checked movement; external prerequisites stay explicit',
  recipe:{run:'mana-node agents=<a,b,...> node=<key> [mode=approach|meld|return|stage] [expectedGame=host:port]',
-  needs:['external node appearance/access conditions must be supplied separately','meld proves a fresh server reply or a stable same-connection MAX mana grant'],
+  needs:['remote fleets require expectedGame=<verified game host:port>','external node appearance/access conditions must be supplied separately','meld proves a fresh server reply or a stable same-connection MAX mana grant'],
   notes:['Ice and Fey default to approach. Use mode=meld after preparing external conditions. Ukgoth mode=stage confirms readiness before spending a separate Relic.','Guest nodes are excluded; corpse is only attempted when already in the Underworld.','get-all-nodes remains the robust promoted five-node circuit. Classic default meld preserves its prior walk/crawl health and body patience; explicit mode=meld selects checked node routing.']},
  params:{agents:{type:'agents',required:true},node:{type:'string',required:true,describe:nodeObjectives().map(o=>o.key).join(', ')},
   mode:{type:'string',describe:'approach, meld, return, or Ukgoth stage; defaults to the catalog objective'},expectedGame:{type:'string'},
@@ -109,7 +120,7 @@ export const script={
   const classic=options.mode==null&&['victoria','sentinel','ancient','badlands','cave'].includes(objective.key);
   const roads=objective.travelPolicy==='ordinary'&&mode!=='return'
    ?[...(['ukgoth','martyr'].includes(objective.key)?[walk(state=>state.nodeFirstRoad,{candidates:[598,599,objective.room]})]:[]),
-    walk(state=>state.nodeEntryRoom,{candidates:[...new Set([objective.entry.kind==='portal'?objective.entry.room:objective.room,objective.room])]})]:[];
+    walk(state=>state.nodeEntryRoom,{candidates:[...new Set([objective.key==='peak'?HILLS_ROOM:objective.entry.kind==='portal'?objective.entry.room:objective.room,objective.room])]})]:[];
   return [guard(ctx=>checkNodeRequest(ctx,options)),rest({health:0.99,optional:true}),act('rest',{stand:true}),...roads,act('rest',{stand:true}),
    ...(classic?[
     walkTo(objective.target.col,objective.target.row,{within:4,room:objective.room,optional:true,deadlineMs:300000}),

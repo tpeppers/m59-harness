@@ -1,5 +1,26 @@
 # Seafarer's Peak — room 515, r20c17
 
+## Production FleetScript entry
+
+In the deployed FleetScript REPL, keep the runner open through the `NODE`
+receipt. Supply the exact game endpoint verified against the selected roster.
+
+```text
+mana-node agents=<agent> node=peak mode=meld expectedGame=<host:port>
+```
+
+The script now travels to The Hills (516) and lets the same keeper take the
+checked fine opening into Peak (515) before climbing to the node. The former
+coarse r1c19 anchor used a different shelf and repeatedly exhausted exits.
+Characters already in Peak start at their current confirmed footing.
+
+On December 2, 2026 a quiet native regression started at The Hills' normal
+arrival from Druid Hills, crossed the north boundary at r1c20, made both
+declared falls inside Peak, and melded the live node. The run took 263.736s
+at 36/36 HP. The server reported the meld, and MAX mana settled from 21 to 27.
+The isolated baseline was restored. This was an authored arrival in The Hills.
+Receipt SHA-256 `4bd28773d63f96c48d13531df87f13133f6e9d1c42bf6b98c247da2f6d623b13`.
+
 ## 2026-12-01: normal-entry room traversal verified on the current controller
 
 A current quiet native run started at the normal room-local entrance r50c31,
