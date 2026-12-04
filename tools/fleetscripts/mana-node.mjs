@@ -117,7 +117,9 @@ export const script={
  async steps(options){
   const {objective,mode}=requested(options.node,options.mode);
   const guard=fn=>verify(async ctx=>{try{return await fn(ctx);}catch(error){ctx.state.nodeFailure=error.message;console.error('MANA NODE: '+error.message);return false;}},'node objective stopped; inspect nodeAcquisition/nodeFailure');
-  const classic=options.mode==null&&['victoria','sentinel','ancient','badlands','cave'].includes(objective.key);
+  // Not Ancient: its stone is reached only through three declared falls, and the
+  // classic walk_to falls into the 3520 valley instead (Waldorf, 2026-12-04).
+  const classic=options.mode==null&&['victoria','sentinel','badlands','cave'].includes(objective.key);
   const roads=objective.travelPolicy==='ordinary'&&mode!=='return'
    ?[...(['ukgoth','martyr'].includes(objective.key)?[walk(state=>state.nodeFirstRoad,{candidates:[598,599,objective.room]})]:[]),
     walk(state=>state.nodeEntryRoom,{candidates:[...new Set([objective.key==='peak'?HILLS_ROOM:objective.entry.kind==='portal'?objective.entry.room:objective.room,objective.room])]})]:[];

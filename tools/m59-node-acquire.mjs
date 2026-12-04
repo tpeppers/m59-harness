@@ -65,8 +65,13 @@ export function nodeRailCandidates(room,security,from,goal,geo=null){
  const candidates=[];
  // Explicit small, source-attested directional books. Every point, wire chord
  // and declared jump is re-proved against the current live geometry below.
- for(const path of ['../substrate/m59-peak-node-rails.json','../substrate/m59-avar-node-rails.json','../substrate/m59-ukgoth-node-rails.json','../substrate/m59-martyr-node-rails.json','../substrate/node-tour-rails.json','../substrate/node-rails.json']){
+ // Ancient (579): the local tour bake's rails were cut with a slide-tolerant edge
+ // and fail this planner's exact chord proof, so the room had no usable rail and
+ // the fine-router fallback spent the whole planning budget. Its committed book
+ // is the same three-fall climb re-cut under slide:false.
+ for(const path of ['../substrate/m59-peak-node-rails.json','../substrate/m59-avar-node-rails.json','../substrate/m59-ukgoth-node-rails.json','../substrate/m59-martyr-node-rails.json','../substrate/m59-ancient-node-rails.json','../substrate/node-tour-rails.json','../substrate/node-rails.json']){
   let book;try{book=JSON.parse(readFileSync(new URL(path,import.meta.url),'utf8'));}catch{continue;}
+  if(book.format==='m59-node-rail-set/1'&&(book.room!==Number(room)||book.security!==security))continue;
   const routes=book.format==='m59-node-rail/1'&&book.room===Number(room)&&book.security===security
    ?[book.approach,book.return]:book.stones?.filter(s=>s.room===Number(room)).flatMap(s=>s.routes??[])??[];
   for(const route of routes){

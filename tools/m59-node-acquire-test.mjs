@@ -325,6 +325,24 @@ test('Peak recovery boards a checked walk from the exact stopped and survival-ad
  assert.equal(completedFalls.ok,true);assert.equal(completedFalls.jumps,0);assert.equal(completedFalls.boarding,undefined);
 });
 
+// Ancient 2026-12-04 (Waldorf): the classic walk_to dropped the body into the
+// 3520 valley at r42c32 and every checked plan from there, and from both canonical
+// entries, spent its whole budget. The local tour bake's rails slide along walls
+// and fail the exact chord proof; the committed strict book must plan at once.
+test('Ancient plans its three declared falls from the valley and from every entry within budget',()=>{
+ const map=loadMap(),geo=RoomGeometry.fromJSON(map.rooms[579].roo),goal={kind:'range',row:52,col:30,within:2};
+ geo.roomNum=579;const mask=geo.buildStepMask();if(mask)geo.attachStepMask(mask);
+ for(const from of [protocolToClient({x:2104,y:2736}),{x:72192,y:39424},{x:75264,y:38400},{x:16432,y:128}]){
+  const began=Date.now(),plan=planNodeApproach(geo,map,from,goal,{room:579,maxMs:5000,maxJumps:4});
+  assert.equal(plan.ok,true,JSON.stringify({from,plan}));assert.match(plan.source,/m59-ancient-node-rails/);
+  assert.equal(plan.jumps,3);assert(Date.now()-began<5000);assert.equal(auditNodeWalk(plan,geo).ok,true);
+  assert.deepEqual(plan.legs.filter(l=>l.kind==='jump').map(l=>`r${l.declaration.from.row}c${l.declaration.from.col}`),['r40c33','r38c33','r38c31']);
+  for(const leg of plan.legs.filter(l=>l.kind==='walk'))for(let i=1;i<leg.waypoints.length;i++){const a=leg.waypoints[i-1],b=leg.waypoints[i];
+   assert.equal(geo.traceFineMoveClient(a.x,a.y,b.x,b.y,{slide:false}).arrived,true);}
+ }
+ assert.equal(nodeRailCandidates(579,geo.security+1,{x:75264,y:38400},goal,geo).filter(c=>/ancient/.test(c.source)).length,0);
+});
+
 test('Peak recovery cannot bridge a wall or an intermediate committing drop',()=>{
  const map=loadMap(),geo=RoomGeometry.fromJSON(map.rooms[515].roo),from={x:26112,y:38400},goal={kind:'range',row:20,col:17,within:2};
  for(const obstruction of ['wall','drop']){
@@ -353,6 +371,9 @@ test('classic default meld retains safe rest, stand and the prior health/body cr
  assert.equal(steps.filter(s=>s.do==='act'&&s.tool==='rest'&&s.args?.stand===true).length,2);
  const crawl=steps.find(s=>s.do==='crawl_to');assert.equal(crawl.healBelow,0.7);assert.equal(crawl.bodyRetries,12);assert.equal(crawl.within,2);
  const explicit=await script.steps({node:'cave',mode:'meld'});assert.equal(explicit.some(s=>s.do==='crawl_to'),false);
+ // Ancient's stone is reached only by three declared falls; a plain walk_to
+ // falls into the valley instead (Waldorf, 2026-12-04), so it has no classic.
+ const ancient=await script.steps({node:'ancient'});assert.equal(ancient.some(s=>s.do==='crawl_to'||s.do==='walk_to'&&s.optional),false);
 });
 
 test('Ukgoth and Martyr normal roads stage through598 unless already in the destination area',async()=>{
