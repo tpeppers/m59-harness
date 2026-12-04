@@ -59,28 +59,28 @@ export async function enterPeakFromHills(session, { deadline, isInterrupted = ()
     const ordered = [...openings].sort((a,b)=>preferred(a)-preferred(b)||distance(a)-distance(b));
     let walked = null;
     for (const avoid of variants) {
-    if (walked) break;
-    for (const opening of ordered) {
-      if (!inHills()) return stopped('peak_entry_interrupted',{stalls});
-      const goal = opening.fine_stand_on;
-      const budget = Math.min(3500,remaining());
-      const rail = await cut(geo,from,goal,{
-        ...collision, avoidSquares:avoid, maxMs:budget,
-      },{cancelled:()=>!inHills(),timeoutMs:Math.min(remaining(),budget+1000)});
-      if (!inHills()) return stopped('peak_entry_interrupted',{stalls});
-      if (!rail.ok || !rail.bridgeOk || rail.partial || !rail.waypoints?.length) continue;
-      const end = rail.waypoints.at(-1), target = protocolToClient(goal);
-      const gap = Math.hypot(end.x-target.x,end.y-target.y);
-      if (gap>128) continue;
-      const bridge = gap>0.05&&geo.traceFineMoveClient(end.x,end.y,target.x,target.y,{...collision,slide:false});
-      if (gap>0.05&&(!bridge?.arrived||bridge.blocked||Math.hypot(bridge.x-target.x,bridge.y-target.y)>0.05)) continue;
-      const waypoints = gap>0.05?[...rail.waypoints,target]:rail.waypoints;
-      const leg = coalesceCheckedRailLeg(geo,{kind:'walk',waypoints},{avoidSquares:avoid,maxDistance:64});
-      const exit = {to:PEAK_ROOM,row:opening.stand_on.row,col:opening.stand_on.col};
-      const crossed = await walk(session,{room:HILLS_ROOM,leg,exit,bodyDetour:true,bodyStallMs,timeoutMs:remaining()});
-      walked = {exit,crossed,around:avoid!==base};
-      break;
-    }
+      if (walked) break;
+      for (const opening of ordered) {
+        if (!inHills()) return stopped('peak_entry_interrupted',{stalls});
+        const goal = opening.fine_stand_on;
+        const budget = Math.min(3500,remaining());
+        const rail = await cut(geo,from,goal,{
+          ...collision, avoidSquares:avoid, maxMs:budget,
+        },{cancelled:()=>!inHills(),timeoutMs:Math.min(remaining(),budget+1000)});
+        if (!inHills()) return stopped('peak_entry_interrupted',{stalls});
+        if (!rail.ok || !rail.bridgeOk || rail.partial || !rail.waypoints?.length) continue;
+        const end = rail.waypoints.at(-1), target = protocolToClient(goal);
+        const gap = Math.hypot(end.x-target.x,end.y-target.y);
+        if (gap>128) continue;
+        const bridge = gap>0.05&&geo.traceFineMoveClient(end.x,end.y,target.x,target.y,{...collision,slide:false});
+        if (gap>0.05&&(!bridge?.arrived||bridge.blocked||Math.hypot(bridge.x-target.x,bridge.y-target.y)>0.05)) continue;
+        const waypoints = gap>0.05?[...rail.waypoints,target]:rail.waypoints;
+        const leg = coalesceCheckedRailLeg(geo,{kind:'walk',waypoints},{avoidSquares:avoid,maxDistance:64});
+        const exit = {to:PEAK_ROOM,row:opening.stand_on.row,col:opening.stand_on.col};
+        const crossed = await walk(session,{room:HILLS_ROOM,leg,exit,bodyDetour:true,bodyStallMs,timeoutMs:remaining()});
+        walked = {exit,crossed,around:avoid!==base};
+        break;
+      }
     }
     if (!walked) return stopped(openings.length?(stalls.length?'peak_entry_body_stall':'peak_entry_rail_not_proved'):'peak_entry_opening_not_published',{stalls});
     const {exit,crossed} = walked;
