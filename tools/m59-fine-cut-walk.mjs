@@ -26,12 +26,16 @@ export function parseSquare(v) {
 // The centre of a coarse square, in client units: row is y and col is x, one square of margin less on the wire.
 export const squareCentreClient = ({ row, col }) => ({ x: (col - 1) * SQUARE_CLIENT + SQUARE_CLIENT / 2, y: (row - 1) * SQUARE_CLIENT + SQUARE_CLIENT / 2 });
 
-export function planFineCutWalk(geo, from, toSquare, { room = geo?.room ?? null } = {}) {
+export function planFineCutWalk(geo, from, toSquare, { room = geo?.room ?? null, at = null } = {}) {
   const to = parseSquare(toSquare);
   if (!geo || !(to.row >= 1 && to.row <= geo.rows && to.col >= 1 && to.col <= geo.cols))
     return { ok: false, why: `r${to.row}c${to.col} is outside the room` };
   if (!Number.isFinite(from?.x) || !Number.isFinite(from?.y)) return { ok: false, why: 'no fine position for the body' };
-  const target = { kind: 'cut', room, ...to, ...squareCentreClient(to) };
+  // `at` (client units, inside that square) ends the cut at an exact point rather than the square's centre: two group
+  // members queued 512 apart on one rail may share a square, and both aiming at its centre is a body-block.
+  const exact = Number.isFinite(at?.x) && Number.isFinite(at?.y) && Math.floor(at.y / SQUARE_CLIENT) + 1 === to.row && Math.floor(at.x / SQUARE_CLIENT) + 1 === to.col;
+  if (at && !exact) return { ok: false, why: `the exact point (${at?.x},${at?.y}) is not inside r${to.row}c${to.col}` };
+  const target = { kind: 'cut', room, ...to, ...(exact ? { x: at.x, y: at.y } : squareCentreClient(to)) };
   // The rail cut first (exact endpoint, small budget); the node tour's own wider box flood when it cannot reach.
   // Gonzo, Ukgoth r21c25, 2026-10-20 16:11Z: "the flood did not reach the goal" from his live fine position, though
   // both floods reach the post from that square's centre offline.

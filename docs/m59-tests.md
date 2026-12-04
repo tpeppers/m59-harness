@@ -15,14 +15,20 @@ and rail-book hashes. It opens no game connection. Exit1 indicates a failed
 positive/negative control or changed inputs; exit2 indicates explicitly
 unresolved/controller-only scope, rather than silently counting it as success.
 
-`m59-groupwalk-test.mjs` (22) pins the group walk ([docs/m59-group-walk.md](m59-group-walk.md)). It checks the
+`m59-groupwalk-test.mjs` (31) pins the group walk ([docs/m59-group-walk.md](m59-group-walk.md)). It checks the
 following. The game clock reads the 06:06:39Z receipt as hour 0, and hour 0 next begins at :05:40.6. The backward
 schedule is monotone, a late start is refused, and `maxBodiesFor` names the group that still fits. Stand squares
 are distinct, keep the minimum gap and avoid the stage, the stone and r28c59. A barrier with a dropped body
 resolves, and stragglers are dropped or the barrier aborts. The relay is FIFO, skips the dropped, makes one speech
 per crosser at least 17 s apart, and cancels and awaits a failed crosser's run before the next turn. The Ukgoth
 trip is planned for 1, 4, 10 and 20 bodies on the real rail book and map. A compiled walk driven by a fake runner
-drops a failed body without stalling the others and runs every tail.
+drops a failed body without stalling the others and runs every tail, and the last tail forgets the run. Since
+the 2026-12-04 review it also pins: the mover walks to a queue slot's exact point (never two bodies to one square's
+centre), with `bodyDetour`, a keeper budget under the call's and a keeper recovery waited out; a `.next` skip ends
+every body's wait; a stopped or finished run is never reused by the next invocation, and stale stop/skip files are
+ignored; a REPL plan without a key gives every body one group; `cancel_movement` needs the keeper's state, no
+recovery and high known health; the approach budget is one turn; the meld stagger is anchored to the first body;
+and the last speech leaves at least 80 s before hour 1.
 
 `m59-pilot-watch-test.mjs` (35) pins the watcher: the keeper the broker attaches to a person's
 proxied connection so reads stay live while they play (docs/m59-plan-tab.md, "Live reads while you

@@ -104,13 +104,14 @@ export function legEstimate(leg = {}) {
 /**
  * THE SCHEDULE, WORKED BACKWARDS FROM THE DEADLINE.
  *
- *   legs: [{ id, ms, departGapMs = 0, slackMs = 0 (a margin AFTER this leg), serial? : { cycleMs, tailMs = 0 } }]
+ *   legs: [{ id, ms, departGapMs = 0, slackMs = 0 (a margin AFTER this leg), serial? : { cycleMs, tailMs = 0, reserveMs = 0 } }]
  *   bodies: N
  *   deadlineAt: when the LAST leg must be finished, before `marginMs` is taken off ("no harm a minute early")
  *
  * The last leg ends at `deadlineAt - marginMs`. A leg walked single file takes `ms + (N-1)*departGapMs` (the tail
- * of the file); a SERIAL leg (a relay: one body at a time through a scarce place) takes `N*cycleMs + tailMs` (the
- * last body's own walk after its turn). Each leg starts that long before it ends, and ends its own `slackMs` before
+ * of the file); a SERIAL leg (a relay: one body at a time through a scarce place) takes `N*cycleMs + tailMs + reserveMs`
+ * (the last body's own walk after its turn, and room for turns that overrun their cycle -- a turn that fails holds
+ * the scarce place longer than one that works, and without a reserve every overrun is paid by the END of the file). Each leg starts that long before it ends, and ends its own `slackMs` before
  * the next leg starts (T_end[k] = T_start[k+1] - slackMs[k]). Body i departs leg k at `start[k] + i*departGapMs` (serial: `start + i*cycleMs`).
  *
  * `latestMusterAt` is the start of leg 0; `fits` is `now <= latestMusterAt`. A run that does not fit is REFUSED by
@@ -127,8 +128,9 @@ export function planSchedule({ legs, bodies, deadlineAt, marginMs = 60_000, now 
     const end = k === legs.length - 1 ? next : next - Math.max(0, Number(leg.slackMs) || 0);
     const ms = Math.max(0, Math.ceil(Number(leg.ms) || 0));
     const gap = Math.max(0, Number(leg.departGapMs) || 0);
-    const serial = leg.serial ? { cycleMs: Math.max(0, Number(leg.serial.cycleMs) || 0), tailMs: Math.max(0, Number(leg.serial.tailMs) || 0) } : null;
-    const durationMs = serial ? ms + N * serial.cycleMs + serial.tailMs : ms + (N - 1) * gap;
+    const serial = leg.serial ? { cycleMs: Math.max(0, Number(leg.serial.cycleMs) || 0), tailMs: Math.max(0, Number(leg.serial.tailMs) || 0),
+                                  reserveMs: Math.max(0, Number(leg.serial.reserveMs) || 0) } : null;
+    const durationMs = serial ? ms + N * serial.cycleMs + serial.tailMs + serial.reserveMs : ms + (N - 1) * gap;
     const start = end - durationMs;
     const step = serial ? serial.cycleMs : gap;
     out[k] = { id: leg.id ?? `leg${k}`, start, end, durationMs, ms, departGapMs: step, serial: !!serial,
@@ -271,13 +273,16 @@ export function formatSchedule(plan, { label = 'deadline', ref = plan.deadlineAt
  *   g.arrive(wp, agent)            this body reached waypoint `wp`
  *   g.drop(agent, reason)          this body is out of the group; wakes every barrier, frees its slot and turn
  *   await g.barrier(wp, agent, b)  -> { verdict, drop, why } (stragglerDecision, re-asked on every change)
- *   await g.waitUntil(t, agent)    sleep to a wall-clock time; ends early on the stop file or a `.next` skip
+ *   await g.waitUntil(t, agent)    sleep to a wall-clock time; ends early on the stop file or a `.next` skip -- a skip
+ *                                  is the GROUP's: every body waiting when it is seen ends its wait, not only the one
+ *                                  that happened to consume the file
  *   await g.turn(key, agent, opts) FIFO relay: resolves when it is this body's turn (`order` set by setOrder)
  *   g.release(key, agent)          the current turn-holder is clear; the next may start
  *   await g.paced(key, gapMs)      reserve the next moment at least `gapMs` after the last one (a speech)
  */
 export function createGroupRun(key, agents, { now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)),
-                                              stopRequested = () => false, skipRequested = () => false, pollMs = 1000 } = {}) {
+                                              stopRequested = () => false, skipRequested = () => false, pollMs = 1000,
+                                              runId = null } = {}) {
   const listeners = new Set();
   const changed = () => { for (const f of [...listeners]) f(); };
   const wake = (ms) => new Promise(resolve => {
@@ -287,7 +292,7 @@ export function createGroupRun(key, agents, { now = () => Date.now(), sleep = ms
   const g = {
     key, agents: [...agents], arrived: new Map(), dropped: new Map(), slots: new Map(), roleOf: new Map(),
     order: [...agents], turns: new Map(), pace: new Map(), log: [], stopped: null, data: {},
-    now, sleep,
+    now, sleep, runId, bornAt: now(), skipAt: null, begun: new Set(), ended: new Set(),
     note(agent, what) { g.log.push({ at: now(), agent, what }); },
     setOrder(order) { g.order = [...order]; changed(); },
     indexOf(agent) { const i = g.order.indexOf(agent); return i < 0 ? g.agents.indexOf(agent) : i; },
@@ -301,7 +306,11 @@ export function createGroupRun(key, agents, { now = () => Date.now(), sleep = ms
     },
     live() { return g.agents.filter(a => !g.dropped.has(a)); },
     stop(why) { if (!g.stopped) { g.stopped = String(why ?? 'stopped'); changed(); } },
-    checkStop() { if (!g.stopped && stopRequested()) g.stop('stop file'); return g.stopped; },
+    checkStop() { if (!g.stopped && stopRequested(g)) g.stop('stop file'); return g.stopped; },
+    /** A `.next` skip seen by any body ends every wait that began at or before it. */
+    checkSkip() { if (skipRequested(g)) { g.skipAt = now(); g.note(null, 'skip'); changed(); } return g.skipAt; },
+    /** Every body has run its last step, or never began and was dropped: the run is over and may be forgotten. */
+    finished() { return g.agents.every(a => g.ended.has(a) || (g.dropped.has(a) && !g.begun.has(a))); },
     async barrier(wp, agent, spec = {}) {
       if (agent) g.arrive(wp, agent);
       const deadlineAt = typeof spec.deadlineAt === 'function' ? spec.deadlineAt(g) : (spec.deadlineAt ?? Infinity);
@@ -314,12 +323,13 @@ export function createGroupRun(key, agents, { now = () => Date.now(), sleep = ms
         await wake(Number.isFinite(deadlineAt) ? deadlineAt - now() : pollMs);
       }
     },
-    async waitUntil(t, agent = null) {
+    async waitUntil(t, agent = null, { since = now() } = {}) {
       for (;;) {
         if (g.checkStop()) return { ok: false, why: g.stopped };
         if (agent && g.dropped.has(agent)) return { ok: false, why: `dropped: ${g.dropped.get(agent)}` };
         if (now() >= t) return { ok: true };
-        if (skipRequested()) return { ok: true, skipped: true };
+        g.checkSkip();
+        if (g.skipAt != null && g.skipAt >= since) return { ok: true, skipped: true };
         await wake(t - now());
       }
     },
@@ -362,11 +372,30 @@ export function createGroupRun(key, agents, { now = () => Date.now(), sleep = ms
   return g;
 }
 
-/** Runs keyed by name, so every body's steps in one process find the same coordinator. */
+/**
+ * Runs keyed by name AND INVOCATION, so every body's steps in one fleetScript run find the same coordinator and the
+ * next run never does. The REPL runs scripts in-process, so a coordinator keyed by name alone outlived its run: a
+ * trip refused as "too early" was still stopped when the same line was typed again half an hour later, and every
+ * body failed its preflight with the old reason (review, 2026-12-04). `runId` names the invocation (invocationId).
+ */
 const RUNS = new Map();
-export function groupRun(key, agents, opts) {
-  const g = RUNS.get(key);
-  if (g && g.agents.length === agents.length && agents.every(a => g.agents.includes(a))) return g;
-  const fresh = createGroupRun(key, agents, opts); RUNS.set(key, fresh); return fresh;
+const runKey = (key, runId) => runId == null ? String(key) : `${key}#${runId}`;
+export function groupRun(key, agents, opts = {}) {
+  const rk = runKey(key, opts.runId);
+  const g = RUNS.get(rk);
+  if (g && !g.finished() && g.agents.length === agents.length && agents.every(a => g.agents.includes(a))) return g;
+  const fresh = createGroupRun(key, agents, opts); RUNS.set(rk, fresh); return fresh;
 }
-export const forgetRun = key => RUNS.delete(key);
+export const forgetRun = (key, runId = null) => RUNS.delete(runKey(key, runId));
+/**
+ * ONE ID PER INVOCATION. The runner calls a script's `steps` once per body (and again for its preflight samples), each
+ * with a fresh params object but the SAME agents array, so that array's identity is what one invocation shares. A
+ * token that is not an object (a test calling steps by hand with a string) gets no id, and the run is keyed by name.
+ */
+const INVOCATIONS = new WeakMap();
+let invocationSeq = 0;
+export function invocationId(token) {
+  if (!token || typeof token !== 'object') return null;
+  if (!INVOCATIONS.has(token)) INVOCATIONS.set(token, `${Date.now().toString(36)}-${++invocationSeq}`);
+  return INVOCATIONS.get(token);
+}

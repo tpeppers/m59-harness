@@ -4,11 +4,16 @@
 //   node tools/m59-groupwalk-test.mjs
 import assert from 'node:assert/strict';
 import { gameHourAt, nextGameHourStart, GAME_HOUR_MS, CYCLE_MS } from './m59-dayclock.mjs';
+import { writeFileSync, unlinkSync, mkdirSync, existsSync, utimesSync } from 'node:fs';
 import { planSchedule, maxBodiesFor, legEstimate, resolveDeadline, orderSingleFile, assignSlots, railSlots, boxSquares,
-         stragglerDecision, createGroupRun, squareCentre, squareOf, dist, toPoint, formatSchedule, MIN_OPEN_GAP } from './m59-groupwalk.mjs';
-import { compileGroupWalk, normaliseSpec, script as groupScript } from './fleetscripts/group-walk.mjs';
-import { planUkgothTrip, formatUkgothPlan, boxCandidates, queueSlots, ukgothGate, crossOnce, BOX_PATH, STONE,
+         stragglerDecision, createGroupRun, groupRun, invocationId, squareCentre, squareOf, dist, toPoint, formatSchedule, MIN_OPEN_GAP } from './m59-groupwalk.mjs';
+import { compileGroupWalk, normaliseSpec, specFromParams, defaultKey, stopFile, nextFile, stopRequestedFor, consumeNextFor,
+         cutTargetOf, fineCutMover, LOG_DIR, script as groupScript } from './fleetscripts/group-walk.mjs';
+import { planUkgothTrip, formatUkgothPlan, boxCandidates, queueSlots, ukgothGate, crossOnce, cancelSafeFrom, relayReserveMs,
+         ukgothSpec, BOX_PATH, STONE, APPROACH_MAX_MS, LAST_SPEECH_BEFORE_END_MS, CANCEL_SAFE_HEALTH,
          SPEECH, SPEECH_GAP_MS, geometryStandable, relicsIn, script as ukgothScript, windowStart } from './fleetscripts/ukgoth-group-node.mjs';
+import { planFineCutWalk } from './m59-fine-cut-walk.mjs';
+import { roomGeometry } from './m59-ground.mjs';
 
 let count = 0;
 const tests = [];
@@ -81,6 +86,11 @@ test('a late start is refused, and maxBodiesFor names the largest group that sti
   assert.equal(planSchedule({ legs: LEGS, bodies: m + 1, deadlineAt: H0, now: late }).fits, false);
   assert.equal(maxBodiesFor({ legs: LEGS, deadlineAt: H0, now: H0 }), 0);
   assert.match(formatSchedule(p20), /FITS/);
+  // a relay's overrun reserve moves its start earlier by exactly the reserve, and nothing after it
+  const withReserve = LEGS.map(l => l.serial ? { ...l, serial: { ...l.serial, reserveMs: 100_000 } } : l);
+  const r = planSchedule({ legs: withReserve, bodies: 10, deadlineAt: H0, now: H0 - 3_600_000 });
+  const n = planSchedule({ legs: LEGS, bodies: 10, deadlineAt: H0, now: H0 - 3_600_000 });
+  assert.equal(r.legs[3].start, n.legs[3].start - 100_000); assert.equal(r.legs[3].end, n.legs[3].end);
 });
 
 // ------------------------------------------------------------------ order and slots
@@ -112,6 +122,20 @@ test('rail queue slots on the Ukgoth stage rail: behind the stage, >= 512 apart,
   for (let i = 1; i < 20; i++) { assert.ok(dist(q.slots[i], q.slots[i - 1]) >= 512); assert.ok(q.slots[i].index < q.slots[i - 1].index); }
   for (const s of q.slots) assert.ok(dist(s, gate.stage) >= 1024);
   assert.equal(railSlots([{ x: 0, y: 0 }, { x: 10, y: 0 }], { count: 3 }).ok, false);
+  // WHAT THE MOVER WALKS TO is the slot's exact point, never its square's centre: two slots may share a square
+  // (review 2026-12-04: queueSlots(20) is 11 squares), and the targets the mover gets must still be >= 512 apart.
+  const targets = q.slots.map(cutTargetOf);
+  for (const [i, a] of targets.entries()) for (const b of targets.slice(i + 1)) assert.ok(dist(a, b) >= 512, 'two bodies sent to one point');
+  assert.deepEqual(cutTargetOf({ row: 49, col: 43 }), squareCentre({ row: 49, col: 43 }));
+});
+test('a fine cut ends at the exact slot point, and refuses a point outside its square', () => {
+  const gate = ukgothGate(), q = queueSlots(6, gate), geo = roomGeometry(599);
+  const slot = q.slots[3], from = gate.before[Math.max(0, slot.index - 40)];
+  const plan = planFineCutWalk(geo, { x: from.x, y: from.y }, { row: slot.row, col: slot.col }, { room: 599, at: { x: slot.x, y: slot.y } });
+  assert.equal(plan.ok, true, plan.why);
+  const end = plan.route.legs[0].waypoints.at(-1);
+  assert.ok(dist(end, slot) <= 8, `cut ends ${Math.round(dist(end, slot))} from the slot point`);
+  assert.equal(planFineCutWalk(geo, from, { row: slot.row, col: slot.col }, { at: { x: slot.x + 4096, y: slot.y } }).ok, false);
 });
 
 // ------------------------------------------------------------------ stragglers
@@ -159,23 +183,83 @@ test('the relay is FIFO in file order, skips the dropped and drops a body that n
   g.stop('stop file');
   assert.equal((await g.waitUntil(c.now() + 99_999)).ok, false);
 });
+test('the stand-square mover: exact point, keeper budget under the call, bodyDetour, and a keeper recovery is waited out', async () => {
+  const gate = ukgothGate(), slot = queueSlots(6, gate).slots[3], from = gate.before[Math.max(0, slot.index - 40)];
+  const c = virtualClock(), sent = [];
+  let pos = { x: from.x, y: from.y };
+  const ctx = { agent: 'a', state: {},
+    call: async (tool) => { assert.equal(tool, 'look'); const s = squareOf(pos);
+      return { room: { num: 599 }, you: { x: pos.x / 16 + 64, y: pos.y / 16 + 64, row: s.row, col: s.col } }; },
+    keeper: async (name, args, ms) => { sent.push({ name, args, ms });
+      if (sent.length === 1) return { arrived: false, reason: 'keeper_recovery_active', decision_id: 'd1' };
+      pos = { ...args.leg.waypoints.at(-1) }; return { arrived: true }; } };
+  const r = await fineCutMover(ctx, { room: 599 }, slot, { key: 'k', agents: ['a'], now: c.now, sleep: c.sleep, timeoutMs: 120_000 });
+  assert.equal(r.ok, true, r.why); assert.equal(sent.length, 2, 'retried after the keeper finished mending');
+  for (const m of sent) { assert.equal(m.args.bodyDetour, true); assert.ok(m.args.timeoutMs < m.ms, 'keeper budget must sit under the call'); }
+  assert.ok(dist(pos, slot) <= 8, 'walked to the slot point');
+});
+test('a .next skip is the GROUP\'s: every body waiting ends its wait, not only the one that consumed the file', async () => {
+  const c = virtualClock();
+  let pending = false;
+  const g = createGroupRun('skip', ['a', 'b', 'c'], { ...c, skipRequested: () => { const p = pending; pending = false; return p; } });
+  const t0 = c.now(), until = t0 + 60_000;
+  const waits = ['a', 'b', 'c'].map(a => g.waitUntil(until, a).then(r => ({ a, r, at: c.now() })));
+  await c.sleep(2000); pending = true;
+  const done = await Promise.all(waits);
+  for (const d of done) { assert.equal(d.r.skipped, true, `${d.a} waited the full minute`); assert.ok(d.at < until); }
+  // a wait that begins after the skip is not skipped by it
+  await c.sleep(1); const later = await g.waitUntil(c.now() + 3000, 'a');
+  assert.equal(later.skipped, undefined);
+  // a split wait (health reads between pieces) still sees a skip taken between its pieces, through `since`
+  const since = c.now(); await c.sleep(500); pending = true; g.checkSkip();
+  assert.equal((await g.waitUntil(c.now() + 5000, 'b', { since })).skipped, true);
+});
+test('runs are per invocation: a stopped or finished run is never handed to the next attempt at the same key', () => {
+  const tokA = ['x', 'y'], tokB = ['x', 'y'];
+  assert.equal(invocationId(tokA), invocationId(tokA)); assert.notEqual(invocationId(tokA), invocationId(tokB));
+  assert.equal(invocationId('x,y'), null);
+  const g1 = groupRun('same-key', ['x', 'y'], { runId: invocationId(tokA) });
+  g1.stop('too early: start after 07:30Z');
+  assert.equal(groupRun('same-key', ['x', 'y'], { runId: invocationId(tokA) }), g1, 'one invocation shares one run');
+  const g2 = groupRun('same-key', ['x', 'y'], { runId: invocationId(tokB) });
+  assert.notEqual(g2, g1); assert.equal(g2.checkStop(), null);
+  // without a run id (a hand-called steps), a finished run is still replaced
+  const h1 = groupRun('no-id', ['x', 'y']); h1.begun.add('x'); h1.begun.add('y'); h1.ended.add('x'); h1.ended.add('y');
+  assert.equal(h1.finished(), true); assert.notEqual(groupRun('no-id', ['x', 'y']), h1);
+  // a body that never began and was dropped does not keep a run alive
+  const h2 = createGroupRun('k', ['x', 'y']); h2.begun.add('x'); h2.ended.add('x'); h2.drop('y', 'never came');
+  assert.equal(h2.finished(), true);
+});
+test('stop and skip files count only when touched after the run began; a stale one is ignored (and a stale skip removed)', () => {
+  mkdirSync(LOG_DIR, { recursive: true });
+  const key = 'gw-test-' + process.pid, sf = stopFile(key), nf = nextFile(key);
+  try {
+    writeFileSync(sf, ''); writeFileSync(nf, '');
+    const old = (Date.now() - 3_600_000) / 1000; utimesSync(sf, old, old); utimesSync(nf, old, old);
+    const g = { bornAt: Date.now() };
+    assert.equal(stopRequestedFor(key)(g), false); assert.equal(consumeNextFor(key)(g), false); assert.equal(existsSync(nf), false);
+    writeFileSync(sf, ''); writeFileSync(nf, '');
+    assert.equal(stopRequestedFor(key)(g), true); assert.equal(consumeNextFor(key)(g), true); assert.equal(existsSync(nf), false);
+  } finally { for (const f of [sf, nf]) { try { unlinkSync(f); } catch {} } }
+});
 
 // ------------------------------------------------------------------ the Ukgoth trip
 const agentsN = n => Array.from({ length: n }, (_, i) => 'u' + (i + 1));
 const readsFor = (agents, relics = 1) => Object.fromEntries(agents.map((a, i) => [a,
   { room: 38, row: 10, col: 10, health: 1 - i * 0.01, relics, survival: true }]));
 const standable = await geometryStandable();
-test('the trip for 1, 4, 10 and 20 bodies: first speech = H0 - 60 - 40 - N*cycle; distinct squares everywhere', () => {
+test('the trip for 1, 4, 10 and 20 bodies: first speech = H0 - 60 - 40 - reserve - N*cycle; distinct squares everywhere', () => {
   for (const n of [1, 4, 10, 20]) {
     const agents = agentsN(n);
     const t = planUkgothTrip({ agents, reads: readsFor(agents), now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0,
       accept: n > 8 ? 'long_box_wait' : '', standable });
     assert.equal(t.ok, true, `${n}: ${t.refusals.join('; ')}`);
-    assert.equal(t.firstSpeechAt, H0 - 60_000 - 40_000 - n * 25_000);
+    assert.equal(t.firstSpeechAt, H0 - 60_000 - 40_000 - relayReserveMs(25_000) - n * 25_000);
     assert.equal(t.meldAt, H0 + 5000);
     assert.equal(t.order.length, n);
     for (const k of ['muster', 'queue', 'box']) {
-      // muster and box: a square each; the queue is fine points on the stage rail, 512 apart (two may share a square)
+      // muster and box: a square each; the queue is fine points on the stage rail, 512 apart (two may share a square,
+      // and the mover walks to the point -- see cutTargetOf)
       assert.equal(new Set(t.bodies.map(b => k === 'queue' ? b.queueIndex : b[k])).size, n, `${n} ${k} stand points not distinct`);
       for (const [i, a] of t.slots[k].entries()) for (const b of t.slots[k].slice(i + 1)) assert.ok(dist(a, b) >= 512);
     }
@@ -241,8 +325,9 @@ test('the relay: one speech per crosser, >= 17 s apart; a crosser that never sta
   };
   const node = {
     checkNodeRequest: async () => true,
-    runSingleNode: (ctx) => new Promise(resolve => {
+    runSingleNode: (ctx, o) => new Promise(resolve => {
       const a = ctx.agent;
+      assert.ok(o.maxMs <= APPROACH_MAX_MS, `approach budget ${o.maxMs} is longer than one turn's`);
       if (a === 'b') {   // never reaches the stage; ends only when cancelled
         runs[a] = { cancel: () => { log.push({ kind: 'settled', agent: a, at: c.now() }); resolve({ ok: false, status: 'stopped', failure: 'movement_cancelled' }); } };
         return;
@@ -259,7 +344,8 @@ test('the relay: one speech per crosser, >= 17 s apart; a crosser that never sta
     turnStart[a] = log.length;
     log.push({ kind: 'turn', agent: a, at: c.now() });
     const ctx = { agent: a, call, state: {} };
-    try { await crossOnce(ctx, g, { release: () => g.release('cross', a), t: 1, p: { minHealth: 0.6 }, node }); }
+    try { await crossOnce(ctx, g, { release: () => g.release('cross', a), t: 1, p: { minHealth: 0.6 }, node,
+                                   keeperState: async () => ({ hp: { value: 50, max: 50 }, autopilot_status: {} }) }); }
     finally { g.release('cross', a); }
   }));
   const says = log.filter(e => e.kind === 'say');
@@ -273,7 +359,54 @@ test('the relay: one speech per crosser, >= 17 s apart; a crosser that never sta
   assert.ok(bSettled >= 0 && bSettled < cTurn, 'b\'s run was left alive into c\'s turn');
 });
 
+test('cancel_movement only with the keeper\'s state, no recovery, and health known and high', () => {
+  const ok = { hp: { value: 50, max: 50 }, autopilot_status: {} };
+  assert.equal(cancelSafeFrom(ok).safe, true);
+  assert.equal(cancelSafeFrom(null).safe, false);                                       // unreadable: never
+  assert.equal(cancelSafeFrom({ autopilot_status: {} }).safe, false);                   // health unknown: never
+  assert.equal(cancelSafeFrom({ ...ok, hp: { value: 33, max: 50 } }).safe, false);      // 66%: a flee line may be moving it
+  assert.ok(CANCEL_SAFE_HEALTH >= 0.75);
+  assert.equal(cancelSafeFrom({ ...ok, autopilot_status: { recovery_travel: { id: 'trip' } } }).safe, false);
+  assert.equal(cancelSafeFrom({ ...ok, autopilot_status: { survival_decisions: { current: { source: 'keeper', status: 'approaching', strategy: 'nearest_refuge' } } } }).safe, false);
+  assert.equal(cancelSafeFrom({ hp: { value: 45, max: 50 }, autopilot_status: {} }, { floor: 0.95 }).safe, false);
+});
+test('the last useful speech leaves room for the crossing, the box walk and the meld before hour 1', () => {
+  // 46 s speech->meld-ready (receipts) + ~20 s crawl and reads + a meld reserve: at least 80 s before the hour ends
+  assert.ok(LAST_SPEECH_BEFORE_END_MS >= 80_000, `${LAST_SPEECH_BEFORE_END_MS}`);
+});
+test('the meld stagger is anchored to the first body: a late crosser melds at once, not after N-1 staggers', async () => {
+  const c = virtualClock();
+  const agents = agentsN(5);
+  const gw = compileGroupWalk({ key: 'stagger-' + Date.now(), agents, marginMs: 0, deadline: { at: c.now() + 1 }, onLog: () => {}, posture: false,
+    runOptions: { now: c.now, sleep: c.sleep },
+    muster: { room: 2, mover: 'none', estimate: { kind: 'fixed', ms: 0 } },
+    waypoints: [{ id: 'C', room: 2, mover: 'none', estimate: { kind: 'fixed', ms: 0 },
+      action: { kind: 'all', staggerMs: 1000, run: async (ctx, g) => { g.data.ranAt = { ...(g.data.ranAt ?? {}), [ctx.agent]: g.now() }; return { ok: true }; } } }] });
+  const g = gw.group();
+  g.setOrder(agents);
+  const step = gw.steps('u1', {}).find(s => /C: all/.test(s.label ?? ''));
+  assert.ok(step, 'the all step');
+  const run = a => step.fn({ agent: a, call: async () => ({}), state: {} });
+  // u1..u4 arrive together: staggered 1 s apart
+  await Promise.all(['u1', 'u2', 'u3', 'u4'].map(run));
+  const t1 = g.data.ranAt.u1;
+  assert.ok(g.data.ranAt.u4 - t1 >= 3000);
+  await c.sleep(60_000);                  // u5 arrives a minute later: its moment (t1 + 4 s) is long past
+  const before = c.now(); await run('u5');
+  assert.ok(g.data.ranAt.u5 - before < 1000, `late body waited ${g.data.ranAt.u5 - before} ms`);
+});
+
 // ------------------------------------------------------------------ compiling, and a compiled walk driven by a fake runner
+test('a REPL plan without a key is named after itself, so every body of one run shares one group', () => {
+  const plan = JSON.stringify({ muster: { room: 2 }, waypoints: [{ id: 'A', room: 3 }] });
+  const agents = ['a', 'b', 'c'];
+  const ka = specFromParams({ plan, agents, agent: 'a' }), kb = specFromParams({ plan, agents, agent: 'b' });
+  assert.equal(ka.key, kb.key); assert.equal(ka.runId, kb.runId); assert.ok(ka.runId);
+  assert.equal(defaultKey(JSON.parse(plan), ['c', 'b', 'a']), ka.key);
+  assert.notEqual(specFromParams({ plan, agents: ['a', 'b', 'c'] }).runId, ka.runId, 'a new invocation is a new run');
+  // the ukgoth trip keys its coordinator the same way
+  assert.equal(ukgothSpec({ agents, window: 'next' }).runId, ukgothSpec({ agents, window: 'next' }).runId);
+});
 test('a spec is checked before anything walks: no key, >20 bodies, a bad mover, an unknown action, parallel:false', () => {
   const base = { key: 'k', agents: 'a,b', muster: { room: 2 } };
   assert.throws(() => normaliseSpec({ ...base, key: '' }), /key/);
@@ -324,8 +457,9 @@ test('a compiled group walk under a fake runner: a body whose walk fails is drop
     }
     return { agent, failure, state };
   }
-  const out = await Promise.all(['a', 'b', 'c'].map(runBody));
   const g = gw.group();
+  const out = await Promise.all(['a', 'b', 'c'].map(runBody));
+  assert.equal(g.finished(), true); assert.notEqual(gw.group(), g, 'the last tail forgets the run');
   assert.equal(out.find(o => o.agent === 'b').failure.why, 'road refused');
   assert.ok(g.dropped.has('b'));
   assert.equal(out.find(o => o.agent === 'a').failure, null, JSON.stringify(out.find(o => o.agent === 'a').failure));

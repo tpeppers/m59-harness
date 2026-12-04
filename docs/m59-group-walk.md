@@ -25,8 +25,13 @@ Two more rules:
 - **Never `cancel_movement` a hurt body.** A body that drops out is marked dropped: health under the floor, a
   failed step, or a straggler at a barrier. Marking it wakes every barrier, so it never stalls the group.
   The keeper's survival layer, which this run never leases, then owns it. Its tail only walks it home.
-- **A crosser that will not cross has its run ended.** A healthy body's run is cancelled and awaited before the
-  next turn begins. A run must never be left waiting staged for somebody else's floor.
+  "Hurt" is read from the keeper's own `/state` (`cancelSafeFrom`): a cancel needs that state in hand, no keeper
+  recovery decision or recovery trip, and health known and at least 80% (and the group floor). An unread health
+  is hurt, never healthy: a status read that timed out on a busy broker is no licence to cancel.
+- **A crosser that will not cross has its run ended.** A cancellable body's run is cancelled and awaited before the
+  next turn begins. One that may not be cancelled ends on its own budget (`APPROACH_MAX_MS`, one turn: staged
+  within 60 s, the 17 s speech pace, a 50 s crossing), and the relay's schedule reserves one such overrun.
+  A run must never be left waiting staged for somebody else's floor.
 
 ## The schedule
 
@@ -35,7 +40,8 @@ There is one leg per waypoint, or a script supplies `legs` itself. The schedule 
 
 - A leg ends `slackMs` (its own margin) before the next leg starts.
 - A single-file leg takes `ms + (N-1)*departGapMs`, the tail of the file.
-- A **serial** leg (a relay through a scarce place) takes `N*cycleMs + tailMs`.
+- A **serial** leg (a relay through a scarce place) takes `N*cycleMs + tailMs + reserveMs`, the reserve being
+  room for turns that overrun their cycle (a failed turn holds the scarce place longer than one that works).
 - Body `i` departs leg `k` at `start[k] + i*gap`.
 
 `latestMusterAt` is the start of leg 0. Arriving early costs nothing, because the next barrier simply waits.
@@ -53,7 +59,8 @@ Leg estimates come from `legEstimate`:
 The REPL takes it as JSON. A script composes `compileGroupWalk(spec)` and returns `.steps(agent, state)`.
 
 ```js
-{ key, agents, home,                       // receipts, stop file and convoy are named after key
+{ key, agents, home,                       // receipts, stop file and convoy are named after key (REPL default:
+                                           // a hash of the plan and the sorted agents, never the clock)
   deadline: {at} | {gameHour, offsetMs},   // game hours from m59-dayclock (gameHourAt / nextGameHourStart)
   marginMs: 60000, minHealth: 0.6, maxLeadMs,
   muster: Waypoint, waypoints: [Waypoint...],
@@ -64,6 +71,7 @@ Waypoint = { id, room, at?, slots?: 'auto' | [squares] | fn, mover: travel|walkT
              within, departGapMs, slackMs, holdUntilDepart, estimate, barrier?, action? }
 barrier  = { min: count | fraction, untilAt | timeoutMs, onTimeout: 'proceed'|'abort', stragglers: 'drop'|'wait' }
 action   = steps | waitUntil | serial (FIFO relay: turn, release, notBefore, lateAfter) | roles | all (staggerMs) | seq
+           // all: body i goes no earlier than (first body through) + i*staggerMs; a late arrival goes at once
 ```
 
 Each body's step list runs in this order:
@@ -83,10 +91,19 @@ Each body's step list runs in this order:
    and write a receipt.
 
 Receipts go to `substrate/group-walks/<key>.jsonl`, which is gitignored. Touch `substrate/group-walks/<key>.stop`
-to abort the run, which sends every body home. Touch `<key>.next` to end the current wait.
+to abort the run, which sends every body home. Touch `<key>.next` to end the current wait -- the GROUP's: every
+body waiting when it is seen ends its wait. Either file counts only when touched after the run began, and the last
+body's tail deletes both.
+
+**A run is one invocation.** The coordinator is keyed by name and by the runner's agents array (`invocationId`),
+and the last body's tail forgets it. The REPL runs scripts in-process, so a coordinator keyed by name alone was
+handed, still stopped, to the next attempt at the same window ("too early", typed again half an hour later).
 
 `fineCut` is the in-room mover for open ground. It cuts a checked fine path from the body's exact position
-(`planFineCutWalk`), then the keeper walks it with `walk_rail`. The call carries the group as a convoy and the
+to the slot's exact point (`planFineCutWalk` with `at`; queue slots 512 apart may share a square, and walking both
+to the square's centre is a body-block), then the keeper walks it with `walk_rail` (`bodyDetour`, and a keeper
+`timeoutMs` 10 s under the call's, so a walk the script gives up on is not still walking). A
+`keeper_recovery_active` refusal is waited out while the leg's budget allows, then the walk resumes. The call carries the group as a convoy and the
 run's `origin`, which `verify`'s `keeper()` does not add by itself. Without that origin, the keeper's fleetscript
 recovery guards do not apply to the walk.
 
@@ -105,7 +122,7 @@ ukgoth-group-node agents=<9..20> accept=long_box_wait
 | B | the plateau: a **queue slot** each on `gate.before`, 512 client units apart, at least a square clear of the stage | `fineCut` |
 | relay | one body per turn, in file order | see below |
 | C | a distinct square inside range(27,61,2): off the stone and the leg-2 / outlet path (r27c61, r27c60, r28c59, r29c59), troll spawns last | `crawl` |
-| meld | H0 + 5 s, 1 s apart | `mana-node` `runSingleNode(mode:'meld')` from inside the box |
+| meld | H0 + 5 s, 1 s apart (anchored to the first; a late crosser melds at once); a `prerequisite_required` (no node seen yet) is asked again every 5 s until H0 + 60 s | `mana-node` `runSingleNode(mode:'meld')` from inside the box |
 | out | 10 s apart | `mode:'return'` to 589, then `walk(home)` |
 
 **Why the bodies cross before hour 0.** Saying `Qor the Vile` works at any hour and from anywhere in the room
@@ -122,11 +139,13 @@ before it fits the whole group and leaves the full five-minute window for the me
 4. The next turn may begin once this body is seen past `gate.clear`, and at least `cycleMs` after this turn began.
 5. A failed crossing keeps the turn until its run has ended. It is retried once, on a spare relic, only if the
    body never got past `gate.clear` and there is still time.
-6. A body that never reached its queue slot, a minute past its own turn, is dropped by the bodies behind it.
+6. No speech after `H1 - 91 s` (`LAST_SPEECH_BEFORE_END_MS`: the 50 s crossing, ~25 s to the box square with its
+   reads, ~16 s for the meld). A later one spends a relic on a body that reaches the box after the node has gone.
+7. A body that never reached its queue slot, a minute past its own turn, is dropped by the bodies behind it.
 
 **The schedule.** H0 is the next hour-0 start, from the observed anchor; for example 08:05:40.6Z, which is
-00:05:40 Pacific. The first speech is at `H0 − 60 s − 40 s − N·cycleMs`: about H0 − 10:00 for 20 bodies and
-H0 − 3:20 for 4. The hop starts about 6½ minutes before that, and the muster closes 3 minutes before the hop.
+00:05:40 Pacific. The first speech is at `H0 − 60 s − 40 s − 102 s − N·cycleMs` (102 s is the relay reserve,
+`APPROACH_MAX_MS − cycleMs`): about H0 − 11:42 for 20 bodies and H0 − 5:02 for 4. The hop starts about 6½ minutes before that, and the muster closes 3 minutes before the hop.
 `dry=true` prints every time in UTC and Pacific, each body's three squares, its speaker and its relics, and when
 to start (no earlier than `maxLeadMin` before the latest muster).
 

@@ -33,7 +33,9 @@ import { walk } from '../m59-fleetscript.mjs';
 import { asAgents } from '../m59-fleetlib.mjs';
 import { readAnchorMs, nextGameHourStart, gameHourAt, GAME_HOUR_MS } from '../m59-dayclock.mjs';
 import { planSchedule, maxBodiesFor, legEstimate, orderSingleFile, assignSlots, railSlots, boxSquares, squareCentre,
-         dist, sqName, formatSchedule, utc, pacific, MAX_GROUP } from '../m59-groupwalk.mjs';
+         dist, sqName, formatSchedule, utc, pacific, invocationId, MAX_GROUP } from '../m59-groupwalk.mjs';
+import { fineRecoveryInterruption } from '../m59-fine-recovery-gate.mjs';
+import { isActiveRecoveryDecision } from '../m59-survival-decision.mjs';
 import { compileGroupWalk, readPosition, readHealth, readPosture, receipt } from './group-walk.mjs';
 
 export const UKGOTH = 599, OUTSIDE_CV = 2, OUTLET_ROOM = 589;
@@ -50,6 +52,26 @@ export const SPEECH = 'Qor the Vile';
 export const SPEECH_GAP_MS = 17_000;     // the floor is fully back up ~16.3 s after a speech
 export const STAGED_RADIUS = 48;         // the staged wait accepts a body within 48 client units of gate.stage
 export const DEFAULT_MAX_BODIES = 8;     // more waits up to ~10 minutes in the box; accept=long_box_wait
+/** A crosser has this long from the start of its turn to stand staged on the stage. */
+export const STAGE_MS = 60_000;
+/** Speech to "in the box" (receipts: ~44-46 s speech to meld-ready), with a little margin. */
+export const CROSS_MS = 50_000;
+/**
+ * ONE APPROACH RUN'S WHOLE BUDGET: staged, the speech pace, the crossing. A run that outlives it is a body that
+ * will not cross, and it is holding the stage; the old 150 s let a hurt body (which is never cancelled) hold the
+ * relay for six cycles (review, 2026-12-04).
+ */
+export const APPROACH_MAX_MS = STAGE_MS + SPEECH_GAP_MS + CROSS_MS;
+/**
+ * THE LAST USEFUL SPEECH, counted back from the end of hour 0: the crossing (CROSS_MS), the walk from the box entry
+ * to the body's own square with its reads (~25 s), and the meld itself (~16 s). A body spoken for later than this
+ * spends a relic and reaches the box after the node has gone.
+ */
+export const LAST_SPEECH_BEFORE_END_MS = CROSS_MS + 25_000 + 16_000;
+/** A meld that finds no node yet is asked again until this long after hour 0 (the hour tick is not to the second). */
+export const MELD_RETRY_UNTIL_MS = 60_000;
+/** Never `cancel_movement` a body under this fraction, or with an active keeper recovery, or whose state is unknown. */
+export const CANCEL_SAFE_HEALTH = 0.8;
 /** Leg estimates (2026-12-04): travel_estimate p90 2->599 22.2 s; r2c27 -> plateau checked cut 97.9 squares. */
 export const ESTIMATES = Object.freeze({ musterMs: 180_000, hop: { kind: 'hop', p90Ms: 22_200 }, toPlateau: { kind: 'room', squares: 98 },
                                          hopGapMs: 10_000, plateauSlackMs: 60_000, boxWalkMs: 40_000 });
@@ -91,12 +113,14 @@ export function windowStart(window = 'next', { now = Date.now(), anchorMs = read
   return nextGameHourStart(0, t - 60_000, anchorMs);
 }
 /** The schedule's legs for this trip: muster, the hop, the walk to the plateau, the relay. Deadline = H0. */
+/** One turn that runs its whole approach budget instead of a cycle: what the relay reserves for a failure. */
+export const relayReserveMs = (cycleMs = 25_000) => Math.max(0, APPROACH_MAX_MS - cycleMs);
 export function ukgothLegs({ cycleMs = 25_000 } = {}) {
   return [
     { id: 'muster', ms: ESTIMATES.musterMs },
     { id: 'A:hop', ms: legEstimate(ESTIMATES.hop), departGapMs: ESTIMATES.hopGapMs },
     { id: 'B:plateau', ms: legEstimate(ESTIMATES.toPlateau), slackMs: ESTIMATES.plateauSlackMs },
-    { id: 'relay', ms: 0, serial: { cycleMs, tailMs: ESTIMATES.boxWalkMs } },
+    { id: 'relay', ms: 0, serial: { cycleMs, tailMs: ESTIMATES.boxWalkMs, reserveMs: relayReserveMs(cycleMs) } },
   ];
 }
 
@@ -173,7 +197,8 @@ export async function geometryStandable() {
 /** The dry-run text. */
 export function formatUkgothPlan(t) {
   const L = [`UKGOTH GROUP NODE -- window H0 ${utc(t.h0)} (${pacific(t.h0)}), meld at ${utc(t.meldAt)}, window ends ${utc(t.windowEndsAt)}`,
-    `now ${utc(t.now)} (${pacific(t.now)}), game hour ${t.hourNow}; first speech ${utc(t.firstSpeechAt)} (${pacific(t.firstSpeechAt)}), a turn every ${t.cycleMs / 1000} s`,
+    `now ${utc(t.now)} (${pacific(t.now)}), game hour ${t.hourNow}; first speech ${utc(t.firstSpeechAt)} (${pacific(t.firstSpeechAt)}), a turn every ${t.cycleMs / 1000} s; ` +
+      `last useful speech ${utc(t.windowEndsAt - LAST_SPEECH_BEFORE_END_MS)}`,
     formatSchedule(t.plan, { label: 'H0', agents: t.order })];
   L.push('  file agent     muster  queue    box     speaker  relics  hop at     turn at');
   for (const b of t.bodies) L.push(`  ${String(b.file).padStart(4)} ${b.agent.padEnd(9)} ${String(b.muster).padEnd(7)} ${String(b.queue).padEnd(8)} ${String(b.box).padEnd(7)} ` +
@@ -196,32 +221,63 @@ export async function readBody(call, agent) {
 }
 
 // ------------------------------------------------------------------ the run
+/** Fit to keep staging: an unread health does not end a turn by itself (it never licenses a cancel either). */
 async function healthyNow(ctx, floor) { const h = await readHealth(ctx.call, ctx.agent); return h == null || h >= floor; }
+
+/**
+ * MAY THIS BODY'S MOVEMENT BE CANCELLED? Only with the keeper's own state in hand, no keeper recovery running or
+ * travelling, and health known and at least CANCEL_SAFE_HEALTH (and the group floor). Anything else -- a health read
+ * that timed out on a busy broker included -- is a body the keeper's survival may be moving, and `cancel_movement`
+ * would end its escape (Statler, 2026-11-01).
+ */
+export function cancelSafeFrom(state, { floor = 0 } = {}) {
+  if (!state || typeof state !== 'object') return { safe: false, why: 'no keeper state' };
+  const stop = fineRecoveryInterruption(state);
+  if (stop) return { safe: false, why: stop.reason };
+  const d = state.autopilot_status?.survival_decisions?.current;
+  if (isActiveRecoveryDecision(d)) return { safe: false, why: `keeper survival decision ${d.status}` };
+  const hp = state.hp;
+  if (!(Number.isFinite(hp?.value) && Number.isFinite(hp?.max) && hp.max > 0)) return { safe: false, why: 'health unknown' };
+  const need = Math.max(CANCEL_SAFE_HEALTH, Number(floor) || 0);
+  if (hp.value / hp.max < need) return { safe: false, why: `health ${Math.round((hp.value / hp.max) * 100)}% under ${Math.round(need * 100)}%` };
+  return { safe: true };
+}
+/** The keeper's own /state for this body (the read mana-node's rail observer makes); null when it cannot be had. */
+export async function keeperStateOf(ctx) {
+  try { const { createRailObserver } = await import('../m59-rail-observer.mjs');
+        return await createRailObserver({ fleet: ctx.fleet, agent: ctx.agent })(); }
+  catch { return null; }
+}
 
 /**
  * ONE CROSSING, on this body's turn. Returns {ok} once the approach run has ended inside the meld box. The turn is
  * released early only by a body seen past gate.clear (the next may start), or by a success; a failure keeps the turn
  * until its run has ended -- the serial action releases it -- so a retry never shares the stage with the next body.
  */
-export async function crossOnce(ctx, g, { release, t, p, node }) {
+export async function crossOnce(ctx, g, { release, t, p, node, keeperState = keeperStateOf }) {
   const gate = ukgothGate();
   const relics = g.data.relics;
   await node.checkNodeRequest(ctx, { node: 'ukgoth', mode: 'approach', expectedGame: p.expectedGame });
   // The approach run FIRST: it walks onto the stage and waits there for a floor event. Never awaited until the end.
-  const approachP = node.runSingleNode(ctx, { node: 'ukgoth', mode: 'approach', maxMs: Number(p.crossMaxMs) || 150_000 });
+  // Its budget is the turn's (APPROACH_MAX_MS), so a body that is neither crossing nor cancellable frees the stage.
+  const approachP = node.runSingleNode(ctx, { node: 'ukgoth', mode: 'approach', maxMs: Math.min(Number(p.crossMaxMs) || APPROACH_MAX_MS, APPROACH_MAX_MS) });
   let settled = null; approachP.then(r => { settled = r; }, e => { settled = { ok: false, failure: e.message }; });
   const finish = async (why) => {
-    // A crosser that will not cross has its run ENDED, never left waiting staged for somebody else's floor. A hurt
-    // body is never cancelled (the keeper's survival owns it and preempts the run itself).
-    if (!settled && await healthyNow(ctx, Number(p.minHealth))) await ctx.call('cancel_movement', { agent: ctx.agent }, 30_000).catch(() => null);
+    // A crosser that will not cross has its run ENDED, never left waiting staged for somebody else's floor -- but
+    // only when the keeper's own state says nothing of its survival is running (cancelSafeFrom). Otherwise the
+    // run ends on its own budget and the turn is held until it does.
+    let cancel = null;
+    if (!settled) { cancel = cancelSafeFrom(await keeperState(ctx), { floor: Number(p.minHealth) });
+      if (cancel.safe) await ctx.call('cancel_movement', { agent: ctx.agent }, 30_000).catch(() => null); }
     const r = await approachP;   // held: the turn stays ours (the stage is still occupied) until the run has ended
-    return { ok: false, why, approach: r?.status ?? null, reason: r?.result?.reason ?? r?.failure ?? null };
+    return { ok: false, why, approach: r?.status ?? null, reason: r?.result?.reason ?? r?.failure ?? null,
+             cancelled: !!cancel?.safe, not_cancelled_because: cancel && !cancel.safe ? cancel.why : null };
   };
   // Staged: within 48 units of gate.stage for 1.5 s.
-  let since = null; const stageBy = g.now() + 60_000;
+  let since = null; const stageBy = g.now() + STAGE_MS;
   for (;;) {
     if (settled) { if (settled.ok) release(); return { ok: !!settled.ok && ['approached', 'awaiting_mana_gate'].includes(settled.status), why: settled.result?.reason ?? settled.failure ?? `approach ended ${settled.status} before any speech` }; }
-    if (g.now() > stageBy) return finish('never staged within 60 s');
+    if (g.now() > stageBy) return finish(`never staged within ${STAGE_MS / 1000} s`);
     if (!await healthyNow(ctx, Number(p.minHealth))) return finish('hurt while staging');
     const pos = await readPosition(ctx.call, ctx.agent);
     const on = pos.room === UKGOTH && Number.isFinite(pos.x) && dist(pos, gate.stage) <= STAGED_RADIUS;
@@ -257,11 +313,14 @@ export async function crossOnce(ctx, g, { release, t, p, node }) {
 export function ukgothSpec(p, { node } = {}) {
   const agents = asAgents(p.agents);
   const key = p.key ?? `ukgoth-node-${new Date(windowStart(p.window)).toISOString().slice(0, 13)}`;
+  // One coordinator per INVOCATION (the runner's agents array): a refused or stopped attempt at this window never
+  // poisons the next one typed in the same REPL.
+  const runId = invocationId(p.agents);
   const minHealth = Number(p.minHealth ?? 0.6), cycleMs = Number(p.cycleMs ?? 25_000);
   const home = Number(p.home ?? 38);
   const nodeLib = () => node ?? import('./mana-node.mjs');
   return {
-    key, agents, home, minHealth, marginMs: Number(p.marginMs ?? 60_000), maxLeadMs: Number(p.maxLeadMin ?? 45) * 60_000,
+    key, runId, agents, home, minHealth, marginMs: Number(p.marginMs ?? 60_000), maxLeadMs: Number(p.maxLeadMin ?? 45) * 60_000,
     deadline: { at: windowStart(p.window) },
     legs: ukgothLegs({ cycleMs }),
     // The trip's own planner replaces the generic order and slots, so the dry run and the run agree.
@@ -282,8 +341,8 @@ export function ukgothSpec(p, { node } = {}) {
       console.log(formatUkgothPlan(t));
       if (!t.ok) return { ok: false, why: t.refusals.join('; ') };
       g.data.relics = { ...t.relics };
-      // The last useful speech: ~46 s from speech to meld (receipts), and the hour must still have >= 30 s left.
-      g.data.lastSpeechAt = t.windowEndsAt - 46_000 - 30_000;
+      // The last useful speech: the crossing, the walk to the box square and the meld must all fit before hour 1.
+      g.data.lastSpeechAt = t.windowEndsAt - LAST_SPEECH_BEFORE_END_MS;
       for (const [wp, list] of [['M', t.slots.muster], ['B', t.slots.queue], ['C', t.slots.box]]) {
         g.slots.set(wp, new Map(t.order.map((a, i) => [a, list[i]])));
       }
@@ -320,8 +379,16 @@ export function ukgothSpec(p, { node } = {}) {
           { kind: 'all', staggerMs: 1000, run: async (ctx, g) => {
             const lib = await nodeLib();
             await lib.checkNodeRequest(ctx, { node: 'ukgoth', mode: 'meld', expectedGame: p.expectedGame });
-            const r = await lib.runSingleNode(ctx, { node: 'ukgoth', mode: 'meld', maxMs: Math.max(10_000, g.data.trip.windowEndsAt - 10_000 - g.now()) });
-            receipt(g.key, { agent: ctx.agent, kind: 'meld', ok: r.ok, status: r.status, receipt: r.receipt ?? null });
+            let r;
+            for (;;) {
+              r = await lib.runSingleNode(ctx, { node: 'ukgoth', mode: 'meld', maxMs: Math.max(10_000, g.data.trip.windowEndsAt - 10_000 - g.now()) });
+              receipt(g.key, { agent: ctx.agent, kind: 'meld', ok: r.ok, status: r.status, receipt: r.receipt ?? null });
+              // NO NODE SEEN YET is not "no node": the server's hour tick is not aligned to the observed anchor to the
+              // second, so a meld at hour 0 + 5 s that finds nothing asks again for a minute. The gate fails before any
+              // movement, so asking again is free.
+              if (r.ok || r.status !== 'prerequisite_required' || g.now() + 5000 > g.data.trip.meldAt + MELD_RETRY_UNTIL_MS) break;
+              await g.sleep(5000);
+            }
             g.data.melded = (g.data.melded ?? 0) + (r.ok ? 1 : 0);
             return r.ok ? { ok: true, status: r.status } : { ok: false, why: `meld ${r.status}: ${r.result?.reason ?? r.failure ?? '?'}` };
           } },

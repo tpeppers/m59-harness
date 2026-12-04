@@ -22,14 +22,15 @@
 //   * NEVER `cancel_movement` A HURT BODY. A body that drops out (health under the floor, a failed step, a straggler)
 //     is marked dropped -- which wakes every barrier, so it never stalls the group -- and is left to the keeper's
 //     survival layer, which this run never leases. Its tail only ever walks it home.
-import { existsSync, unlinkSync, mkdirSync, appendFileSync, readFileSync } from 'node:fs';
+import { unlinkSync, mkdirSync, appendFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { walk, walkTo, crawlTo, verify, currentCallOrigin, healthFractionOf } from '../m59-fleetscript.mjs';
 import { asAgents } from '../m59-fleetlib.mjs';
 import { protocolToClient } from '../m59-finepos.mjs';
 import { nextGameHourStart, readAnchorMs } from '../m59-dayclock.mjs';
-import { groupRun, planSchedule, maxBodiesFor, legEstimate, resolveDeadline, orderSingleFile, assignSlots,
+import { groupRun, forgetRun, invocationId, planSchedule, maxBodiesFor, legEstimate, resolveDeadline, orderSingleFile, assignSlots,
          stragglerDecision, formatSchedule, toPoint, parseSquare, squareCentre, squareOf, dist, sqName,
          MAX_GROUP, MIN_OPEN_GAP, utc, pacific } from '../m59-groupwalk.mjs';
 
@@ -38,7 +39,18 @@ export const LOG_DIR = join(ROOT, 'substrate', 'group-walks');
 const safe = k => String(k).replace(/[^a-zA-Z0-9_.-]/g, '_');
 export const stopFile = key => join(LOG_DIR, safe(key) + '.stop');
 export const nextFile = key => join(LOG_DIR, safe(key) + '.next');
-const consumeNext = key => { const f = nextFile(key); if (!existsSync(f)) return false; try { unlinkSync(f); } catch {} return true; };
+// A STOP OR SKIP FILE COUNTS ONLY IF IT WAS TOUCHED AFTER THE RUN BEGAN. One left behind by an earlier run of the
+// same key (a crash, an abort the tail never cleaned) would otherwise stop every later attempt at that window.
+const mtimeOf = f => { try { return statSync(f).mtimeMs; } catch { return null; } };
+const freshFile = (f, bornAt) => { const m = mtimeOf(f); return m != null && m >= bornAt - 1000; };
+export const stopRequestedFor = key => g => freshFile(stopFile(key), g?.bornAt ?? 0);
+export const consumeNextFor = key => g => {
+  const f = nextFile(key); const fresh = freshFile(f, g?.bornAt ?? 0);
+  if (mtimeOf(f) == null) return false;
+  try { unlinkSync(f); } catch {}
+  return fresh;
+};
+const removeControlFiles = key => { for (const f of [stopFile(key), nextFile(key)]) { try { unlinkSync(f); } catch {} } };
 
 /** A clock bound to this checkout's observed anchor (m59-dayclock), for game-hour deadlines. */
 export const hourClock = (anchorMs = readAnchorMs()) => (hour, now, opts = {}) => nextGameHourStart(hour, now, anchorMs, opts);
@@ -134,8 +146,9 @@ function checkAction(a, where) {
 export function compileGroupWalk(rawSpec) {
   const spec = normaliseSpec(rawSpec);
   for (const w of spec.waypoints) checkAction(w.action, `waypoint ${w.id}`);
-  const key = spec.key;
-  const group = () => groupRun(key, spec.agents, { stopRequested: () => existsSync(stopFile(key)), skipRequested: () => consumeNext(key) });
+  const key = spec.key, runId = spec.runId ?? null;
+  // `runOptions` is the test seam (a virtual clock); a real run never passes it.
+  const group = () => groupRun(key, spec.agents, { runId, stopRequested: stopRequestedFor(key), skipRequested: consumeNextFor(key), ...(spec.runOptions ?? {}) });
   const nextHourStart = spec.clock ?? hourClock();
   const say = (...a) => (spec.onLog ?? console.log)(`[group ${key}] ` + a.join(' '));
 
@@ -143,6 +156,7 @@ export function compileGroupWalk(rawSpec) {
   // refusal drops the body (waking every barrier) before the runner unwinds it to its tail.
   const gstep = (label, fn) => verify(async ctx => {
     const g = group();
+    g.begun.add(ctx.agent);
     if (g.dropped.has(ctx.agent)) return { ok: false, why: `dropped: ${g.dropped.get(ctx.agent)}` };
     if (g.checkStop()) { g.drop(ctx.agent, g.stopped); return { ok: false, why: `run stopped: ${g.stopped}` }; }
     let r;
@@ -159,8 +173,9 @@ export function compileGroupWalk(rawSpec) {
   };
   /** Sleep to `t` in short pieces, re-reading health so a body hurt while it waits drops out instead of waiting hurt. */
   const waitHealthy = async (ctx, g, t, pollMs = 2000) => {
+    const since = g.now();   // a group skip seen at any point of this wait ends it, between health reads included
     for (;;) {
-      const r = await g.waitUntil(Math.min(t, g.now() + pollMs), ctx.agent);
+      const r = await g.waitUntil(Math.min(t, g.now() + pollMs), ctx.agent, { since });
       if (!r.ok) return r;
       if (r.skipped) return { ok: true, skipped: true };
       const h = await healthy(ctx); if (!h.ok) return h;
@@ -236,8 +251,15 @@ export function compileGroupWalk(rawSpec) {
         return out;
       })];
       case 'all': return [gstep(`${where}: all`, async (ctx, g) => {
+        // THE STAGGER IS ANCHORED TO THE FIRST BODY THROUGH, not to each body's own arrival: body i goes no earlier
+        // than first + i*staggerMs, and a body that arrives after its moment goes at once. Counting from each arrival
+        // made a late crosser -- file 19, into the box at hour 0 + 4:24 -- wait a further 18 s for bodies that had
+        // melded minutes before, and run out of hour (review, 2026-12-04).
         const i = g.live().filter(x => g.order.includes(x)).sort((x, y) => g.indexOf(x) - g.indexOf(y)).indexOf(ctx.agent);
-        if (a.staggerMs && i > 0) { const w = await g.waitUntil(g.now() + i * a.staggerMs, ctx.agent); if (!w.ok) return w; }
+        const first = (g.data[`all:${where}`] ??= g.now());
+        if (a.staggerMs && i > 0 && g.now() < first + i * a.staggerMs) {
+          const w = await g.waitUntil(first + i * a.staggerMs, ctx.agent); if (!w.ok) return w;
+        }
         return a.run(ctx, g);
       })];
     }
@@ -361,6 +383,9 @@ export function compileGroupWalk(rawSpec) {
     out.push(always(verify(async ctx => {
       const g = group();
       receipt(key, { agent: ctx.agent, kind: 'end', done: !!ctx.state.groupDone, dropped: g.dropped.get(ctx.agent) ?? null });
+      // The last body out forgets the run and clears its stop and skip files, so the next attempt starts clean.
+      g.ended.add(ctx.agent);
+      if (g.finished()) { forgetRun(key, runId); removeControlFiles(key); }
       return true;
     }, 'receipt', 'group: receipt')));
     return out;
@@ -374,20 +399,42 @@ export function compileGroupWalk(rawSpec) {
  * members share narrow-passage admission) and THIS RUN'S ORIGIN, without which the keeper's fleetscript recovery
  * guards never apply to the walk.
  */
-export async function fineCutMover(ctx, w, target, { key, agents, names = null, timeoutMs = 240_000 } = {}) {
+/** Keeper refusals that mean "the keeper's own recovery has this body right now", not "this walk cannot work". */
+export const KEEPER_RECOVERY_REASONS = Object.freeze(['keeper_recovery_active', 'keeper_recovery_trip_active']);
+/** The exact client point to walk to: a fine slot (a queue point on a rail) is kept, a bare square is its centre. */
+export const cutTargetOf = target => Number.isFinite(target?.x) && Number.isFinite(target?.y)
+  ? { x: target.x, y: target.y } : squareCentre(target);
+export async function fineCutMover(ctx, w, target, { key, agents, names = null, timeoutMs = 240_000, recoveryPollMs = 5000,
+                                                    now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   if (!target) return { ok: false, why: 'no stand square' };
   const [{ roomGeometry }, { planFineCutWalk }] = await Promise.all([import('../m59-ground.mjs'), import('../m59-fine-cut-walk.mjs')]);
-  const p = await readPosition(ctx.call, ctx.agent);
-  if (p.room !== w.room || !Number.isFinite(p.x)) return { ok: false, why: `not in room ${w.room} with a fine position` };
-  if (p.row === target.row && p.col === target.col) return { ok: true, already: true };
-  const plan = planFineCutWalk(roomGeometry(w.room), { x: p.x, y: p.y }, { row: target.row, col: target.col }, { room: w.room });
-  if (!plan.ok) return { ok: false, why: `no checked cut ${sqName(p)} -> ${sqName(target)}: ${plan.why}` };
-  const characters = (names ? agents.map(a => names[a]).filter(Boolean) : []).slice(0, 25);
-  const reply = await ctx.keeper('walk_rail', { room: w.room, leg: plan.route.legs[0], origin: currentCallOrigin(),
-    ...(characters.length ? { convoy: { key: `group:${key}`, characters } } : {}) }, timeoutMs).catch(e => ({ arrived: false, reason: e.message }));
-  if (reply?.cancelled) return { ok: false, why: 'movement cancelled', cancelled_by: reply.cancelled_by ?? null,
-    cancelled_by_origin: reply.cancelled_by_origin ?? null, cancelled_by_label: reply.cancelled_by_label ?? null };
-  return reply?.arrived ? { ok: true, via: plan.via } : { ok: false, why: reply?.reason ?? reply?.error ?? 'the checked cut did not arrive' };
+  const until = now() + timeoutMs;
+  const at = cutTargetOf(target);
+  for (;;) {
+    const p = await readPosition(ctx.call, ctx.agent);
+    if (p.room !== w.room || !Number.isFinite(p.x)) return { ok: false, why: `not in room ${w.room} with a fine position` };
+    // ARRIVED is the exact point (a body's width), not the square: two queue slots 512 apart may share a square, and
+    // stopping at the square's edge would leave this body inside the next one's step.
+    if (dist(p, at) <= 128) return { ok: true, already: true };
+    // THE FINE POINT, NOT THE SQUARE. Planning to {row,col} walked every body to the square's CENTRE, so queue slots
+    // that share a square sent two bodies to one point -- the 06:05Z object_blocked again (review, 2026-12-04).
+    const plan = planFineCutWalk(roomGeometry(w.room), { x: p.x, y: p.y }, { row: target.row, col: target.col }, { room: w.room, at });
+    if (!plan.ok) return { ok: false, why: `no checked cut ${sqName(p)} -> ${sqName(target)}: ${plan.why}` };
+    const characters = (names ? agents.map(a => names[a]).filter(Boolean) : []).slice(0, 25);
+    const left = until - now();
+    if (left < 15_000) return { ok: false, why: 'the stand-square walk ran out of time' };
+    // The keeper's own walk budget sits UNDER this call's, so a walk the script gives up on is not still walking.
+    const reply = await ctx.keeper('walk_rail', { room: w.room, leg: plan.route.legs[0], origin: currentCallOrigin(),
+      bodyDetour: true, timeoutMs: left - 10_000,
+      ...(characters.length ? { convoy: { key: `group:${key}`, characters } } : {}) }, left).catch(e => ({ arrived: false, reason: e.message }));
+    if (reply?.cancelled) return { ok: false, why: 'movement cancelled', cancelled_by: reply.cancelled_by ?? null,
+      cancelled_by_origin: reply.cancelled_by_origin ?? null, cancelled_by_label: reply.cancelled_by_label ?? null };
+    if (reply?.arrived) return { ok: true, via: plan.via };
+    // THE KEEPER IS MENDING THIS BODY: wait while the schedule allows, then walk on from wherever it rested. Dropping
+    // a body because it sat down at 85% would cost the group a member the keeper was about to hand back.
+    if (KEEPER_RECOVERY_REASONS.includes(reply?.reason) && until - now() > recoveryPollMs + 15_000) { await sleep(recoveryPollMs); continue; }
+    return { ok: false, why: reply?.reason ?? reply?.error ?? 'the checked cut did not arrive' };
+  }
 }
 
 // ------------------------------------------------------------------ the REPL entry
@@ -397,10 +444,18 @@ function loadPlan(v) {
   if (!s) throw Error('plan= is required (JSON, or a path to a .json file)');
   return JSON.parse(s.startsWith('{') ? s : readFileSync(s, 'utf8'));
 }
-function specFromParams(p) {
+/**
+ * A plan without a key is named after ITSELF (the plan and the sorted agents), never the clock: the runner calls
+ * `steps` once per body, and a clock-named key put every body in a group of its own (review, 2026-12-04).
+ */
+export function defaultKey(raw, agents) {
+  return 'group-walk-' + createHash('sha1').update(JSON.stringify(raw) + '|' + [...agents].sort().join(',')).digest('hex').slice(0, 10);
+}
+export function specFromParams(p) {
   const raw = loadPlan(p.plan);
+  const agents = asAgents(p.agents);
   const deadline = raw.deadline?.at && typeof raw.deadline.at === 'string' ? { ...raw.deadline, at: Date.parse(raw.deadline.at) } : raw.deadline;
-  return { ...raw, deadline, agents: asAgents(p.agents), key: raw.key ?? `group-walk-${Date.now()}`,
+  return { ...raw, deadline, agents, key: raw.key ?? defaultKey(raw, agents), runId: invocationId(p.agents),
            minHealth: Number(p.minHealth ?? raw.minHealth ?? 0.6), maxLeadMs: raw.maxLeadMs ?? 45 * 60_000 };
 }
 
