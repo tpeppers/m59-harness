@@ -75,6 +75,7 @@ import { GuildRegistry } from './m59-guild-registry.mjs';
 import { Recorder } from './m59-recorder.mjs';
 import { CommunicationsArchive } from './m59-communications.mjs';
 import {recordDeathNotice} from './m59-death-notices.mjs';
+import {recordMeldMessage} from './m59-node-record.mjs';
 import {publishFleetHealth} from './m59-fleet-health.mjs';
 import {SessionEvidence,sessionEvidenceKind} from './m59-session-evidence.mjs';
 import {attachPlayerEvidence} from './m59-player-evidence-store.mjs';
@@ -2763,6 +2764,15 @@ class Session {
       if (!c.combatReady && ev.kind === 'message') loginCombatEvents.push(ev);
       else this.combat?.event(ev, c);
       if (ev.kind === 'message') this.noteToughness?.(ev, c);
+      // A MANA-NODE MELD IS RECORDED HERE, whichever errand (or hand) made it: every path's
+      // reply comes down this one wire. Fire-and-forget; see m59-node-record.mjs.
+      if (ev.kind === 'message' && ev.text) {
+        try {
+          recordMeldMessage({ server: `${host}:${port}`, character: c.me?.name ?? character, text: ev.text,
+            room: this.client === c ? this.world?.room?.num : null, at: ev.at },
+            { onError: e => console.error(`[node-memory] ${this.name} could not record a meld: ${e?.message ?? e}`) });
+        } catch { /* bookkeeping never costs an event */ }
+      }
       this.recorder.line('event', ev);
       this.playerEvidence?.event(ev,c);
       // WHO ELSE LOGGED ON OR OFF (m59-sightings.mjs). Installed by the keeper process only; it

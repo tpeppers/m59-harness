@@ -89,6 +89,7 @@ export const TABS = [
   { key: 'pvp', href: '/pvp', label: 'PVP' },
   { key: 'faction', href: '/faction', label: 'Factions' },
   { key: 'maximums', href: '/maximums', label: 'Maximums' },
+  { key: 'nodes', href: '/nodes', label: 'Nodes' },
   { key: 'arrivals', href: '/arrivals', label: 'Arrival P90' },
   { key: 'hometowns', href: '/hometowns', label: 'Hometown / Rescue' },
 ];

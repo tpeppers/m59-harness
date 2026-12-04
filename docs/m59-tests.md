@@ -3240,6 +3240,13 @@ the frozen farming hour or constitute another native one-hour trial.
   assignment history, failed/stale readings, unknown versus wandering, complete
   roster grouping, HTML escaping, and dashboard navigation.
 
+- `node tools/m59-nodes-test.mjs` (42): the meld recording hook (a meld or "already bonded"
+  sentence in a stone's room becomes a node-memory observation; a refusal, an unknown room or
+  a failed write records nothing and never throws, a stale `.lock` included), the backfill
+  (dry by default, agent-only receipts refused without `--as`, a second `--write` adds
+  nothing), and the `/nodes` board (basic nodes first, melded / absent / unknown distinct,
+  over-65-HP rows flagged, the tab marked and redirected from the broker port).
+
 - `node tools/m59-page-filter-test.mjs` (9): the board filter script parses and has no
   template hole or closing script tag, every tab bar carries it, `heroLink` escapes,
   `?who=` narrowing keeps its input's shape and narrows an unknown name to nobody (never to

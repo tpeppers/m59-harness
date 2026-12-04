@@ -256,6 +256,7 @@ import { renderPlayersOffThread } from './m59-players-worker.mjs';
 import { renderPvp } from './m59-pvp-page.mjs';
 import { renderFaction, factionReport } from './m59-faction-page.mjs';
 import { renderMaximums, maximumsReport } from './m59-maximums-page.mjs';
+import { renderNodes, nodesReport } from './m59-nodes-page.mjs';
 import { pvpReport } from './m59-pvp.mjs';
 import { renderStatsBoard } from './m59-stats-page.mjs';
 import { renderHometownsBoard } from './m59-hometowns-page.mjs';
@@ -22715,6 +22716,33 @@ function serveDashboard(port, { handle = null } = {}) {
       } catch (e) {
         res.writeHead(500, { 'content-type': 'text/plain' });
         return res.end('/maximums failed: ' + e.message);
+      }
+    }
+    // /nodes — the mana nodes each fleet character is RECORDED as having melded (node memory,
+    // written by m59-node-record.mjs off every keeper's own meld messages). Files only, the fleet
+    // alone, our own names only, so LAN-readable like /maximums. Unknown is not "not melded".
+    if (url.pathname === '/nodes' || url.pathname === '/nodes.json') {
+      try {
+        const characters = [], servers = new Set();
+        for (const [agent, e] of fleetState) {
+          if (!e?.credentials?.character) continue;
+          if (e.credentials.host) servers.add(`${e.credentials.host}:${e.credentials.port ?? PORT}`);
+          let v = null;
+          try { v = sessions.get(agent)?.client?.vitals?.() ?? null; } catch { /* a dark session reads unknown */ }
+          characters.push({ agent, character: e.credentials.character,
+            max_hp: v?.health?.max ?? null, max_mana: v?.mana?.max ?? null });
+        }
+        const report = await nodesReport({ characters: narrowToWho(characters, url.searchParams.get('who')),
+          server: servers.size === 1 ? [...servers][0] : null });
+        if (url.pathname === '/nodes.json' || url.searchParams.get('format') === 'json' || url.searchParams.has('json')) {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify(report));
+        }
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(renderNodes(report, { label: FLEET ?? '' }));
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'text/plain' });
+        return res.end('/nodes failed: ' + e.message);
       }
     }
     if (url.pathname !== '/' && !url.pathname.startsWith('/fleet')) {

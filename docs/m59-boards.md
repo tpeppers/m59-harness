@@ -19,6 +19,18 @@ Which spells bottle and which need a prism are `potion` / `multicast` in
 `substrate/m59-spells.json`, compiled from kod by `m59-spells.mjs build`.
 `m59-maximums-test.mjs` (21) pins it.
 
+`/nodes` (also `/nodes.json`, or `?format=json`) shows which mana nodes each fleet character is
+**recorded** as having melded: the seven basic nodes (Ukgoth, Seafarer's Peak, USOS, Ancient,
+Castle Victoria, Icky Cave, Badlands) first, then every other KOD stone, with max HP, max mana and
+a highlight on anyone over 65 HP still missing a basic node. It reads `substrate/node-memory/`
+through `m59-node-memory.mjs`, and keeps three states apart: melded, known absent, and `?` —
+**nothing recorded is not "not melded"**. Recording happens at the wire: every keeper's
+`Session` passes each server message to `m59-node-record.mjs`, which turns a meld or "already
+bonded" sentence heard in a stone's room into a node-memory observation, so every errand and a
+hand-typed `activate` are all covered. `m59-node-backfill.mjs` (dry by default, `--write`)
+imports old node-tour receipts and the September `mananodes/` records. `m59-nodes-test.mjs` (42)
+pins the hook, the backfill and the board.
+
 - **THERE ARE SIX BOARDS AND ONE TAB BAR, AND A PURSE HAS NO RECORD BUT THE SAMPLE.**
   `/` (fleet), `/deaths`, `/tougher`, `/economy`, `/skills` and `/stats`, all on the
   dashboard port (8902 — the MCP port serves only the fleet page). The nav, the stylesheet

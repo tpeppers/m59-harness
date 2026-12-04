@@ -9,7 +9,7 @@ const EXACT = new Set([
   '/practice', '/couriers',
   '/budget', '/deaths', '/deaths/report', '/dum', '/economy', '/economy/trips', '/harness', '/inventory',
   '/communications', '/faction', '/players', '/pvp', '/skills', '/stats', '/tougher', '/travel',
-  '/hometowns', '/arrivals', '/maximums',
+  '/hometowns', '/arrivals', '/maximums', '/nodes', '/nodes.json',
 ]);
 
 export function isDashboardOnlyPath(pathname) {

@@ -439,6 +439,7 @@ console.log('\none tab bar, every board on it');
      TABS.some(t => t.key === 'inventory' && t.href === '/inventory'));
   ok('...and Economy is still beside it', TABS.some(t => t.href === '/economy'));
   ok('and Players is one of them', TABS.some(t => t.key === 'players' && t.href === '/players'));
+  ok('and Nodes is one of them', TABS.some(t => t.key === 'nodes' && t.href === '/nodes'));
   const nav = NAV('economy');
   ok('the current page is the only one marked', (nav.match(/class="on"/g) || []).length === 1);
   ok('and it is the right one', /href="\/economy" class="on"/.test(nav));

@@ -321,6 +321,7 @@ export function renderHero(h, { localhost = false } = {}) {
     ['stats', 'Build', '/stats'],
     ['faction', 'Factions', '/faction'],
     ['maximums', 'Maximums', '/maximums'],
+    ['nodes', 'Nodes', '/nodes'],
     ['harness', 'Harness', '/harness'],
     ['dum', 'DUM bot', '/dum'],
     ...(localhost ? [['pvp', 'PVP', '/pvp'], ['communications', 'Comms', '/communications']] : []),
