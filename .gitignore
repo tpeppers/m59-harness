@@ -906,6 +906,8 @@ substrate/item-identification.json
 /substrate/node-attempts/
 /substrate/run-node-trial.mjs
 /substrate/node-tours/
+# group-walk receipts, stop and skip files (tools/fleetscripts/group-walk.mjs): written by a running fleet
+/substrate/group-walks/
 /substrate/node-memory/
 /substrate/node-campaign/
 /substrate/node-tour*.json

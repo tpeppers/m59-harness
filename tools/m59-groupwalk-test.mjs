@@ -1,0 +1,347 @@
+// THE GROUP WALK, OFFLINE: the clock, the backward schedule, stand squares, single-file order, the straggler rule, the
+// in-process coordinator (barriers, the FIFO relay, pacing), a compiled group walk driven by a fake runner, and the
+// Ukgoth group node trip planned for 1, 4, 10 and 20 bodies on the real rail book and map. Opens no socket.
+//   node tools/m59-groupwalk-test.mjs
+import assert from 'node:assert/strict';
+import { gameHourAt, nextGameHourStart, GAME_HOUR_MS, CYCLE_MS } from './m59-dayclock.mjs';
+import { planSchedule, maxBodiesFor, legEstimate, resolveDeadline, orderSingleFile, assignSlots, railSlots, boxSquares,
+         stragglerDecision, createGroupRun, squareCentre, squareOf, dist, toPoint, formatSchedule, MIN_OPEN_GAP } from './m59-groupwalk.mjs';
+import { compileGroupWalk, normaliseSpec, script as groupScript } from './fleetscripts/group-walk.mjs';
+import { planUkgothTrip, formatUkgothPlan, boxCandidates, queueSlots, ukgothGate, crossOnce, BOX_PATH, STONE,
+         SPEECH, SPEECH_GAP_MS, geometryStandable, relicsIn, script as ukgothScript, windowStart } from './fleetscripts/ukgoth-group-node.mjs';
+
+let count = 0;
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+const ANCHOR = Date.parse('2026-08-11T01:55:40.643Z');
+const H0 = Date.parse('2026-12-04T08:05:40.643Z');
+const at = s => Date.parse(s);
+
+// ------------------------------------------------------------------ the clock
+test('the clock: the 06:06:39Z receipt reads hour 0, 06:17Z hour 2, the anchor itself hour 22', () => {
+  assert.equal(gameHourAt(at('2026-12-04T06:06:39Z'), ANCHOR), 0);
+  assert.equal(gameHourAt(at('2026-12-04T06:17:00Z'), ANCHOR), 2);
+  assert.equal(gameHourAt(ANCHOR, ANCHOR), 22);
+  assert.equal(gameHourAt(H0 - 1, ANCHOR), 23); assert.equal(gameHourAt(H0, ANCHOR), 0);
+  assert.equal(gameHourAt(H0 + GAME_HOUR_MS, ANCHOR), 1);
+});
+test('the clock: hour 0 next begins at :05:40.6 past an even UTC hour; current:true answers the window under way', () => {
+  assert.equal(nextGameHourStart(0, at('2026-12-04T07:00:00Z'), ANCHOR), H0);
+  assert.equal(nextGameHourStart(0, H0, ANCHOR), H0);
+  assert.equal(nextGameHourStart(0, H0 + 1000, ANCHOR), H0 + CYCLE_MS);
+  assert.equal(nextGameHourStart(0, H0 + 1000, ANCHOR, { current: true }), H0);
+  assert.throws(() => nextGameHourStart(24, 0, ANCHOR), /0\.\.23/);
+});
+test('the clock without an anchor is the derived rule (hour 0 five real hours past an even epoch hour)', () => {
+  assert.equal(gameHourAt(at('2026-12-04T05:00:00Z'), null), 0);
+  assert.equal(gameHourAt(at('2026-12-04T05:05:00Z'), null), 1);
+  assert.equal(nextGameHourStart(0, at('2026-12-04T05:30:00Z'), null), at('2026-12-04T07:00:00Z'));
+});
+test('a deadline: absolute, or a game hour plus an offset through the injected clock', () => {
+  assert.equal(resolveDeadline({ at: 5 }), 5);
+  const clock = (h, now, o) => nextGameHourStart(h, now, ANCHOR, o);
+  assert.equal(resolveDeadline({ gameHour: 0, offsetMs: 5000 }, { now: at('2026-12-04T07:00:00Z'), nextHourStart: clock }), H0 + 5000);
+  assert.throws(() => resolveDeadline({ gameHour: 0 }), /needs the clock/);
+});
+
+// ------------------------------------------------------------------ legs and the backward schedule
+test('leg estimates: a hop is its p90, a room walk is squares at 0.85/s or a receipt median, +2 s a jump', () => {
+  assert.equal(legEstimate({ kind: 'hop', p90Ms: 22_200 }), 22_200);
+  assert.equal(legEstimate({ kind: 'room', squares: 85 }), 100_000);
+  assert.equal(legEstimate({ kind: 'room', squares: 85, medianMs: 70_000, jumps: 1 }), 72_000);
+  assert.throws(() => legEstimate({ kind: 'hop' }), /p90Ms/);
+});
+const LEGS = [{ id: 'muster', ms: 180_000 }, { id: 'hop', ms: 22_200, departGapMs: 10_000 }, { id: 'walk', ms: 115_000, slackMs: 60_000 },
+              { id: 'relay', ms: 0, serial: { cycleMs: 25_000, tailMs: 40_000 } }];
+test('the schedule is worked backwards and is monotone: every leg ends before the next starts, departures ascend', () => {
+  for (const n of [1, 4, 10, 20]) {
+    const p = planSchedule({ legs: LEGS, bodies: n, deadlineAt: H0, marginMs: 60_000, now: H0 - 3_600_000 });
+    assert.equal(p.legs.at(-1).end, H0 - 60_000);
+    for (const [k, l] of p.legs.entries()) {
+      assert.ok(l.start <= l.end);
+      if (k) assert.ok(p.legs[k - 1].end <= l.start, `leg ${k}`);
+      for (let i = 1; i < l.depart.length; i++) assert.ok(l.depart[i] >= l.depart[i - 1]);
+    }
+    // single file adds the tail of the file; a relay costs N cycles plus the last body's walk
+    assert.equal(p.legs[1].durationMs, 22_200 + (n - 1) * 10_000);
+    assert.equal(p.legs[3].durationMs, n * 25_000 + 40_000);
+    assert.equal(p.legs[3].start, H0 - 60_000 - 40_000 - n * 25_000);
+    assert.equal(p.legs[2].end, p.legs[3].start - 60_000);
+    assert.equal(p.latestMusterAt, p.legs[0].start);
+  }
+});
+test('a late start is refused, and maxBodiesFor names the largest group that still fits', () => {
+  const p20 = planSchedule({ legs: LEGS, bodies: 20, deadlineAt: H0, now: H0 - 3_600_000 });
+  assert.equal(p20.fits, true);
+  const late = p20.latestMusterAt + 1;
+  assert.equal(planSchedule({ legs: LEGS, bodies: 20, deadlineAt: H0, now: late }).fits, false);
+  const m = maxBodiesFor({ legs: LEGS, deadlineAt: H0, now: late });
+  assert.ok(m >= 1 && m < 20);
+  assert.equal(planSchedule({ legs: LEGS, bodies: m, deadlineAt: H0, now: late }).fits, true);
+  assert.equal(planSchedule({ legs: LEGS, bodies: m + 1, deadlineAt: H0, now: late }).fits, false);
+  assert.equal(maxBodiesFor({ legs: LEGS, deadlineAt: H0, now: H0 }), 0);
+  assert.match(formatSchedule(p20), /FITS/);
+});
+
+// ------------------------------------------------------------------ order and slots
+test('single file: nearest the head first, ties to the higher health, scarce holders spread through the file', () => {
+  const head = { x: 0, y: 0 };
+  assert.deepEqual(orderSingleFile([{ agent: 'far', pos: { x: 5000, y: 0 } }, { agent: 'near', pos: { x: 100, y: 0 } }], { head }), ['near', 'far']);
+  assert.deepEqual(orderSingleFile([{ agent: 'a', health: 0.5 }, { agent: 'b', health: 0.9 }], { head }), ['b', 'a']);
+  const bodies = Array.from({ length: 8 }, (_, i) => ({ agent: 'b' + i, pos: { x: i * 100, y: 0 }, scarce: i < 2 ? 3 : 0 }));
+  const o = orderSingleFile(bodies, { head });
+  assert.equal(o.length, 8); assert.equal(new Set(o).size, 8);
+  const pos = ['b0', 'b1'].map(a => o.indexOf(a)).sort((x, y) => x - y);
+  assert.ok(pos[1] - pos[0] >= 3, `holders bunched: ${o}`);
+});
+test('slots: distinct, at least the minimum gap apart, never on an excluded point, standable only', () => {
+  const cands = boxSquares({ row: 27, col: 61, within: 2 });
+  const r = assignSlots(cands, 12, { minGap: MIN_OPEN_GAP, exclude: [STONE, { row: 28, col: 59 }], excludeRadius: 512 });
+  assert.equal(r.ok, true);
+  for (const [i, a] of r.slots.entries()) for (const b of r.slots.slice(i + 1)) assert.ok(dist(a, b) >= MIN_OPEN_GAP);
+  assert.ok(!r.slots.some(s => (s.row === 27 && s.col === 61) || (s.row === 28 && s.col === 59)));
+  const s2 = assignSlots(cands, 30, { standable: p => p.row !== 25 });
+  assert.equal(s2.ok, false); assert.equal(s2.slots.length, 20); assert.equal(s2.short, 10); assert.match(s2.why, /only 20 of 30/);
+  assert.throws(() => toPoint({ x: 1, y: 2 }), /units:'client'/);
+  assert.deepEqual(squareOf(squareCentre({ row: 49, col: 43 })), { row: 49, col: 43 });
+});
+test('rail queue slots on the Ukgoth stage rail: behind the stage, >= 512 apart, a square clear of the stage', () => {
+  const gate = ukgothGate();
+  const q = queueSlots(20, gate);
+  assert.equal(q.ok, true); assert.equal(q.slots.length, 20);
+  for (let i = 1; i < 20; i++) { assert.ok(dist(q.slots[i], q.slots[i - 1]) >= 512); assert.ok(q.slots[i].index < q.slots[i - 1].index); }
+  for (const s of q.slots) assert.ok(dist(s, gate.stage) >= 1024);
+  assert.equal(railSlots([{ x: 0, y: 0 }, { x: 10, y: 0 }], { count: 3 }).ok, false);
+});
+
+// ------------------------------------------------------------------ stragglers
+test('stragglers: everyone accounted proceeds; before the deadline wait; after it a quorum proceeds and drops the rest', () => {
+  const E = ['a', 'b', 'c', 'd'];
+  assert.equal(stragglerDecision({ arrived: ['a', 'b'], dropped: ['c', 'd'], expected: E, now: 0, barrier: { deadlineAt: 10 } }).verdict, 'proceed');
+  assert.equal(stragglerDecision({ arrived: ['a'], expected: E, now: 5, barrier: { deadlineAt: 10 } }).verdict, 'wait');
+  const d = stragglerDecision({ arrived: ['a', 'b'], expected: E, now: 11, barrier: { deadlineAt: 10, min: 2, stragglers: 'drop' } });
+  assert.equal(d.verdict, 'proceed'); assert.deepEqual(d.drop, ['c', 'd']);
+  assert.deepEqual(stragglerDecision({ arrived: ['a', 'b'], expected: E, now: 11, barrier: { deadlineAt: 10, min: 2, stragglers: 'wait' } }).drop, []);
+  assert.equal(stragglerDecision({ arrived: ['a'], expected: E, now: 11, barrier: { deadlineAt: 10, min: 0.75 } }).verdict, 'abort');
+  assert.equal(stragglerDecision({ arrived: ['a'], expected: E, now: 11, barrier: { deadlineAt: 10, min: 0.75, onTimeout: 'proceed' } }).verdict, 'proceed');
+  assert.equal(stragglerDecision({ arrived: [], dropped: E, expected: E, now: 0, barrier: {} }).verdict, 'abort');
+  assert.equal(stragglerDecision({ arrived: [], expected: E, now: 11, barrier: { deadlineAt: 10, onTimeout: 'proceed' } }).verdict, 'abort');
+});
+
+// ------------------------------------------------------------------ the coordinator, on a virtual clock
+function virtualClock() {
+  let T = 1_000_000;
+  return { now: () => T, sleep: async ms => { T += Math.max(1, ms); await new Promise(r => setImmediate(r)); } };
+}
+test('a barrier with a dropped body resolves at once; a straggler past the deadline is dropped', async () => {
+  const c = virtualClock();
+  const g = createGroupRun('t', ['a', 'b', 'c'], c);
+  const pa = g.barrier('M', 'a', { deadlineAt: c.now() + 60_000, min: 1 });
+  const pb = g.barrier('M', 'b', { deadlineAt: c.now() + 60_000, min: 1 });
+  g.drop('c', 'hurt');
+  assert.equal((await pa).verdict, 'proceed'); assert.equal((await pb).verdict, 'proceed');
+  const g2 = createGroupRun('t2', ['a', 'b', 'c'], c);
+  const d = await g2.barrier('M', 'a', { deadlineAt: c.now() + 30_000, min: 1, stragglers: 'drop' });
+  assert.equal(d.verdict, 'proceed'); assert.deepEqual(d.drop.sort(), ['b', 'c']); assert.ok(g2.dropped.has('b'));
+});
+test('the relay is FIFO in file order, skips the dropped and drops a body that never came; pacing keeps 17 s', async () => {
+  const c = virtualClock();
+  const g = createGroupRun('r', ['a', 'b', 'c', 'd'], c);
+  g.setOrder(['b', 'a', 'd', 'c']);
+  const seen = [];
+  const run = async (who) => { const t = await g.turn('x', who, { lateAfter: (n) => n === 'd' ? 'never came' : null });
+    if (!t.ok) return; seen.push(who); await c.sleep(1000); g.release('x', who); };
+  g.drop('a', 'hurt');
+  await Promise.all(['a', 'b', 'c'].map(run));   // d never asks for its turn
+  assert.deepEqual(seen, ['b', 'c']); assert.ok(g.dropped.has('d'));
+  const s1 = await g.paced('speech', SPEECH_GAP_MS), s2 = await g.paced('speech', SPEECH_GAP_MS);
+  assert.ok(s2.at - s1.at >= SPEECH_GAP_MS);
+  g.stop('stop file');
+  assert.equal((await g.waitUntil(c.now() + 99_999)).ok, false);
+});
+
+// ------------------------------------------------------------------ the Ukgoth trip
+const agentsN = n => Array.from({ length: n }, (_, i) => 'u' + (i + 1));
+const readsFor = (agents, relics = 1) => Object.fromEntries(agents.map((a, i) => [a,
+  { room: 38, row: 10, col: 10, health: 1 - i * 0.01, relics, survival: true }]));
+const standable = await geometryStandable();
+test('the trip for 1, 4, 10 and 20 bodies: first speech = H0 - 60 - 40 - N*cycle; distinct squares everywhere', () => {
+  for (const n of [1, 4, 10, 20]) {
+    const agents = agentsN(n);
+    const t = planUkgothTrip({ agents, reads: readsFor(agents), now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0,
+      accept: n > 8 ? 'long_box_wait' : '', standable });
+    assert.equal(t.ok, true, `${n}: ${t.refusals.join('; ')}`);
+    assert.equal(t.firstSpeechAt, H0 - 60_000 - 40_000 - n * 25_000);
+    assert.equal(t.meldAt, H0 + 5000);
+    assert.equal(t.order.length, n);
+    for (const k of ['muster', 'queue', 'box']) {
+      // muster and box: a square each; the queue is fine points on the stage rail, 512 apart (two may share a square)
+      assert.equal(new Set(t.bodies.map(b => k === 'queue' ? b.queueIndex : b[k])).size, n, `${n} ${k} stand points not distinct`);
+      for (const [i, a] of t.slots[k].entries()) for (const b of t.slots[k].slice(i + 1)) assert.ok(dist(a, b) >= 512);
+    }
+    for (const s of t.slots.box) {
+      assert.ok(Math.abs(s.row - 27) <= 2 && Math.abs(s.col - 61) <= 2, 'box square outside range(27,61,2)');
+      assert.ok(!BOX_PATH.some(p => p.row === s.row && p.col === s.col), `box square on the path ${s.row},${s.col}`);
+    }
+    for (const b of t.bodies) assert.equal(b.speaker, b.agent);   // everyone carries one: speaks for itself
+    assert.match(formatUkgothPlan(t), /fits/);
+  }
+});
+test('the trip refuses more than 8 without accept=long_box_wait, and never more than the box holds', () => {
+  const t = planUkgothTrip({ agents: agentsN(10), reads: readsFor(agentsN(10)), now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0 });
+  assert.equal(t.ok, false); assert.match(t.refusals.join(), /long_box_wait/);
+  assert.ok(boxCandidates().length >= 20 && boxCandidates().length <= 21);
+});
+test('relics: fewer than one a body is refused; a body without one is spoken for by a carrier', () => {
+  const a = agentsN(4);
+  const short = planUkgothTrip({ agents: a, reads: { ...readsFor(a, 0), u1: { ...readsFor(a)['u1'], relics: 2 } }, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0 });
+  assert.equal(short.ok, false); assert.match(short.refusals.join(), /2 relic\(s\) of Qor for 4/);
+  const r = { ...readsFor(a, 0), u1: { ...readsFor(a)['u1'], relics: 3 }, u2: { ...readsFor(a)['u2'], relics: 1 } };
+  const t = planUkgothTrip({ agents: a, reads: r, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0, spares: 0 });
+  assert.equal(t.ok, true, t.refusals.join());
+  const spoken = Object.values(t.speakers); assert.ok(spoken.every(Boolean));
+  assert.equal(spoken.filter(s => s === 'u1').length, 3); assert.equal(spoken.filter(s => s === 'u2').length, 1);
+  assert.equal(relicsIn([{ name: 'relic of Qor' }, { name: 'Relic of Qor', amount: 2 }, { name: 'elderberry', amount: 9 }]), 3);
+});
+test('a late start is refused with the number that still fits; a hurt or survival-off body is left out by name', () => {
+  const a = agentsN(8);
+  const t = planUkgothTrip({ agents: a, reads: readsFor(a), now: H0 - 9 * 60_000, anchorMs: ANCHOR, h0: H0 });
+  assert.equal(t.ok, false); assert.match(t.refusals.join(), /too late for 8 bodies/);
+  assert.ok(t.maxBodies >= 0 && t.maxBodies < 8);
+  const r = readsFor(a); r.u3 = { ...r.u3, health: 0.3 }; r.u4 = { ...r.u4, survival: false };
+  const t2 = planUkgothTrip({ agents: a, reads: r, now: H0 - 40 * 60_000, anchorMs: ANCHOR, h0: H0 });
+  assert.equal(t2.order.length, 6); assert.match(t2.warnings.join(), /u3: left out -- health 30%/); assert.match(t2.warnings.join(), /u4: left out -- survival/);
+});
+test('the window is the next hour-0 start, or the first one at/after an ISO time', () => {
+  assert.equal(windowStart('next', { now: at('2026-12-04T07:00:00Z'), anchorMs: ANCHOR }), H0);
+  assert.equal(windowStart('2026-12-04T08:05:00Z', { anchorMs: ANCHOR }), H0);
+  assert.equal(windowStart('2026-12-04T09:00:00Z', { anchorMs: ANCHOR }), H0 + CYCLE_MS);
+  assert.throws(() => windowStart('soon'), /ISO/);
+});
+
+// ------------------------------------------------------------------ the crossing relay, with fakes
+test('the relay: one speech per crosser, >= 17 s apart; a crosser that never stages is cancelled and AWAITED before the next turn', async () => {
+  const c = virtualClock();
+  const gate = ukgothGate();
+  const agents = ['a', 'b', 'c'];
+  const g = createGroupRun('relay', agents, c);
+  g.setOrder(agents);
+  g.data.relics = { a: 1, b: 1, c: 1 }; g.data.lastSpeechAt = Infinity;
+  const pos = { a: { x: 42496, y: 50304 }, b: { x: 41984, y: 50432 }, c: { x: 41472, y: 50432 } };
+  const log = [];
+  const runs = {};
+  const call = async (tool, args) => {
+    const a = args.agent;
+    if (tool === 'look') { const p = pos[a]; const pr = { x: p.x / 16 + 64, y: p.y / 16 + 64 }; const s = squareOf(p);
+      return { room: { num: 599 }, you: { ...pr, row: s.row, col: s.col } }; }
+    if (tool === 'status') return { hp: { value: 50, max: 50 } };
+    if (tool === 'say') { log.push({ kind: 'say', agent: a, text: args.text, at: c.now() }); runs[a]?.onSpeech?.(); return { ok: true }; }
+    if (tool === 'cancel_movement') { log.push({ kind: 'cancel', agent: a, at: c.now() }); runs[a]?.cancel(); return { ok: true }; }
+    throw Error('unexpected ' + tool);
+  };
+  const node = {
+    checkNodeRequest: async () => true,
+    runSingleNode: (ctx) => new Promise(resolve => {
+      const a = ctx.agent;
+      if (a === 'b') {   // never reaches the stage; ends only when cancelled
+        runs[a] = { cancel: () => { log.push({ kind: 'settled', agent: a, at: c.now() }); resolve({ ok: false, status: 'stopped', failure: 'movement_cancelled' }); } };
+        return;
+      }
+      pos[a] = { ...gate.stage };      // walks onto the stage and waits staged
+      runs[a] = { onSpeech: () => { setImmediate(() => { pos[a] = { ...gate.clear, y: gate.clear.y - 64 };
+        setImmediate(() => { log.push({ kind: 'settled', agent: a, at: c.now() }); resolve({ ok: true, status: 'approached' }); }); }); } };
+    }),
+  };
+  const turnStart = {};
+  await Promise.all(agents.map(async a => {
+    const t = await g.turn('cross', a, {});
+    if (!t.ok) return;
+    turnStart[a] = log.length;
+    log.push({ kind: 'turn', agent: a, at: c.now() });
+    const ctx = { agent: a, call, state: {} };
+    try { await crossOnce(ctx, g, { release: () => g.release('cross', a), t: 1, p: { minHealth: 0.6 }, node }); }
+    finally { g.release('cross', a); }
+  }));
+  const says = log.filter(e => e.kind === 'say');
+  assert.deepEqual(says.map(s => s.agent), ['a', 'c']);
+  assert.ok(says.every(s => s.text === SPEECH));
+  assert.ok(says[1].at - says[0].at >= SPEECH_GAP_MS, `speeches ${says[1].at - says[0].at} ms apart`);
+  assert.equal(g.data.relics.b, 1, 'no relic spent for a crosser that never staged');
+  const bSettled = log.findIndex(e => e.kind === 'settled' && e.agent === 'b');
+  const cTurn = log.findIndex(e => e.kind === 'turn' && e.agent === 'c');
+  assert.ok(log.some(e => e.kind === 'cancel' && e.agent === 'b'));
+  assert.ok(bSettled >= 0 && bSettled < cTurn, 'b\'s run was left alive into c\'s turn');
+});
+
+// ------------------------------------------------------------------ compiling, and a compiled walk driven by a fake runner
+test('a spec is checked before anything walks: no key, >20 bodies, a bad mover, an unknown action, parallel:false', () => {
+  const base = { key: 'k', agents: 'a,b', muster: { room: 2 } };
+  assert.throws(() => normaliseSpec({ ...base, key: '' }), /key/);
+  assert.throws(() => normaliseSpec({ ...base, agents: agentsN(21) }), /at most 20/);
+  assert.throws(() => normaliseSpec({ ...base, waypoints: [{ room: 3, mover: 'teleport' }] }), /mover/);
+  assert.throws(() => compileGroupWalk({ ...base, waypoints: [{ room: 3, action: { kind: 'dance' } }] }), /action kind/);
+  assert.throws(() => normaliseSpec({ ...base, parallel: false }), /deadlock/);
+});
+test('the compiled step list: preflight, posture, the legs, and a tail that always runs (REPL dry shape, state undefined)', async () => {
+  const steps = await groupScript.steps({ agents: 'a,b', agent: 'a', minHealth: 0.6, plan: JSON.stringify({ key: 'k', home: 50,
+    deadline: { at: '2026-12-04T08:00:00Z' }, muster: { room: 2, slots: ['r20c3', 'r20c5'] }, waypoints: [{ id: 'A', room: 599, departGapMs: 10000, estimate: { kind: 'hop', p90Ms: 22200 } }] }) });
+  const kinds = steps.map(s => s.do);
+  assert.equal(steps[0].label, 'preflight'); assert.equal(steps[1].label, 'posture');
+  assert.ok(kinds.includes('walk') && kinds.includes('walk_to'));
+  const tail = steps.slice(steps.findIndex(s => s.label === 'group: tail'));
+  assert.ok(tail.length >= 4 && tail.every(s => s.always));
+  assert.ok(tail.some(s => s.do === 'walk' && s.to === 50));
+  const u = await ukgothScript.steps({ agents: 'u1,u2', agent: 'u1', home: 38, window: 'next', cycleMs: 25000, minHealth: 0.6 });
+  assert.ok(u.some(s => s.do === 'walk' && s.to === 2) && u.some(s => s.do === 'walk' && s.to === 599));
+  assert.ok(u.some(s => s.do === 'crawl_to'));
+  assert.ok(u.filter(s => s.always).some(s => s.do === 'walk' && s.to === 38));
+});
+test('a compiled group walk under a fake runner: a body whose walk fails is dropped, the barrier does not wait for it, and every tail runs', async () => {
+  const where = {}, orders = [], walked = [];
+  const call = async (tool, args) => {
+    const a = args.agent;
+    if (tool === 'look') { const r = where[a] ?? 38; return { room: { num: r }, you: { row: 20, col: 3 } }; }
+    if (tool === 'status') return { hp: { value: 40, max: 40 } };
+    if (tool === 'autopilot') { if (args.action === 'start') orders.push({ a, args }); return { mode: 'farm', policy: { assignedRoom: 70, confineRooms: [70], townTrips: true, survivalEnabled: true } }; }
+    throw Error('unexpected ' + tool);
+  };
+  const now = Date.now();
+  const gw = compileGroupWalk({ key: 'fake-' + now, agents: ['a', 'b', 'c'], home: 50, marginMs: 0,
+    deadline: { at: now + 600 }, onLog: () => {},
+    muster: { room: 2, estimate: { kind: 'fixed', ms: 300 }, barrier: { min: 1, stragglers: 'drop' } },
+    waypoints: [{ id: 'A', room: 3, estimate: { kind: 'fixed', ms: 0 }, action: { kind: 'all', run: async ctx => ({ ok: true, did: ctx.agent }) } }] });
+  async function runBody(agent) {
+    const state = { results: {} }; const plan = gw.steps(agent, state); let failure = null;
+    for (const [i, step] of plan.entries()) {
+      if (failure && !step.always) continue;
+      let r;
+      if (step.do === 'verify') { const v = await step.fn({ agent, call, state, keeper: async () => ({}) });
+        r = v && typeof v === 'object' && 'ok' in v ? v : { ok: !!v }; }
+      else if (step.do === 'walk') { walked.push([agent, step.to]); r = agent === 'b' && step.to === 2 ? { ok: false, why: 'road refused' } : (where[agent] = step.to, { ok: true }); }
+      else r = { ok: true };
+      state.results[`${i}:${step.do}`] = r;
+      if (!r.ok && !failure) failure = { at: i, why: r.why };
+    }
+    return { agent, failure, state };
+  }
+  const out = await Promise.all(['a', 'b', 'c'].map(runBody));
+  const g = gw.group();
+  assert.equal(out.find(o => o.agent === 'b').failure.why, 'road refused');
+  assert.ok(g.dropped.has('b'));
+  assert.equal(out.find(o => o.agent === 'a').failure, null, JSON.stringify(out.find(o => o.agent === 'a').failure));
+  assert.equal(out.find(o => o.agent === 'c').failure, null);
+  for (const a of ['a', 'b', 'c']) assert.ok(walked.some(([x, to]) => x === a && to === 50), `${a} walked home`);
+  // orders: the walking posture once, then restored (the strategy-free posture back, with the destination)
+  for (const a of ['a', 'c']) {
+    const mine = orders.filter(o => o.a === a);
+    assert.equal(mine[0].args.town_trips, false); assert.deepEqual(mine[0].args.confine_rooms, []); assert.equal(mine[0].args.assigned_room, 50);
+    assert.deepEqual(mine.at(-1).args.confine_rooms, [70]); assert.equal(mine.at(-1).args.assigned_room, 50);
+  }
+});
+
+for (const [name, fn] of tests) {
+  await fn();
+  count++; console.log('ok ' + name);
+}
+console.log(`${count} group walk checks passed`);
+process.exit(0);

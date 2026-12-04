@@ -1,0 +1,444 @@
+// A GROUP WALK: up to twenty characters through a chain of waypoints (muster -> A -> B -> C ...), each with its own
+// stand square, single file where the ground is narrow, timed BACKWARDS from a deadline, with a barrier, an action
+// and a straggler rule at any waypoint. One fleetScript run holds every body from the muster to the end.
+//
+//   group-walk agents=a,b,c plan=<json | path to .json>          walk the plan
+//   group-walk agents=a,b,c plan=<...> dry=true                  print the schedule and the reads; drive nothing
+//
+// The plan as JSON (the REPL form; a script composes richer ones with compileGroupWalk, below):
+//   { "key": "cv-to-tos", "home": 50, "deadline": {"at": "2026-12-04T08:00:00Z"} | {"gameHour": 0, "offsetMs": 5000},
+//     "marginMs": 60000, "minHealth": 0.6,
+//     "muster":    { "room": 2, "slots": ["r20c3","r20c5","r21c3"], "mover": "walkTo", "barrier": {"min": 1} },
+//     "waypoints": [ { "id": "A", "room": 599, "mover": "travel", "departGapMs": 10000, "estimate": {"kind":"hop","p90Ms":22200} },
+//                    { "id": "B", "room": 599, "slots": "auto", "at": "r49c43", "mover": "fineCut",
+//                      "estimate": {"kind":"room","squares":98} } ] }
+//
+// The pure planner (schedule, slots, single-file order, stragglers, the coordinator) is tools/m59-groupwalk.mjs and is
+// tested offline by tools/m59-groupwalk-test.mjs; docs/m59-group-walk.md has the argument. Two rules that are the
+// reason this exists rather than a shell loop over fleetscripts (the 2026-12-04 06:05Z Ukgoth batch):
+//   * ONE DRIVER. Every barrier lives in this process; a run split into a "stage" process and a "go" process lets the
+//     keeper settle each body onto its posting in between, which cancels the next walk ("movement cancelled by a newer
+//     command"). liveStart refuses a body another live job holds.
+//   * NEVER `cancel_movement` A HURT BODY. A body that drops out (health under the floor, a failed step, a straggler)
+//     is marked dropped -- which wakes every barrier, so it never stalls the group -- and is left to the keeper's
+//     survival layer, which this run never leases. Its tail only ever walks it home.
+import { existsSync, unlinkSync, mkdirSync, appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { walk, walkTo, crawlTo, verify, currentCallOrigin, healthFractionOf } from '../m59-fleetscript.mjs';
+import { asAgents } from '../m59-fleetlib.mjs';
+import { protocolToClient } from '../m59-finepos.mjs';
+import { nextGameHourStart, readAnchorMs } from '../m59-dayclock.mjs';
+import { groupRun, planSchedule, maxBodiesFor, legEstimate, resolveDeadline, orderSingleFile, assignSlots,
+         stragglerDecision, formatSchedule, toPoint, parseSquare, squareCentre, squareOf, dist, sqName,
+         MAX_GROUP, MIN_OPEN_GAP, utc, pacific } from '../m59-groupwalk.mjs';
+
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+export const LOG_DIR = join(ROOT, 'substrate', 'group-walks');
+const safe = k => String(k).replace(/[^a-zA-Z0-9_.-]/g, '_');
+export const stopFile = key => join(LOG_DIR, safe(key) + '.stop');
+export const nextFile = key => join(LOG_DIR, safe(key) + '.next');
+const consumeNext = key => { const f = nextFile(key); if (!existsSync(f)) return false; try { unlinkSync(f); } catch {} return true; };
+
+/** A clock bound to this checkout's observed anchor (m59-dayclock), for game-hour deadlines. */
+export const hourClock = (anchorMs = readAnchorMs()) => (hour, now, opts = {}) => nextGameHourStart(hour, now, anchorMs, opts);
+
+/** One receipt row, appended (substrate/group-walks/<key>.jsonl; gitignored, written by a running fleet). */
+export function receipt(key, row) {
+  try { mkdirSync(LOG_DIR, { recursive: true });
+        appendFileSync(join(LOG_DIR, safe(key) + '.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...row }) + '\n'); }
+  catch { /* a receipt is evidence, never a reason to stop a body */ }
+}
+
+/** Where a body stands, from `look` (never its fleet row): room, square, client point. */
+export async function readPosition(call, agent) {
+  const l = await call('look', { agent }, 30_000).catch(() => null);
+  const y = l?.you, room = l?.room?.num ?? null;
+  if (!y || !Number.isFinite(y.row) || !Number.isFinite(y.col)) return { room, row: null, col: null, x: null, y: null, look: l };
+  // Protocol fine units on the wire (64 to a square, one square of margin); m59-finepos converts. A fine point that
+  // disagrees with the square it came with is a stale half-read, so the square's centre stands in for it.
+  const fine = Number.isFinite(y.x) && Number.isFinite(y.y) ? protocolToClient(y) : null;
+  const c = fine && squareOf(fine).row === y.row && squareOf(fine).col === y.col ? fine : squareCentre(y);
+  return { room, row: y.row, col: y.col, x: c.x, y: c.y, look: l };
+}
+export async function readHealth(call, agent) {
+  const st = await call('status', { agent, brief: true }, 30_000).catch(() => null);
+  return healthFractionOf(st);
+}
+/** The orders a body walks in under, and the posture it is given back afterwards. */
+export async function readPosture(call, agent) {
+  const st = await call('autopilot', { action: 'status', agent }, 30_000).catch(() => null);
+  const pol = st?.policy ?? {};
+  return { mode: st?.mode ?? null, farm_strategy: pol.farmStrategy ?? null, assigned_room: pol.assignedRoom ?? null,
+           confine_rooms: Array.isArray(pol.confineRooms) ? pol.confineRooms : [], town_trips: pol.townTrips ?? null,
+           survival: pol.survivalEnabled ?? st?.survivalEnabled ?? st?.survival_enabled ?? null };
+}
+
+// ------------------------------------------------------------------ the spec
+function normaliseWaypoint(wp, i, prev) {
+  const id = wp.id ?? (i === 0 ? 'muster' : `wp${i}`);
+  const room = Number(wp.room);
+  if (!Number.isInteger(room) || room <= 0) throw Error(`waypoint ${id}: room must be a map number`);
+  const mover = wp.mover ?? (prev && prev.room === room ? 'walkTo' : 'travel');
+  const okMover = typeof mover === 'function' || ['travel', 'walkTo', 'crawl', 'fineCut', 'none'].includes(mover);
+  if (!okMover) throw Error(`waypoint ${id}: mover must be travel | walkTo | crawl | fineCut | none | a function`);
+  const at = wp.at == null ? null : toPoint(typeof wp.at === 'string' ? parseSquare(wp.at) : wp.at);
+  let slots = wp.slots ?? null;
+  if (Array.isArray(slots)) slots = slots.map(s => toPoint(typeof s === 'string' ? parseSquare(s) : s));
+  else if (slots != null && slots !== 'auto' && typeof slots !== 'function') throw Error(`waypoint ${id}: slots must be 'auto', a list or a function`);
+  return { ...wp, id, room, mover, at, slots, departGapMs: Number(wp.departGapMs) || 0, slackMs: Number(wp.slackMs) || 0,
+           within: wp.within, order: wp.order ?? 'singleFile' };
+}
+export function normaliseSpec(spec) {
+  const agents = asAgents(spec.agents);
+  if (!spec.key) throw Error('a group walk needs a key (its receipts, stop file and convoy are named after it)');
+  if (!agents.length) throw Error('a group walk needs agents');
+  if (agents.length > MAX_GROUP) throw Error(`a group walk takes at most ${MAX_GROUP} characters (${agents.length} given)`);
+  if (!spec.muster) throw Error('a group walk needs a muster waypoint');
+  const raw = [{ id: 'muster', ...spec.muster }, ...(spec.waypoints ?? [])];
+  const wps = []; for (const [i, w] of raw.entries()) wps.push(normaliseWaypoint(w, i, wps[i - 1]));
+  const ids = new Set(); for (const w of wps) { if (ids.has(w.id)) throw Error(`duplicate waypoint id ${w.id}`); ids.add(w.id); }
+  if (spec.parallel === false) throw Error('a group walk cannot run with parallel:false: its barriers would deadlock');
+  return { ...spec, agents, waypoints: wps, marginMs: spec.marginMs ?? 60_000, minHealth: spec.minHealth ?? 0.6,
+           home: spec.home == null ? null : Number(spec.home) };
+}
+/** The legs the schedule is worked over: one per waypoint, the muster first. */
+export function scheduleLegs(spec) {
+  // A script that knows its trip better than one leg per waypoint supplies the legs itself (index k = waypoint k).
+  if (Array.isArray(spec.legs)) return spec.legs;
+  return spec.waypoints.map((w, k) => ({ id: w.id, ms: legEstimate(w.estimate ?? { kind: 'fixed', ms: k === 0 ? 180_000 : 0 }),
+    departGapMs: w.departGapMs, slackMs: w.slackMs,
+    ...(w.serialEstimate ? { serial: w.serialEstimate } : {}) }));
+}
+export function planFor(spec, { now = Date.now(), bodies = spec.agents.length, nextHourStart = hourClock() } = {}) {
+  const deadlineAt = resolveDeadline(spec.deadline, { now, nextHourStart });
+  const legs = scheduleLegs(spec);
+  const plan = planSchedule({ legs, bodies, deadlineAt, marginMs: spec.marginMs, now });
+  return { ...plan, maxBodies: maxBodiesFor({ legs, deadlineAt, marginMs: spec.marginMs, now }) };
+}
+
+// ------------------------------------------------------------------ actions (a closed set, so a plan stays checkable)
+export const ACTION_KINDS = Object.freeze(['steps', 'waitUntil', 'serial', 'roles', 'all', 'seq']);
+function checkAction(a, where) {
+  if (!a) return;
+  if (!ACTION_KINDS.includes(a.kind)) throw Error(`${where}: action kind must be one of ${ACTION_KINDS.join(', ')}`);
+  if (a.kind === 'seq') a.actions.forEach((x, i) => checkAction(x, `${where}.seq[${i}]`));
+}
+
+/**
+ * COMPILE A GROUP WALK into FleetScript steps for each body.
+ *   -> { spec, steps(agent, state), group(), plan(now) }
+ * `steps` is what a script returns from its own `steps` (or splices into a longer list). Every coordination step
+ * is a `verify` over the in-process run `group()`; every body's tail runs `always`.
+ */
+export function compileGroupWalk(rawSpec) {
+  const spec = normaliseSpec(rawSpec);
+  for (const w of spec.waypoints) checkAction(w.action, `waypoint ${w.id}`);
+  const key = spec.key;
+  const group = () => groupRun(key, spec.agents, { stopRequested: () => existsSync(stopFile(key)), skipRequested: () => consumeNext(key) });
+  const nextHourStart = spec.clock ?? hourClock();
+  const say = (...a) => (spec.onLog ?? console.log)(`[group ${key}] ` + a.join(' '));
+
+  // A STEP THAT FAILS MARKS NOTHING BY ITSELF, so every coordination step goes through here: a thrown error or a
+  // refusal drops the body (waking every barrier) before the runner unwinds it to its tail.
+  const gstep = (label, fn) => verify(async ctx => {
+    const g = group();
+    if (g.dropped.has(ctx.agent)) return { ok: false, why: `dropped: ${g.dropped.get(ctx.agent)}` };
+    if (g.checkStop()) { g.drop(ctx.agent, g.stopped); return { ok: false, why: `run stopped: ${g.stopped}` }; }
+    let r;
+    try { r = await fn(ctx, g); } catch (e) { r = { ok: false, why: e.message }; }
+    const ok = r !== null && typeof r === 'object' && 'ok' in r ? !!r.ok : !!r;
+    if (!ok) { const why = (r && r.why) || `${label} failed`; g.drop(ctx.agent, `${label}: ${why}`); receipt(key, { agent: ctx.agent, step: label, ok: false, why }); }
+    return r;
+  }, `${label} (group ${key})`, label);
+
+  const healthy = async (ctx) => {
+    const h = await readHealth(ctx.call, ctx.agent);
+    if (h != null && h < spec.minHealth) return { ok: false, why: `health ${(h * 100).toFixed(0)}% is under the group floor ${(spec.minHealth * 100).toFixed(0)}%` };
+    return { ok: true, health: h };
+  };
+  /** Sleep to `t` in short pieces, re-reading health so a body hurt while it waits drops out instead of waiting hurt. */
+  const waitHealthy = async (ctx, g, t, pollMs = 2000) => {
+    for (;;) {
+      const r = await g.waitUntil(Math.min(t, g.now() + pollMs), ctx.agent);
+      if (!r.ok) return r;
+      if (r.skipped) return { ok: true, skipped: true };
+      const h = await healthy(ctx); if (!h.ok) return h;
+      if (g.now() >= t) return { ok: true };
+    }
+  };
+
+  // THE PLAN, made once by whichever body gets there first, from every body's live read.
+  const planOnce = (g) => (g.data.planP ??= (async () => {
+    const reads = g.data.reads ?? {};
+    const live = g.live();
+    const plan = planFor(spec, { now: g.now(), bodies: live.length, nextHourStart });
+    const head = spec.waypoints[0].at ?? spec.waypoints[0].slots?.[0] ?? null;
+    const order = spec.order ? spec.order(live, reads, g) : orderSingleFile(live.map(a => ({ agent: a,
+      pos: reads[a]?.room === spec.waypoints[0].room ? reads[a] : null, health: reads[a]?.health ?? 0, scarce: reads[a]?.scarce ?? 0 })),
+      { head });
+    g.setOrder(order);
+    // A body the plan left out (unfit, over the cap) leaves the group now rather than walking on unscheduled.
+    for (const a of live) if (!order.includes(a)) g.drop(a, 'left out by the plan');
+    g.data.plan = plan;
+    // Slots per waypoint, in file order.
+    for (const w of spec.waypoints) {
+      let pts = null;
+      if (typeof w.slots === 'function') pts = await w.slots(order, g, reads);
+      else if (Array.isArray(w.slots)) {
+        const a = assignSlots(w.slots, order.length, { minGap: w.minGap ?? MIN_OPEN_GAP, exclude: w.exclude ?? [] });
+        if (!a.ok) return { ok: false, why: `waypoint ${w.id}: ${a.why}` };
+        pts = a.slots;
+      } else if (w.slots === 'auto' && w.at) {
+        const cands = []; const r0 = w.at.row, c0 = w.at.col;
+        for (let rad = 1; rad <= 4; rad++) for (let r = r0 - rad; r <= r0 + rad; r++) for (let c = c0 - rad; c <= c0 + rad; c++)
+          if (Math.max(Math.abs(r - r0), Math.abs(c - c0)) === rad && r > 0 && c > 0) cands.push({ row: r, col: c });
+        const a = assignSlots(cands, order.length, { minGap: w.minGap ?? MIN_OPEN_GAP, exclude: [w.at, ...(w.exclude ?? [])], standable: w.standable ?? null });
+        if (!a.ok) return { ok: false, why: `waypoint ${w.id}: ${a.why}` };
+        pts = a.slots;
+      }
+      if (pts) for (const [i, a] of order.entries()) { if (!g.slots.has(w.id)) g.slots.set(w.id, new Map()); g.slots.get(w.id).set(a, pts[i]); }
+    }
+    if (typeof spec.onPlan === 'function') { const r = await spec.onPlan(g, plan, reads); if (r && r.ok === false) return r; }
+    const fits = plan.fits || spec.allowLate === true;
+    say(formatSchedule(plan, { agents: order }).split('\n').join('\n  '));
+    receipt(key, { kind: 'plan', order, plan: { deadlineAt: plan.deadlineAt, latestMusterAt: plan.latestMusterAt, slackMs: plan.slackMs, fits: plan.fits, maxBodies: plan.maxBodies } });
+    if (!fits) return { ok: false, why: `the schedule does not fit: ${live.length} bodies need to muster by ${utc(plan.latestMusterAt)} ` +
+      `(${Math.round(-plan.slackMs / 1000)} s ago); the largest group that still fits is ${plan.maxBodies}` };
+    if (Number.isFinite(spec.maxLeadMs) && plan.slackMs > spec.maxLeadMs)
+      return { ok: false, why: `too early: the group would stand ${Math.round(plan.slackMs / 60000)} min at the muster (limit ${Math.round(spec.maxLeadMs / 60000)}); start after ${utc(plan.latestMusterAt - spec.maxLeadMs)}` };
+    return { ok: true };
+  })());
+  const slotOf = (g, wpId, agent) => g.slots.get(wpId)?.get(agent) ?? null;
+  const departAt = (g, k, agent) => g.data.plan?.legs?.[k]?.depart?.[Math.max(0, g.indexOf(agent))] ?? 0;
+
+  function compileAction(a, agent, state, where) {
+    if (!a) return [];
+    switch (a.kind) {
+      case 'steps': return a.steps(agent, state, group);
+      case 'seq': return a.actions.flatMap((x, i) => compileAction(x, agent, state, `${where}.${i}`));
+      case 'waitUntil': return [gstep(`${where}: wait`, async (ctx, g) => {
+        const t = typeof a.at === 'function' ? a.at(g) : resolveDeadline(a.at, { now: g.now(), nextHourStart });
+        say(`${ctx.agent} waits until ${utc(t)} (${pacific(t)})`);
+        return waitHealthy(ctx, g, t);
+      })];
+      case 'serial': return [gstep(`${where}: serial`, async (ctx, g) => {
+        const turnKey = a.key ?? where;
+        const t = await g.turn(turnKey, ctx.agent, { ready: a.ready ?? null, notBefore: a.notBefore ?? 0, lateAfter: a.lateAfter ?? null });
+        if (!t.ok) return t;
+        try { return await a.each(ctx, g, { index: t.index, release: () => g.release(turnKey, ctx.agent) }); }
+        finally { g.release(turnKey, ctx.agent); }
+      })];
+      case 'roles': return [gstep(`${where}: roles`, async (ctx, g) => {
+        const memo = g.data[`roles:${where}`] ??= Object.fromEntries(Object.entries(a.roles).map(([r, pick]) => [r, pick(g.live(), g)]));
+        let out = { ok: true };
+        for (const [role, who] of Object.entries(memo)) if (who === ctx.agent && a.run?.[role]) { out = await a.run[role](ctx, g); if (out && out.ok === false) return out; }
+        return out;
+      })];
+      case 'all': return [gstep(`${where}: all`, async (ctx, g) => {
+        const i = g.live().filter(x => g.order.includes(x)).sort((x, y) => g.indexOf(x) - g.indexOf(y)).indexOf(ctx.agent);
+        if (a.staggerMs && i > 0) { const w = await g.waitUntil(g.now() + i * a.staggerMs, ctx.agent); if (!w.ok) return w; }
+        return a.run(ctx, g);
+      })];
+    }
+    throw Error(`unknown action ${a.kind}`);
+  }
+
+  function steps(agent, state = {}) {
+    const out = [];
+    // 1. PREFLIGHT: every body reads itself, then one plan for the group.
+    out.push(gstep('preflight', async (ctx, g) => {
+      const pos = await readPosition(ctx.call, ctx.agent);
+      const health = await readHealth(ctx.call, ctx.agent);
+      const posture = await readPosture(ctx.call, ctx.agent);
+      const extra = spec.read ? await spec.read(ctx, g) : {};
+      (g.data.reads ??= {})[ctx.agent] = { ...pos, look: undefined, health, posture, ...extra };
+      ctx.state.groupPosture = posture;
+      let refusal = null;
+      if (pos.room == null) refusal = 'no position from look';
+      else if (health != null && health < spec.minHealth) refusal = `health ${(health * 100).toFixed(0)}% under the group floor`;
+      else if (posture.survival === false) refusal = 'survival is switched off for this body';
+      else if (spec.check) { const c = await spec.check(ctx, g, g.data.reads[ctx.agent]); if (c && c.ok === false) refusal = c.why; }
+      if (refusal) return { ok: false, why: refusal };
+      const b = await g.barrier('preflight', ctx.agent, { min: 1, deadlineAt: g.now() + 90_000, stragglers: 'drop', onTimeout: 'proceed' });
+      if (b.verdict === 'abort') return { ok: false, why: b.why };
+      const p = await planOnce(g);
+      if (!p.ok) { g.stop(p.why); return p; }
+      return { ok: true };
+    }));
+    // 2. POSTURE, once, before anything walks: a body the claim lets go of must head home, never back to a farm.
+    if (spec.posture !== false) out.push(gstep('posture', async (ctx) => {
+      const during = { mode: 'survive', confine_rooms: [], town_trips: false,
+        ...(spec.home ? { assigned_room: spec.home } : {}), ...(ctx.state.groupPosture?.farm_strategy ? { farm_strategy: null } : {}),
+        ...(spec.posture?.during ?? {}) };
+      const r = await ctx.call('autopilot', { action: 'start', agent: ctx.agent, ...during, why: `group-walk ${key}: walking with the group` }, 60_000)
+        .catch(e => ({ error: e.message }));
+      if (r?.error) return { ok: false, why: `could not set the walking posture: ${r.error}` };
+      ctx.state.groupPostureSet = true;
+      return { ok: true };
+    }));
+    // 3. EACH WAYPOINT: wait for this body's departure, move, read back, barrier, action.
+    let prevRoom = null;
+    for (const [k, w] of spec.waypoints.entries()) {
+      const hold = w.holdUntilDepart ?? (k > 0 && w.departGapMs > 0);
+      if (hold) out.push(gstep(`${w.id}: depart`, async (ctx, g) => {
+        const t = departAt(g, k, ctx.agent);
+        if (t > g.now()) say(`${ctx.agent} departs for ${w.id} at ${utc(t)}`);
+        return waitHealthy(ctx, g, t);
+      }));
+      else out.push(gstep(`${w.id}: health`, ctx => healthy(ctx)));
+      if (w.room !== prevRoom && w.mover !== 'none') out.push(walk(w.room, { minHealth: spec.walkMinHealth ?? spec.minHealth, why: `group ${key}: ${w.id}` }));
+      const slotted = w.slots != null;
+      const sc = s => (s?.col ?? null), sr = s => (s?.row ?? null);
+      if ((slotted || (w.at && w.mover !== 'travel')) && w.mover !== 'none') {
+        const target = st => (slotted ? st.groupSlots?.[w.id] : null) ?? w.at;
+        // The dynamic target reads state.groupSlots, which this fills just before the mover runs.
+        out.push(gstep(`${w.id}: slot`, async (ctx, g) => {
+          (ctx.state.groupSlots ??= {})[w.id] = slotOf(g, w.id, ctx.agent) ?? w.at;
+          return ctx.state.groupSlots[w.id] ? { ok: true, slot: sqName(ctx.state.groupSlots[w.id]) } : { ok: false, why: `no stand square at ${w.id}` };
+        }));
+        if (w.mover === 'walkTo' || w.mover === 'travel')
+          out.push(walkTo(st => sc(target(st)), st => sr(target(st)), { room: w.room, within: w.within ?? 0, deadlineMs: w.deadlineMs ?? 180_000, why: `group ${key}: ${w.id} stand square` }));
+        else if (w.mover === 'crawl')
+          out.push(crawlTo(st => sc(target(st)), st => sr(target(st)), { room: w.room, within: w.within ?? 0, bodyRetries: 8, deadlineMs: w.deadlineMs ?? 180_000 }));
+        else if (w.mover === 'fineCut')
+          out.push(gstep(`${w.id}: fine cut`, async (ctx) => fineCutMover(ctx, w, target(ctx.state), { key, agents: spec.agents, names: spec.names })));
+        else if (typeof w.mover === 'function')
+          out.push(gstep(`${w.id}: move`, async (ctx, g) => w.mover(ctx, target(ctx.state), g)));
+      }
+      out.push(gstep(`${w.id}: arrived`, async (ctx, g) => {
+        const p = await readPosition(ctx.call, ctx.agent);
+        if (p.room !== w.room) return { ok: false, why: `in room ${p.room}, not ${w.room}` };
+        const s = ctx.state.groupSlots?.[w.id] ?? (w.at && w.mover !== 'travel' ? w.at : null);
+        if (s && Number.isFinite(p.x)) {
+          const within = (w.within ?? 0) + 1;   // squares, Chebyshev, around the stand square
+          if (Math.max(Math.abs(p.row - s.row), Math.abs(p.col - s.col)) > within)
+            return { ok: false, why: `at ${sqName(p)}, not within ${within} of ${sqName(s)}` };
+        }
+        g.arrive(w.id, ctx.agent);
+        receipt(key, { agent: ctx.agent, at_waypoint: w.id, room: p.room, square: sqName(p) });
+        return { ok: true, at: sqName(p) };
+      }));
+      if (w.barrier) out.push(gstep(`${w.id}: barrier`, async (ctx, g) => {
+        const b = w.barrier;
+        const deadlineAt = typeof b.untilAt === 'function' ? b.untilAt(g) : Number.isFinite(b.untilAt) ? b.untilAt
+          : Number.isFinite(b.timeoutMs) ? g.now() + b.timeoutMs : (g.data.plan?.legs?.[k]?.end ?? Infinity);
+        const d = await g.barrier(w.id, ctx.agent, { ...b, deadlineAt });
+        say(`${ctx.agent} at ${w.id}: ${d.verdict} (${d.why})${d.drop.length ? ` dropped ${d.drop.join(',')}` : ''}`);
+        if (d.verdict === 'abort') { if (b.onTimeout !== 'proceed') g.stop(`barrier ${w.id}: ${d.why}`); return { ok: false, why: d.why }; }
+        return { ok: !g.dropped.has(ctx.agent), why: g.dropped.get(ctx.agent) };
+      }));
+      out.push(...compileAction(w.action, agent, state, w.id));
+      prevRoom = w.room;
+    }
+    out.push(gstep('done', async (ctx, g) => { ctx.state.groupDone = true; g.arrive('done', ctx.agent); return { ok: true }; }));
+    // 4. THE TAIL, ALWAYS: mark a failed body dropped, its own retreat, the walk home, the orders back, the receipt.
+    const always = s => ({ ...s, always: true });
+    out.push(always(verify(async ctx => {
+      const g = group();
+      if (!ctx.state.groupDone) {
+        const failed = Object.entries(ctx.state.results ?? {}).reverse().find(([, r]) => r && r.ok === false);
+        g.drop(ctx.agent, failed?.[1]?.why ?? 'did not finish');
+        if (typeof spec.dropTail === 'function') {
+          try { await spec.dropTail(ctx, g, { reason: g.dropped.get(ctx.agent) }); } catch (e) { say(`${ctx.agent} drop tail: ${e.message}`); }
+        }
+      }
+      return true;
+    }, 'group bookkeeping', 'group: tail')));
+    for (const s of (typeof spec.tail === 'function' ? spec.tail(agent, state) : spec.tail ?? [])) out.push(always(s));
+    if (spec.home && !spec.tail) out.push(always(walk(spec.home, { why: `group ${key}: home` })));
+    if (spec.posture !== false) out.push(always(verify(async ctx => {
+      if (!ctx.state.groupPostureSet) return true;
+      const o = ctx.state.groupPosture ?? {};
+      const back = o.farm_strategy ? { mode: o.mode ?? 'farm', farm_strategy: o.farm_strategy }
+        : { mode: o.mode ?? 'survive', assigned_room: spec.posture?.after?.assigned_room ?? spec.home ?? o.assigned_room, confine_rooms: o.confine_rooms ?? [] };
+      if (o.town_trips != null) back.town_trips = o.town_trips;
+      const r = await ctx.call('autopilot', { action: 'start', agent: ctx.agent, ...back, ...(spec.posture?.after ?? {}), why: `group-walk ${key}: orders restored` }, 60_000)
+        .catch(e => ({ error: e.message }));
+      receipt(key, { agent: ctx.agent, kind: 'posture-restored', back, error: r?.error ?? null });
+      return true;
+    }, 'restore the orders', 'group: orders back')));
+    out.push(always(verify(async ctx => {
+      const g = group();
+      receipt(key, { agent: ctx.agent, kind: 'end', done: !!ctx.state.groupDone, dropped: g.dropped.get(ctx.agent) ?? null });
+      return true;
+    }, 'receipt', 'group: receipt')));
+    return out;
+  }
+  return { spec, steps, group, plan: (now = Date.now(), bodies) => planFor(spec, { now, bodies, nextHourStart }) };
+}
+
+/**
+ * THE IN-ROOM MOVER FOR OPEN, INTERESTING GROUND: a checked fine cut from the body's exact position to its stand
+ * square (m59-fine-cut-walk), walked by the keeper's own checked-rail walker with the group as a convoy (so convoy
+ * members share narrow-passage admission) and THIS RUN'S ORIGIN, without which the keeper's fleetscript recovery
+ * guards never apply to the walk.
+ */
+export async function fineCutMover(ctx, w, target, { key, agents, names = null, timeoutMs = 240_000 } = {}) {
+  if (!target) return { ok: false, why: 'no stand square' };
+  const [{ roomGeometry }, { planFineCutWalk }] = await Promise.all([import('../m59-ground.mjs'), import('../m59-fine-cut-walk.mjs')]);
+  const p = await readPosition(ctx.call, ctx.agent);
+  if (p.room !== w.room || !Number.isFinite(p.x)) return { ok: false, why: `not in room ${w.room} with a fine position` };
+  if (p.row === target.row && p.col === target.col) return { ok: true, already: true };
+  const plan = planFineCutWalk(roomGeometry(w.room), { x: p.x, y: p.y }, { row: target.row, col: target.col }, { room: w.room });
+  if (!plan.ok) return { ok: false, why: `no checked cut ${sqName(p)} -> ${sqName(target)}: ${plan.why}` };
+  const characters = (names ? agents.map(a => names[a]).filter(Boolean) : []).slice(0, 25);
+  const reply = await ctx.keeper('walk_rail', { room: w.room, leg: plan.route.legs[0], origin: currentCallOrigin(),
+    ...(characters.length ? { convoy: { key: `group:${key}`, characters } } : {}) }, timeoutMs).catch(e => ({ arrived: false, reason: e.message }));
+  if (reply?.cancelled) return { ok: false, why: 'movement cancelled', cancelled_by: reply.cancelled_by ?? null,
+    cancelled_by_origin: reply.cancelled_by_origin ?? null, cancelled_by_label: reply.cancelled_by_label ?? null };
+  return reply?.arrived ? { ok: true, via: plan.via } : { ok: false, why: reply?.reason ?? reply?.error ?? 'the checked cut did not arrive' };
+}
+
+// ------------------------------------------------------------------ the REPL entry
+function loadPlan(v) {
+  if (v && typeof v === 'object') return v;
+  const s = String(v ?? '').trim();
+  if (!s) throw Error('plan= is required (JSON, or a path to a .json file)');
+  return JSON.parse(s.startsWith('{') ? s : readFileSync(s, 'utf8'));
+}
+function specFromParams(p) {
+  const raw = loadPlan(p.plan);
+  const deadline = raw.deadline?.at && typeof raw.deadline.at === 'string' ? { ...raw.deadline, at: Date.parse(raw.deadline.at) } : raw.deadline;
+  return { ...raw, deadline, agents: asAgents(p.agents), key: raw.key ?? `group-walk-${Date.now()}`,
+           minHealth: Number(p.minHealth ?? raw.minHealth ?? 0.6), maxLeadMs: raw.maxLeadMs ?? 45 * 60_000 };
+}
+
+export const script = {
+  name: 'group-walk',
+  describe: 'Walk up to 20 characters through muster -> A -> B ... with a stand square each, single file, timed back from a deadline, barriers and straggler drops',
+  recipe: { run: 'group-walk agents=<a,b,...> plan=<json | path.json> [dry=true]',
+    notes: ['docs/m59-group-walk.md: the plan shape, the schedule rule and the two rules (one driver; never cancel a hurt body)',
+            'dry=true reads every body (look, status, autopilot status) and prints the schedule; it claims and moves nothing',
+            'touch substrate/group-walks/<key>.stop to abort (every body walks home); <key>.next ends the current wait'] },
+  params: {
+    agents: { type: 'agents', required: true, describe: `the group, at most ${MAX_GROUP}` },
+    plan: { type: 'string', required: true, describe: 'the waypoint plan as JSON, or a path to a JSON file' },
+    minHealth: { type: 'number', default: 0.6, describe: 'a body under this health fraction drops out (the keeper takes it)' },
+    dry: { type: 'string', default: 'false', describe: 'true: print the schedule from live reads and drive nothing' },
+  },
+  async resolveAgents(p) {
+    const spec = compileGroupWalk(specFromParams(p)).spec;
+    if (String(p.dry) !== 'true') return { agents: spec.agents };
+    const { call } = await import('../m59-fleetscript.mjs');
+    console.log(await dryReport(spec, call));
+    return { agents: [], skipped: [{ agent: spec.agents.join(','), why: 'dry run: nothing was claimed or moved' }] };
+  },
+  steps(p, state) {
+    return compileGroupWalk(specFromParams(p)).steps(p.agent, state);
+  },
+};
+
+/** Read-only: every body's room, square, health and survival switch, then the schedule. */
+export async function dryReport(spec, call, { now = Date.now(), nextHourStart = hourClock() } = {}) {
+  const lines = [];
+  for (const a of spec.agents) {
+    const p = await readPosition(call, a); const h = await readHealth(call, a); const po = await readPosture(call, a);
+    lines.push(`  ${a.padEnd(8)} room ${p.room ?? '?'} ${p.row != null ? sqName(p) : '?'}  hp ${h == null ? '?' : (h * 100).toFixed(0) + '%'}` +
+      `${po.survival === false ? '  SURVIVAL OFF (refused)' : ''}${h != null && h < spec.minHealth ? '  UNDER THE FLOOR (refused)' : ''}`);
+  }
+  const plan = planFor(spec, { now, nextHourStart });
+  return [`group ${spec.key}: ${spec.agents.length} bodies`, ...lines, formatSchedule(plan, { agents: spec.agents }),
+          plan.fits ? '' : `largest group that still fits: ${plan.maxBodies}`, '(dry: nothing was sent)'].filter(Boolean).join('\n');
+}
+export { stragglerDecision, dist };

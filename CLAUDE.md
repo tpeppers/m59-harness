@@ -63,6 +63,7 @@ covers what you are about to touch, before you touch it. Comments across `tools/
 | interpret, log, serialize, or compare a coordinate | [`docs/m59-coordinates.md`](docs/m59-coordinates.md) |
 | run or extend the offline tests | [`docs/m59-tests.md`](docs/m59-tests.md) |
 | loop the fleet toward its PARTY-PLANNER PLANS (learn, practise the gate, source the reagents: have -> farm -> buy; away limit; karma-safe) — `node tools/m59-distill-run.mjs --fleet <f> --home <room>`, dry by default | [`docs/m59-distill.md`](docs/m59-distill.md) |
+| move a GROUP of characters through A -> B -> C on one deadline (a stand square each, single file, barriers, stragglers dropped home), or take a group to the UKGOTH MANA NODE (`ukgoth-group-node`: cross before hour 0, meld together at H0+5s) | [`docs/m59-group-walk.md`](docs/m59-group-walk.md), `tools/fleetscripts/group-walk.mjs` |
 | PREFLIGHT a launch ("preflight the avar village"): who can go, what blocks them, what supplies are within N rooms, the plan — `node tools/m59-preflight.mjs <muster> --fleet <f>`, then `muster-run` | [`docs/m59-muster.md`](docs/m59-muster.md) |
 | rehearse an errand on a copy of prod, or rebuild the shadow fleet — `node tools/m59-shadow-clone.mjs` (TUI `Z`) re-clones it in seconds | [`docs/m59-shadow.md`](docs/m59-shadow.md) |
 

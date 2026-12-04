@@ -75,6 +75,45 @@ export function phaseAt(anchorMs, now = Date.now()) {
   };
 }
 
+// ------------------------------------------------------------------ the GAME HOUR, side-effect free
+//
+// A game day is CYCLE_MS and a game hour is a twenty-fourth of it: five real minutes. The observed anchor
+// (`night_starts_at`) is the START OF GAME HOUR 22 -- the undead window is hours 22..05 -- so hour h begins
+// `(h - 22) mod 24` hours after it, every cycle. With no anchor, the derived rule m59-nightshift uses
+// (`iTime = GetTime() - 5*HOUR`): hour 0 begins five real hours past every even UTC epoch hour.
+//
+// Here because m59-nightshift.mjs runs its CLI (`await shift()`) when imported, and its own
+// `gameHourDerived` disagrees with the observed anchor by about 54 minutes. A script that has to arrive
+// before an hour-0 window (the Ukgoth mana node, tools/fleetscripts/ukgoth-group-node.mjs) asks this.
+export const GAME_HOUR_MS = CYCLE_MS / 24;
+export const ANCHOR_GAME_HOUR = 22;
+const DERIVED_BASE_MS = 5 * 3_600_000;
+/** The moment game hour 0 began in some cycle: the base every hour is counted from. */
+const hourZeroBase = (anchorMs) => Number.isFinite(anchorMs)
+  ? anchorMs - ANCHOR_GAME_HOUR * GAME_HOUR_MS : DERIVED_BASE_MS;
+const mod = (a, m) => ((a % m) + m) % m;
+/** The anchor this checkout holds, as epoch ms, or null. */
+export function readAnchorMs(file = FILE) {
+  const a = readAnchor(file); const t = a?.night_starts_at ? Date.parse(a.night_starts_at) : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+/** The game hour (0..23) at `t`. Pure: pass the anchor (readAnchorMs()) or null for the derived rule. */
+export function gameHourAt(t, anchorMs = null) {
+  return Math.floor(mod(t - hourZeroBase(anchorMs), CYCLE_MS) / GAME_HOUR_MS) % 24;
+}
+/**
+ * When game hour `hour` next begins at or after `now`. With `{ current: true }` an hour already under way
+ * returns ITS start (which is before `now`) -- the question "when did this window open" rather than "when
+ * does the next one".
+ */
+export function nextGameHourStart(hour, now = Date.now(), anchorMs = null, { current = false } = {}) {
+  const h = Number(hour);
+  if (!Number.isInteger(h) || h < 0 || h > 23) throw RangeError(`game hour must be 0..23, got ${hour}`);
+  const first = hourZeroBase(anchorMs) + h * GAME_HOUR_MS;
+  const after = current ? now - GAME_HOUR_MS + 1 : now;
+  return first + Math.ceil((after - first) / CYCLE_MS) * CYCLE_MS;
+}
+
 const mins = (ms) => Math.round(ms / 60000);
 
 if (process.argv[1]?.endsWith('m59-dayclock.mjs')) {

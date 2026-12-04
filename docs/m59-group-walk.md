@@ -1,0 +1,149 @@
+# Group walk: many bodies, one chain of waypoints, one deadline
+
+`tools/fleetscripts/group-walk.mjs` moves up to 20 characters through `muster -> A -> B -> C ...`, in a single
+FleetScript run. Each body gets its own stand square at every waypoint. Narrow ground is walked single file, and
+the whole trip is timed **backwards** from a deadline. Any waypoint can carry a barrier, an action and a
+straggler rule. `tools/fleetscripts/ukgoth-group-node.mjs` is the first trip built on it: muster outside Castle
+Victoria, cross Ukgoth, and meld the hour-0 node as a group.
+
+The pure planner is `tools/m59-groupwalk.mjs`, tested offline by `tools/m59-groupwalk-test.mjs` (22 checks).
+
+## Why a group needs its own planner
+
+FleetScript runs each agent's steps in parallel inside one process. The only shared primitive is `gate`, a FIFO
+mutex that lets one body through at a time; it is not a barrier. The 2026-12-04 06:05Z Ukgoth batch sent four
+bodies and got one meld. Three failures each map to one rule here:
+
+| failure | rule |
+|---|---|
+| bodies aimed at **one point** (the relic stage) blocked each other: `object_blocked` | every waypoint hands each body its **own** stand square, at least a body-width apart (`assignSlots`, `railSlots`) |
+| one body missed the hour: `ukgoth_gate_order_interrupted` | the schedule is worked **backwards** from the deadline, and a run that cannot make it is **refused** before it starts, naming the largest group that still fits (`planSchedule`, `maxBodiesFor`) |
+| a "stage" run and a separate "meld" run let the keeper settle the body onto its posting in between: *movement cancelled by a newer command* | **one driver**: one fleetScript run holds every body from the muster to the end; its barriers exist only inside that process |
+
+Two more rules:
+
+- **Never `cancel_movement` a hurt body.** A body that drops out is marked dropped: health under the floor, a
+  failed step, or a straggler at a barrier. Marking it wakes every barrier, so it never stalls the group.
+  The keeper's survival layer, which this run never leases, then owns it. Its tail only walks it home.
+- **A crosser that will not cross has its run ended.** A healthy body's run is cancelled and awaited before the
+  next turn begins. A run must never be left waiting staged for somebody else's floor.
+
+## The schedule
+
+There is one leg per waypoint, or a script supplies `legs` itself. The schedule works back from
+`deadline - marginMs`:
+
+- A leg ends `slackMs` (its own margin) before the next leg starts.
+- A single-file leg takes `ms + (N-1)*departGapMs`, the tail of the file.
+- A **serial** leg (a relay through a scarce place) takes `N*cycleMs + tailMs`.
+- Body `i` departs leg `k` at `start[k] + i*gap`.
+
+`latestMusterAt` is the start of leg 0. Arriving early costs nothing, because the next barrier simply waits.
+Starting late is refused. Starting more than `maxLeadMs` (45 minutes) early is also refused, so a group does not
+stand at a muster for two hours.
+
+Leg estimates come from `legEstimate`:
+
+- **Hop:** `travel_estimate` p90.
+- **In-room walk:** a receipt median, or squares / 0.85 per second.
+- **Declared jump:** +2 s.
+
+## The plan
+
+The REPL takes it as JSON. A script composes `compileGroupWalk(spec)` and returns `.steps(agent, state)`.
+
+```js
+{ key, agents, home,                       // receipts, stop file and convoy are named after key
+  deadline: {at} | {gameHour, offsetMs},   // game hours from m59-dayclock (gameHourAt / nextGameHourStart)
+  marginMs: 60000, minHealth: 0.6, maxLeadMs,
+  muster: Waypoint, waypoints: [Waypoint...],
+  legs?, read?, check?, order?, onPlan?,   // script hooks (ukgoth-group-node uses all of them)
+  dropTail?: async (ctx, g, {reason}),     // a dropped body's own retreat (in-room); then `tail`
+  tail?: Steps | (agent, state) => Steps,  // ALWAYS run (default walk(home)) }
+Waypoint = { id, room, at?, slots?: 'auto' | [squares] | fn, mover: travel|walkTo|crawl|fineCut|none|fn,
+             within, departGapMs, slackMs, holdUntilDepart, estimate, barrier?, action? }
+barrier  = { min: count | fraction, untilAt | timeoutMs, onTimeout: 'proceed'|'abort', stragglers: 'drop'|'wait' }
+action   = steps | waitUntil | serial (FIFO relay: turn, release, notBefore, lateAfter) | roles | all (staggerMs) | seq
+```
+
+Each body's step list runs in this order:
+
+1. **Preflight.** Each body reads itself with `look`, `status` and `autopilot status`; a fleet row is never used.
+   The run waits for every body to read, then one plan is made for the group. A refusal stops the whole run.
+2. **Posture, set once.** The body gets `survive`, `confine_rooms: []`, `town_trips: false` and
+   `assigned_room: home`, and its `farm_strategy` is cleared. While FleetScript's claim holds, none of this moves the
+   body. It matters only if the claim is lost, and then the body heads home, never back to a farm.
+3. **Each waypoint**, in order:
+   - wait for this body's departure time, or check its health if it has none;
+   - `walk(room)` when the room changes;
+   - move to its stand square;
+   - read its position back;
+   - the barrier, then the action.
+4. **The tail**, which always runs: mark a failed body dropped, run its `dropTail`, walk home, put the orders back,
+   and write a receipt.
+
+Receipts go to `substrate/group-walks/<key>.jsonl`, which is gitignored. Touch `substrate/group-walks/<key>.stop`
+to abort the run, which sends every body home. Touch `<key>.next` to end the current wait.
+
+`fineCut` is the in-room mover for open ground. It cuts a checked fine path from the body's exact position
+(`planFineCutWalk`), then the keeper walks it with `walk_rail`. The call carries the group as a convoy and the
+run's `origin`, which `verify`'s `keeper()` does not add by itself. Without that origin, the keeper's fleetscript
+recovery guards do not apply to the walk.
+
+## The Ukgoth group node trip
+
+```
+ukgoth-group-node agents=a,b,c,d dry=true          # read every body, print the plan; claims and moves nothing
+ukgoth-group-node agents=a,b,c,d [home=38] [window=next|<ISO>] [cycleMs=25000] [spares=2] [expectedGame=host:port]
+ukgoth-group-node agents=<9..20> accept=long_box_wait
+```
+
+| | where | how |
+|---|---|---|
+| M | room 2, a square each near the 599 door (r20c1), checked against the map | `walkTo`; barrier; stragglers sent home |
+| A | 599 r2c27, the landing | the hop, single file, 10 s apart (r3c26 is 0.8 squares wide); nobody waits there |
+| B | the plateau: a **queue slot** each on `gate.before`, 512 client units apart, at least a square clear of the stage | `fineCut` |
+| relay | one body per turn, in file order | see below |
+| C | a distinct square inside range(27,61,2): off the stone and the leg-2 / outlet path (r27c61, r27c60, r28c59, r29c59), troll spawns last | `crawl` |
+| meld | H0 + 5 s, 1 s apart | `mana-node` `runSingleNode(mode:'meld')` from inside the box |
+| out | 10 s apart | `mode:'return'` to 589, then `walk(home)` |
+
+**Why the bodies cross before hour 0.** Saying `Qor the Vile` works at any hour and from anywhere in the room
+(`i9.kod`). A body inside the meld box needs no floor window to meld (`m59-node-objectives.mjs`, `inside`), and
+`mode:'approach'` skips the hour checks. Crossing during the hour fits about 7 bodies, one per speech. Crossing
+before it fits the whole group and leaves the full five-minute window for the melds.
+
+**One relay turn** runs in this order:
+
+1. Start the body's `approach` run first; it walks onto the stage and waits there.
+2. Once the body has stood within 48 units of `gate.stage` for 1.5 s, one relic is spoken. The body speaks if it
+   carries one; otherwise the carrier with the most relics to spare speaks.
+3. Speeches are at least 17 s apart. A second speech inside the 10 s window does not extend the floor.
+4. The next turn may begin once this body is seen past `gate.clear`, and at least `cycleMs` after this turn began.
+5. A failed crossing keeps the turn until its run has ended. It is retried once, on a spare relic, only if the
+   body never got past `gate.clear` and there is still time.
+6. A body that never reached its queue slot, a minute past its own turn, is dropped by the bodies behind it.
+
+**The schedule.** H0 is the next hour-0 start, from the observed anchor; for example 08:05:40.6Z, which is
+00:05:40 Pacific. The first speech is at `H0 − 60 s − 40 s − N·cycleMs`: about H0 − 10:00 for 20 bodies and
+H0 − 3:20 for 4. The hop starts about 6½ minutes before that, and the muster closes 3 minutes before the hop.
+`dry=true` prints every time in UTC and Pacific, each body's three squares, its speaker and its relics, and when
+to start (no earlier than `maxLeadMin` before the latest muster).
+
+**Limits:**
+
+- 8 bodies by default. Above that, bodies wait up to about 10 minutes in the box, where hour-0 Stone Trolls spawn,
+  so a larger group needs `accept=long_box_wait`. The hard cap is 20, which is also the number of usable box
+  squares.
+- One relic per body is required. `spares` (default 2) more are wanted for retries.
+- There is no in-window fallback. A run started after its latest muster is refused, with the number of bodies
+  that still fit. Use `window=` to aim for the next window.
+
+**Follow-ups**, as separate `#movement` commits:
+
+- Bake an `entry.north` rail from r2c27 to `gate.before`, so leg B becomes a `walk_rail` with a stop index.
+- Retry `object_blocked` at the crossing.
+- End the approach once inside the box.
+- Add more lanes across the 4-square edge of the moving floor.
+- Pre-advance the next body to slot 1 while the current one crosses. Today a turn begins with the walk from its
+  queue slot, and the schedule margin absorbs that walk.
