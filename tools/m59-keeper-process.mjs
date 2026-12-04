@@ -2537,8 +2537,19 @@ const server = createServer(async (req, res) => {
             // job slot and the keeper hold; calling `travel` directly would give this path
             // its own private copy of both, which is the bug the broker's travel tool has
             // a long comment about.
-            const dest = Number(args.to ?? args.toRoomNum);
+            // "TO THE NODE" IS A ROOM AND A SQUARE. `node: 'peak'` names both; `arrive_at: {row,col}`
+            // names the square in an ordinary room destination (m59-crossing-overrides.mjs).
+            let named = null;
+            if (args.node != null) {
+              const { nodeDestination } = await import('./m59-crossing-overrides.mjs');
+              named = nodeDestination(args.node);
+              if (!named) { json({ error: `no travelable node named "${args.node}"` }, 400); return; }
+            }
+            const dest = named ? named.room : Number(args.to ?? args.toRoomNum);
             if (!Number.isFinite(dest)) { json({ error: 'travel needs a destination room number' }, 400); return; }
+            const rawAt = named?.at ?? args.arrive_at ?? args.arriveAt ?? null;
+            const arriveAt = rawAt && Number.isFinite(Number(rawAt.row)) && Number.isFinite(Number(rawAt.col))
+              ? { row: Number(rawAt.row), col: Number(rawAt.col) } : null;
             // A HAZARD ROOM NEEDS BOTH THE FLAG AND A REASON. `NEVER_ENTER` entries each
             // carry a kod citation and a post-mortem; overriding one is a decision somebody
             // made, and a decision with no reason attached is indistinguishable from a
@@ -2563,6 +2574,7 @@ const server = createServer(async (req, res) => {
               runErrands: args.run_errands !== false && args.runErrands !== false,
               allowHazard, hazardWhy: hazardWhy || null,
               ...(Array.isArray(args.avoid) && args.avoid.length ? { avoid: args.avoid.map(Number).filter(Number.isFinite) } : {}),
+              ...(arriveAt ? { arriveAt } : {}),
             });
             if (args.background === false) { json({ ...(await job.promise), destination: dest }); return; }
             json({ started: true, destination: dest, ordered_by: job.origin ? `${job.origin.source}:${job.origin.name}` : null,

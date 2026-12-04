@@ -2349,7 +2349,8 @@ class Session {
         if (keeper.inert) return;
         keeper.goTravelling(`travelling to ${where}`, { to: dest, origin: opts.origin,
           // The issuer's options ride the hold, so a survival pause can resume THIS order.
-          resume: { avoid: opts.avoid, allowHazard: opts.allowHazard, hazardWhy: opts.hazardWhy, maxHops: opts.maxHops } });
+          resume: { avoid: opts.avoid, allowHazard: opts.allowHazard, hazardWhy: opts.hazardWhy, maxHops: opts.maxHops,
+            ...(opts.arriveAt ? { arriveAt: opts.arriveAt } : {}) } });
         ours = keeper.inert;
       };
       assert_();
@@ -6078,6 +6079,25 @@ class Session {
       ...(removed<offeredAmount?{note:'sale did not remove the offered quantity'}:{}) };
   }
 
+  // CHECKED CROSSING OVERRIDES (m59-crossing-overrides.mjs): a hop the ordinary exit walk cannot
+  // take, and the procedure that takes it instead. Session.travel asks on every hop; a session
+  // without these methods (the text-lifted fake in m59-travel-test) behaves exactly as before.
+  // `crossingOverrideDeps` is a test seam only (m59-crossing-overrides-test); nothing sets it live.
+  async crossingOverride(from, to, { movementGeneration = this.movementGeneration, controlToken } = {}) {
+    const { crossingOverrideFor, runCrossingOverride } = await import('./m59-crossing-overrides.mjs');
+    const row = crossingOverrideFor(from, to);
+    if (!row) return null;
+    return runCrossingOverride(this, row, { isInterrupted: () => this.movementWasCancelled(movementGeneration, controlToken),
+      deps: this.crossingOverrideDeps ?? {} });
+  }
+  async destinationOverride(room, at, { movementGeneration = this.movementGeneration, controlToken } = {}) {
+    const { destinationOverrideFor, runCrossingOverride } = await import('./m59-crossing-overrides.mjs');
+    const row = destinationOverrideFor(room, at);
+    if (!row) return null;
+    return runCrossingOverride(this, row, { isInterrupted: () => this.movementWasCancelled(movementGeneration, controlToken),
+      deps: this.crossingOverrideDeps ?? {} });
+  }
+
   // Travel to another room, hop by hop, replanning at each arrival. Replanning per
   // hop rather than trusting the whole route up front matters because a conditional
   // edge exit's destination depends on where along the boundary we crossed, so the
@@ -6152,6 +6172,10 @@ class Session {
     // A SURVIVAL EXIT'S PASS THROUGH THE CONFINEMENT GUARD: `{ to, why }`, decided by Autopilot.travel
     // (m59-survival-edge.mjs, probationary). See `edgePassAllows`. Omit it and nothing changes.
     edgePass = null,
+    // A SQUARE IN THE DESTINATION, `{ row, col }`. Arrival in the room is still arrival; when the
+    // square is a declared destination override (a node's meld box, m59-crossing-overrides.mjs)
+    // the room's checked node route walks the last part. Any other square changes nothing.
+    arriveAt = null,
   } = {}) {
     this.edgePass = edgePass && Number.isFinite(Number(edgePass.to))
       ? { to: Number(edgePass.to), from: Number(this.world?.room?.num), generation: movementGeneration,
@@ -6175,6 +6199,7 @@ class Session {
     const journeyId = `${this.name}-${Date.now().toString(36)}`;
     let enteredAt = Date.now();
     let hops = 0, stumbles = 0, totalStumbles = 0, pocketEscaped = false, mainRegionEscaped = false;
+    let overrideTried = null;
     // WHICH DOOR WE CAME IN BY, because that is half of a track's identity. A crossing of a
     // room is not one route, it is one per entrance — Western border of the Twisted Wood is
     // entered from three different rooms and leaves by three more — so a book keyed only on
@@ -6511,8 +6536,21 @@ class Session {
         if (await stumble('current room is not in the graph')) continue;
         return arrivedIfHere({ arrived: false, log, reason: 'current room is not in the graph', stumbles: totalStumbles });
       }
-      if (here.num === toRoomNum)
+      if (here.num === toRoomNum) {
+        if (arriveAt && typeof this.destinationOverride === 'function') {
+          const last = await this.destinationOverride(Number(here.num), arriveAt, { movementGeneration, controlToken })
+            .catch(e => ({ applied: true, reached: false, reason: e?.message ?? String(e) }));
+          if (last?.applied) {
+            log.push({ destination_override: last.id ?? null, reached: !!last.reached, skipped: !!last.skipped,
+                       reason: last.reason ?? null, detail: last.detail ?? null });
+            if (this.movementWasCancelled(movementGeneration, controlToken)) return this.cancelledMovement({ log });
+            return { arrived: true, room: { num: here.num, name: here.name }, hops, stumbles: totalStumbles, log,
+                     at: { wanted: { row: Number(arriveAt.row), col: Number(arriveAt.col) }, reached: !!last.reached,
+                           via: last.id ?? null, reason: last.reason ?? null } };
+          }
+        }
         return { arrived: true, room: { num: here.num, name: here.name }, hops, stumbles: totalStumbles, log };
+      }
       if (typeof handOffAt === 'function' && handOffAt(Number(here.num), Number(toRoomNum))) {
         log.push({ handed_off: here.name ?? here.num,
                    note: 'this room is worked by the keeper rather than walked; the journey stops here' });
@@ -6647,6 +6685,38 @@ class Session {
       // caller can act on.
       const nextHopKey = `${here.num}>${nextHop.to}`;
       if (exhaustedHops.has(nextHopKey)) return exhaustedRouteResult(here, nextHopKey);
+
+      // A HOP WITH A CHECKED PROCEDURE OF ITS OWN (m59-crossing-overrides.mjs). An `entry` crosses
+      // the boundary itself; an `outlet` stages the body where the ordinary exit walk below works.
+      // Asked once per hop attempt: a failure is the procedure's own bounded verdict and ends the
+      // journey with its reason, because re-planning cannot find a different way into a room the
+      // table exists for. A keeper rung that cancels movement cancels the procedure too, and the
+      // journey suspends and resumes like any other hop.
+      if (overrideTried !== nextHopKey && typeof this.crossingOverride === 'function') {
+        overrideTried = nextHopKey;
+        const special = await this.crossingOverride(Number(here.num), Number(nextHop.to), { movementGeneration, controlToken })
+          .catch(e => ({ applied: true, id: null, reason: e?.message ?? String(e) }));
+        if (special?.applied) {
+          log.push({ crossing_override: special.id, kind: special.kind ?? null, from: here.num, to: nextHop.to,
+                     crossed: !!special.crossed, staged: !!special.staged, skipped: !!special.skipped,
+                     reason: special.reason ?? null, detail: special.detail ?? null });
+          if (special.cancelled || this.movementWasCancelled(movementGeneration, controlToken))
+            return this.cancelledMovement({ log });
+          if (special.crossed) {
+            // The same bookkeeping as an ordinary crossing, minus stepInland: the procedure
+            // chose its landing on purpose (Peak lands on the exact r50c31 its rails start from).
+            hops++; stumbles = 0; overrideTried = null;
+            cameFromRoom = Number(here.num);
+            const interrupted = await finishHop();
+            if (interrupted) return interrupted;
+            continue;
+          }
+          if (!special.staged)
+            return arrivedIfHere({ arrived: false, log, hops, stumbles: totalStumbles,
+              outcome: 'crossing_override_failed', crossing_override: special.id,
+              reason: `${special.id ?? 'crossing override'}: ${special.reason ?? 'failed'}` });
+        }
+      }
 
       // A room often publishes SEVERAL squares for the same doorway — the Royal
       // Bank of Jasper lists two, and the first has a brazier standing on it.

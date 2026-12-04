@@ -2989,3 +2989,46 @@ unchanged. This is a bounded regression repair, not a new live migration result.
 
 Ordinary narrow-passage admission and convoy line rules are documented in
 [m59-convoy-queues.md](m59-convoy-queues.md).
+
+## Checked crossing overrides: a hop with a procedure of its own (Seafarer's Peak)
+
+`tools/m59-crossing-overrides.mjs` is a table of hops the ordinary exit walk cannot take, and
+`Session.travel` asks it on every hop, so **every journey takes them** — the broker's `travel`,
+a fleetscript `walk`, the keeper's own relocation, a journey resumed after a survival pause.
+Before it, Seafarer's Peak (515) was reachable only through `mana-node node=peak`; an ordinary
+`travel 515` planned `516>515` and ended `route_progressing_exits_exhausted` at the r1c19/r1c20
+anchors, which straddle two shelves (reproduced offline at 23be8434 by
+`m59-crossing-overrides-test.mjs`).
+
+| kind | promise to travel | Peak row |
+|---|---|---|
+| `entry` | crosses the boundary itself; `crossed: true` = the body is in `to` | `peak-entry` 516->515: `enterPeakFromHills`, the checked cut to the published north opening |
+| `outlet` | stages the body where the ordinary exit walk works, then travel crosses as usual; skipped when already staged | `peak-outlet` 515->516: the node return rail to r50c31 |
+| `destination` | on arrival, with `arriveAt` inside the box, walks the last part | `peak-stone`: the node approach, both declared falls |
+
+"To the node" is `travel` with `to: "node:peak"` (broker tool), `node: "peak"` (keeper
+`/action travel`), or `at: {row, col}` inside the meld box. Arrival in the room is still arrival;
+the reply's `at` says whether the square was reached.
+
+**An override is movement, never survival.** It runs under the journey's movement generation, so a
+keeper rung that cancels movement (play_dead, shelter, flee) cancels it and the journey suspends and
+resumes like any hop — which is the fix for the first Peak failure class, a one-shot script cancelled
+by the keeper's own `play_dead` at 516 r39c4 that then simply gave up. A failure ends the journey with
+the procedure's own reason (`outcome: 'crossing_override_failed'`); travel does not re-plan around a
+room the table exists for.
+
+**Adding one:** a row with `from`, `to`, `kind`, a `node` key (entry/outlet/destination use that
+node's objective) or a `run(session, {isInterrupted, deadline})` procedure, a `why` naming the
+incident and an `evidence` path. A row with no procedure is refused at lookup.
+
+**Two failure classes fixed underneath it (2026-12-04 receipts):**
+
+- `rail_wait_budget_exhausted` at 516 r5c42 (Animal, twice, 600 s each, full health): every chord of
+  that rail traces offline, so it was a body; collision is 2D, so a monster below the ledge that
+  cannot climb blocks the rail and has no reason to leave. `walkCheckedRail` takes `bodyStallMs`
+  (off by default) and ends a body wait as `rail_body_stall` with the blockers NAMED; the Peak entry
+  passes 60 s, re-cuts around the named squares, falls back to the same line, and stops after three
+  stalls as `peak_entry_body_stall`.
+- The second Peak fall (r25c8 -> r23c10) refused from an early-joined takeoff one square short
+  (`geometry_blocked` sliding into wall 143, `fall_changed_before_send`, `fall_blocked_by_body`), all
+  UNSENT. `runNodeRoute` now retries an unsent refusal up to three times from the declared lip.

@@ -5,6 +5,7 @@ import{preparedFineExitStage}from'./m59-session-walk.mjs';
 // Execute one checked walking leg in the keeper, without a broker/read round trip
 // at every bend. All movement still goes through the ordinary paced fine walker.
 import {blockingBodySnapshot} from './m59-body-detour.mjs';
+import {blocksMovement} from './m59-parse.mjs';
 import {protocolToClient} from './m59-finepos.mjs';
 import {floorAt} from './m59-ground.mjs';
 import {quantizeRailPoint,passedRailAim} from './m59-railfollow.mjs';
@@ -56,7 +57,7 @@ export async function walkCheckedRail(session,args,settings){
  }
  finally{session.passageConvoy=previous;}
 }
-async function executeCheckedRail(session,{room,leg,exit=null,nextJump=null,queueEnd=false,stayInLane=false,queuePath=false,bodyDetour=false,timeoutMs=600000},
+async function executeCheckedRail(session,{room,leg,exit=null,nextJump=null,queueEnd=false,stayInLane=false,queuePath=false,bodyDetour=false,timeoutMs=600000,bodyStallMs=null},
  {now=Date.now,wait=sleep,onProgress=()=>{},exitReady=null,passageAdoption=null}={}){
  const points=leg?.waypoints,dense=leg?.sourceWaypoints??points;
  if(leg?.kind!=='walk'||!Array.isArray(points)||!points.length||points.length>8192||!Array.isArray(dense)||dense.length>32768||
@@ -70,6 +71,18 @@ async function executeCheckedRail(session,{room,leg,exit=null,nextJump=null,queu
  const fence=()=>session.client!==c||c.room.id!==startRoom||session.movementWasCancelled(generation);
  const finish=r=>{Object.assign(progress,{updatedAt:now(),endedAt:now(),phase:r.arrived?'arrived':r.joined_takeoff?'takeoff-ready':r.queue_ready?'queue-ready':'stopped',reason:r.reason??null,position:position()});return {...r,completed_aims:completed,total_aims:points.length,steps,body_waits:waits,position:position()};};
  const confirm=async()=>{if(!await session.confirmPosition())throw Error('rail_position_confirmation_timeout');};
+ // A BODY WAIT IS BOUNDED ONLY WHEN THE CALLER SAYS SO. Without bodyStallMs a wait lasts the
+ // whole leg budget, which is what every existing caller expects. Peak's north ledge is the
+ // reason it exists: Animal waited 10 minutes twice at 516 r5c42 (2026-12-04, 1409 and 2176
+ // body waits, health full) and the receipt could not say what was in the way. A stall now
+ // ends early and NAMES the bodies, so the caller can re-cut around them or report them.
+ const stallOut=()=>{
+  if(!(Number(bodyStallMs)>0)||now()-(progress.movedAt??progress.startedAt)<Number(bodyStallMs))return null;
+  const self=c.self,here=self?protocolToClient(self):null;
+  const blockers=here?[...(c.room?.objects?.values?.()??[])].filter(o=>o.id!==c.selfId&&blocksMovement(o.flags??0)&&[o.x,o.y].every(Number.isFinite)&&Math.hypot(o.x-self.x,o.y-self.y)<=4*64)
+   .map(o=>({id:o.id,name:typeof o.name==='string'?o.name:c.rsc?.get?.(o.nameRsc)??null,x:o.x,y:o.y,row:o.row??null,col:o.col??null,flags:o.flags??null})):[];
+  return finish({arrived:false,reason:'rail_body_stall',stalled_ms:now()-(progress.movedAt??progress.startedAt),blockers});
+ };
  const join=async()=>{
   if(!nextJump)return false;
   const b=c.self;if(!b)return false;
@@ -113,6 +126,7 @@ async function executeCheckedRail(session,{room,leg,exit=null,nextJump=null,queu
      const detour=await takeBodyDetour(index);
      if(detour.terminal)return detour.terminal;
      if(detour.done){skipThrough=detour.index;completed+=skipThrough-index+1;progress.movedAt=now();break;}
+     {const out=stallOut();if(out)return out;}
      waits++;await wait(Math.min(150,Math.max(1,deadline-now())));continue;
     }
    }
@@ -144,6 +158,7 @@ async function executeCheckedRail(session,{room,leg,exit=null,nextJump=null,queu
        }
       }
      }
+     {const out=stallOut();if(out)return out;}
      waits++;Object.assign(progress,{queue_block:gap,phase:'waiting-body',updatedAt:now(),position:position(),body_waits:waits});await wait(Math.min(100,Math.max(1,deadline-now())));continue;
     }
     await session.standBeforeGo({shouldCancel:fence});if(fence())return finish(session.cancelledMovement({}));
@@ -181,6 +196,7 @@ async function executeCheckedRail(session,{room,leg,exit=null,nextJump=null,queu
      if(!advanced.arrived&&!bodyBlocked(advanced))return finish(advanced);
     }
    }
+   {const out=stallOut();if(out)return out;}
    waits++;Object.assign(progress,{phase:bodyBlocked(r)?'waiting-body':'waiting-animation',updatedAt:now(),waitSince:progress.waitSince??now(),body_waits:waits});await wait(Math.min(250,Math.max(1,deadline-now())));
   }
  }

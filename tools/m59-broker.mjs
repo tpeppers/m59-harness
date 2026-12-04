@@ -3777,6 +3777,8 @@ class KeeperProxy {
       // reason, so both travel together or neither does.
       ...(opts.allowHazard ? { allow_hazard: true, hazard_why: opts.hazardWhy } : {}),
       ...(opts.avoid?.length ? { avoid: opts.avoid } : {}),
+      // A square in the destination; a node's meld box selects its checked approach.
+      ...(opts.arriveAt ? { arrive_at: opts.arriveAt } : {}),
       // The keeper backgrounds by default; a foreground caller awaits `promise` below and
       // wants the journey's own result rather than an acknowledgement.
       background: !foreground,
@@ -8529,7 +8531,11 @@ const TOOLS = [
       'wait out every walk end to end, in series, for no reason.',
     schema: { type: 'object', properties: {
       agent: { type: 'string' },
-      to: { type: ['string', 'number'], description: 'room name or number' },
+      to: { type: ['string', 'number'], description: 'room name or number, or "node:<key>" (e.g. node:peak) ' +
+        'for a mana node: the room AND its stone square, reached through the checked crossing overrides' },
+      at: { type: 'object', properties: { row: { type: 'number' }, col: { type: 'number' } },
+        description: 'a square in the destination room. Arrival in the room is still arrival; a square inside a ' +
+          'declared destination override (a node meld box, tools/m59-crossing-overrides.mjs) also walks the last part' },
       max_hops: { type: 'number' },
       control_token: { type: 'string', description: 'optional owner token that can invalidate stale movement' },
       origin: MOVE_ORIGIN_SCHEMA,
@@ -8582,9 +8588,18 @@ const TOOLS = [
       const s = session(a.agent);
       s.need();
       if (!worldMap) throw new Error('no room graph loaded — build it with: node tools/m59-map.mjs build');
-      const dest = resolveRoom(worldMap, a.to);
+      let named = null;
+      if (typeof a.to === 'string' && /^node:/i.test(a.to.trim())) {
+        const { nodeDestination } = await import('./m59-crossing-overrides.mjs');
+        named = nodeDestination(a.to.trim().slice(5));
+        if (!named) throw new Error(`no travelable node named "${a.to}"`);
+      }
+      const dest = named ? named.room : resolveRoom(worldMap, a.to);
       if (dest == null) throw new Error(`no room matches "${a.to}"`);
       const where = { num: dest, name: worldMap.rooms[dest].name };
+      const rawAt = named?.at ?? a.at ?? null;
+      const arriveAt = rawAt && Number.isFinite(Number(rawAt.row)) && Number.isFinite(Number(rawAt.col))
+        ? { row: Number(rawAt.row), col: Number(rawAt.col) } : null;
       // ONLY ONE THING MAY DRIVE A CHARACTER AT A TIME, AND A TRAVEL CALL IS THAT THING.
       //
       // A running keeper is also moving the character — taking safe spots, pulling monsters
@@ -8655,6 +8670,7 @@ const TOOLS = [
         // Straight through to the gate in `travelJob`; see m59-travelgate.mjs for the decision.
         healthFloor: a.health_floor,
         ...(Array.isArray(a.avoid) && a.avoid.length ? { avoid: a.avoid.map(Number) } : {}),
+        ...(arriveAt ? { arriveAt } : {}),
         despiteHealth: a.despite_health,
         despiteUnreachable: a.despite_unreachable,
         // A hazard-room override is the flag AND the reason, together or not at all.

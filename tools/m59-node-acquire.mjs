@@ -226,7 +226,7 @@ export function observedNode(session,objective){
  return found.length===1?found[0]:null;
 }
 export async function runNodeRoute(session,{node,mode='meld',maxMs=600000,maxPlanningMs=5000,maxJumps=4,maxSteps=120,isInterrupted:requestedInterrupt=null}={},
- {plan=planNodeApproachAsync,walk=walkCheckedRail,now=Date.now,wait=sleep,objective:givenObjective=null,gate=nodeObjectiveGate,reachInner=null,isInterrupted=typeof requestedInterrupt==='function'?requestedInterrupt:()=>false}={}){
+ {plan=planNodeApproachAsync,walk=walkCheckedRail,now=Date.now,wait=sleep,jumpAttempts=3,objective:givenObjective=null,gate=nodeObjectiveGate,reachInner=null,isInterrupted=typeof requestedInterrupt==='function'?requestedInterrupt:()=>false}={}){
  const objective=givenObjective??nodeObjective(node);if(!objective)throw Error('unknown node objective');
  if(!givenObjective&&objective.key==='ukgoth'&&mode==='return'){
   const {runUkgothNodeReturn}=await import('./m59-ukgoth-node-route.mjs');
@@ -314,17 +314,44 @@ export async function runNodeRoute(session,{node,mode='meld',maxMs=600000,maxPla
     if(!declaration||!near(declaration.from_fine,leg.declaration?.from_fine)||!near(declaration.to_fine,leg.declaration?.to_fine))return result('stopped',{reason:'jump_undeclared'});
     const posture=await prepareDeclaredJump(session,{timeoutMs:Math.min(30000,Math.max(1,until-now()))});
     if(!posture.ok||fence())return result('stopped',{reason:posture.reason??'movement_cancelled'});
-    const takeoff=planDeclaredTakeoff(session.world.geometry,c.self,declaration,{objects:c.room.objects,selfId:c.selfId,roomFlags:c.room.flags??0,overrideDepths:c.room.overrideDepths});
-    if(!takeoff.found)return result('stopped',{reason:takeoff.reason});
-    if(Math.hypot(c.self.x-takeoff.takeoff.x,c.self.y-takeoff.takeoff.y)>1){
-     const joined=await session.walkFine(takeoff.takeoff.x,takeoff.takeoff.y,{maxSteps:12,holdShelf:true,exactArrival:true,arriveWithin:0,movementGeneration:generation});
-     if(!joined.arrived||!await fresh())return result('stopped',{reason:joined.reason??'jump_takeoff_not_confirmed'});
+    // AN UNSENT REFUSAL IS RETRIED FROM THE DECLARED LIP. A walk leg may stop early where the
+    // tracer proves a nearby takeoff (joined_takeoff), and Peak's second fall then took off from
+    // r26c8, one square short of its declared r25c8 lip: Beaker and Bunsen were refused there
+    // with geometry_blocked (a slide into wall 143), fall_changed_before_send and
+    // fall_blocked_by_body, while one identical try flew (receipts node-peak-*-t5/t6,
+    // 2026-12-04). None of those sent a packet, so a bounded retry costs nothing irreversible:
+    // wait for the scene to change, stand on the lip the lab trials measured, plan again.
+    const UNSENT=new Set(['geometry_blocked','fall_changed_before_send','fall_blocked_by_body','object_blocked','casting_hold','exact_move_refused']);
+    let reply=null;
+    for(let attempt=0;attempt<jumpAttempts;attempt++){
+     if(attempt>0){
+      await wait(Math.min(1500,Math.max(0,until-now())));
+      if(fence()||now()>=until)return result('stopped',{reason:fence()?'movement_cancelled':'node_route_budget'});
+      if(!await fresh())return result('stopped',{reason:'jump_origin_not_confirmed'});
+      const lip=clientToProtocol(declaration.from_fine);
+      if(Math.hypot(c.self.x-lip.x,c.self.y-lip.y)>1){
+       const onLip=await session.walkFine(lip.x,lip.y,{maxSteps:12,holdShelf:true,exactArrival:true,arriveWithin:0,movementGeneration:generation});
+       emit('jump-lip',{index,attempt,reply:onLip});
+       if(onLip.cancelled||onLip.left_room||fence())return result('stopped',{reason:onLip.reason??'movement_cancelled'});
+       if(!await fresh())return result('stopped',{reason:'jump_origin_not_confirmed'});
+      }
+     }
+     const takeoff=planDeclaredTakeoff(session.world.geometry,c.self,declaration,{objects:c.room.objects,selfId:c.selfId,roomFlags:c.room.flags??0,overrideDepths:c.room.overrideDepths});
+     if(!takeoff.found){if(attempt+1<jumpAttempts)continue;return result('stopped',{reason:takeoff.reason});}
+     if(Math.hypot(c.self.x-takeoff.takeoff.x,c.self.y-takeoff.takeoff.y)>1){
+      const joined=await session.walkFine(takeoff.takeoff.x,takeoff.takeoff.y,{maxSteps:12,holdShelf:true,exactArrival:true,arriveWithin:0,movementGeneration:generation});
+      if(!joined.arrived||!await fresh())return result('stopped',{reason:joined.reason??'jump_takeoff_not_confirmed'});
+     }
+     const move=declaredJumpMoveOptions(declaration,c.vitals?.()?.vigor?.value);if(!move.ok)return result('stopped',{reason:move.reason});
+     if(fence())return result('stopped',{reason:'movement_cancelled'});
+     const before={x:c.self.x,y:c.self.y};
+     reply=await session.step(declaration.to.col,declaration.to.row,{...move.options,movementGeneration:generation});
+     emit('jump',{index,attempt,declaration,reply});
+     if(reply.moved||fence())break;
+     const unsent=!reply.left_room&&!reply.cancelled&&UNSENT.has(reply.reason)&&c.self&&c.self.x===before.x&&c.self.y===before.y;
+     if(!unsent)break;
     }
-    const move=declaredJumpMoveOptions(declaration,c.vitals?.()?.vigor?.value);if(!move.ok)return result('stopped',{reason:move.reason});
-    if(fence())return result('stopped',{reason:'movement_cancelled'});
-    const reply=await session.step(declaration.to.col,declaration.to.row,{...move.options,movementGeneration:generation});
-    emit('jump',{index,declaration,reply});
-    if(!reply.moved||fence())return result('stopped',{reason:reply.reason??'declared_jump_failed'});
+    if(!reply?.moved||fence())return result('stopped',{reason:reply?.reason??'declared_jump_failed'});
     const settle=Math.max(0,Math.min(5500,(session.collisionVertical?.settleAt??now())-now()));if(settle)await wait(settle);
     if(!await fresh())return result('stopped',{reason:'jump_landing_not_confirmed'});
     const p=protocolToClient(c.self),g=session.world.geometry,landing=landingCheck(p,declaration.to_fine,{floor:g.floorBaseAtClient(p.x,p.y),wantedFloor:g.floorBaseAtClient(declaration.to_fine.x,declaration.to_fine.y)});
