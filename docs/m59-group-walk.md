@@ -117,7 +117,7 @@ ukgoth-group-node agents=<9..20> accept=long_box_wait
 
 | | where | how |
 |---|---|---|
-| M | room 2, a square each near the 599 door (r20c1), checked against the map | `walkTo`; barrier; stragglers sent home |
+| M | room 2, a square each on the 8192 road, reachable from BOTH landings (r21c3 from 599, r4c43 from 38), no two touching, none within two squares of the 599 door or its landing | `walkTo`; eat to vigor > 150; barrier; stragglers sent home |
 | A | 599 r2c27, the landing | the hop, single file, 10 s apart (r3c26 is 0.8 squares wide); nobody waits there |
 | B | the plateau: a **queue slot** each on `gate.before`, 512 client units apart, at least a square clear of the stage | `fineCut` |
 | relay | one body per turn, in file order | see below |
@@ -157,6 +157,27 @@ to start (no earlier than `maxLeadMin` before the latest muster).
 - One relic per body is required. `spares` (default 2) more are wanted for retries.
 - There is no in-window fallback. A run started after its latest muster is refused, with the number of bodies
   that still fit. Use `window=` to aim for the next window.
+
+**What the 2026-12-04 10:05Z window (0 of 6) taught**, each pinned in `m59-groupwalk-test.mjs`:
+
+- **Muster squares must be reachable, not merely floored.** r19c2, r18c2 and r19c3 are on the 9600 shelf above the
+  8192 road (1408 up against a 384 step). Bodies arriving from 599 land on r21c3 and stood there `object_blocked`
+  for two attempts (t15, t17). The muster is now a flood of the mover's own edge test from both landings
+  (`reachableFrom`), and leaves the landing clear.
+- **`safe_legs.required: true` is a refusal, not a pause.** With it, the keeper refuses any safe-leg-room hop it
+  cannot plan as a wall chain (`m59-game.mjs`, `reason: 'safe_legs_required'`), and from 599 r4c63 toward the north
+  door r2c27 there is often no chain (`no plan (detour)`). Without it the same hop falls back to the track and the
+  exit walker, which is how every other body crossed. Fozzie (t12) carried `required: true` from an Island
+  posture and was refused for an hour, logged as "PAUSED ... for survival". The group walk now sets
+  `safe_legs.required: false` in its posture step, before anything walks, and puts the original back in the
+  orders-back step, after the walk home (`relaxSafeLegs=false` leaves such a body out instead). Any other walk
+  reads a held `safe_legs_required` journey as terminal (`REFUSAL_TRIGGERS`, `m59-move-origin.mjs`).
+- **A keeper-cancelled stand-square walk is a pause.** Piggy's cut was taken by the keeper's shelter rung; the
+  cut now waits, re-plans from where the body rested, and walks again (bounded; it never cancels the keeper).
+- **Leg B was slow, not blocked.** The dense fine cut was ~1700 aims, each confirmed against the server, and its
+  240 s budget ran out a quarter of the way (`rail_wait_budget_exhausted`, t1, t13). The cut is now coalesced like
+  `m59-ukgoth-node-route.mjs` (~10x fewer aims) and budgeted at 2.5x the leg estimate.
+- **Vigor near 80 sends a scratched body to a wall.** The muster now feeds each body above 150 (never an inky cap).
 
 **Follow-ups**, as separate `#movement` commits:
 

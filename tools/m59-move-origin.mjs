@@ -161,11 +161,20 @@ export function journeyResumeOptions(o) {
  *           Waiting through this is not a failed attempt.
  *   taken   somebody who is NOT the keeper ended it: an operator cancel, or a newer order from
  *           another issuer. Terminal, with that issuer's reason -- re-issuing would override them.
+ *   refused the keeper holds the order suspended, but the trigger is its own POLICY refusing the
+ *           walk (REFUSAL_TRIGGERS), not survival: its resume repeats the refusal. Terminal.
  *   gone    none of the above (the keeper dropped it, or never suspended it): the old budget rules.
  *
  * A keeper preemption is never `taken`: the keeper does not issue orders over a FleetScript walk,
  * it interrupts one to keep the body alive, and that is what `paused` is for.
  */
+/**
+ * SUSPENDED-JOURNEY TRIGGERS THAT ARE REFUSALS, NOT SURVIVAL. The keeper stores every travel that ends short as a
+ * suspended journey, so a walk its own policy refused looked exactly like a pause -- and its resume re-sends the same
+ * travel from the same square into the same refusal. Fozzie (t12), 2026-12-04: `safe_legs_required` from 599 r4c63,
+ * over a hundred identical refusals in an hour, each logged as "the keeper PAUSED the walk ... for survival".
+ */
+export const REFUSAL_TRIGGERS = Object.freeze(['safe_legs_required']);
 export function walkOrderState({ movement = null, autopilot = null } = {}, { mine = null, to = null, since = 0 } = {}) {
   if (!mine || to == null) return { state: 'gone' };
   const me = moveOrigin(mine), label = originLabel(me), dest = Number(to);
@@ -175,8 +184,8 @@ export function walkOrderState({ movement = null, autopilot = null } = {}, { min
     return { state: 'live', resumed: !!order.origin?.resumed_by, order };
   const held = (autopilot?.autopilot_status ?? autopilot)?.suspended_journey ?? null;
   if (held && Number(held.to) === dest && isMine(held.origin ?? null, held.ordered_by))
-    return { state: 'paused', trigger: held.trigger ?? null, attempts: held.attempts ?? null,
-             age_s: held.age_s ?? null, held };
+    return { state: REFUSAL_TRIGGERS.includes(held.trigger) ? 'refused' : 'paused', trigger: held.trigger ?? null,
+             attempts: held.attempts ?? null, age_s: held.age_s ?? null, held };
   if (order && order.origin && order.origin.source !== 'keeper' && !isMine(order.origin, order.ordered_by))
     return { state: 'taken', by: order.ordered_by ?? originLabel(order.origin),
              why: `a newer order from ${order.ordered_by ?? originLabel(order.origin)}` +

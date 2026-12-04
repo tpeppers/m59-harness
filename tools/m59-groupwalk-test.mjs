@@ -8,12 +8,15 @@ import { writeFileSync, unlinkSync, mkdirSync, existsSync, utimesSync } from 'no
 import { planSchedule, maxBodiesFor, legEstimate, resolveDeadline, orderSingleFile, assignSlots, railSlots, boxSquares,
          stragglerDecision, createGroupRun, groupRun, invocationId, squareCentre, squareOf, dist, toPoint, formatSchedule, MIN_OPEN_GAP } from './m59-groupwalk.mjs';
 import { compileGroupWalk, normaliseSpec, specFromParams, defaultKey, stopFile, nextFile, stopRequestedFor, consumeNextFor,
-         cutTargetOf, fineCutMover, LOG_DIR, script as groupScript } from './fleetscripts/group-walk.mjs';
+         cutTargetOf, fineCutMover, LOG_DIR, script as groupScript, fineCutBudgetMs, FINE_CUT_MIN_MS, keeperCancelled,
+         feedToVigor, safeLegsRefusal, dryReport } from './fleetscripts/group-walk.mjs';
 import { planUkgothTrip, formatUkgothPlan, boxCandidates, queueSlots, ukgothGate, crossOnce, cancelSafeFrom, relayReserveMs,
          ukgothSpec, BOX_PATH, STONE, APPROACH_MAX_MS, LAST_SPEECH_BEFORE_END_MS, CANCEL_SAFE_HEALTH,
-         SPEECH, SPEECH_GAP_MS, geometryStandable, relicsIn, script as ukgothScript, windowStart } from './fleetscripts/ukgoth-group-node.mjs';
+         SPEECH, SPEECH_GAP_MS, geometryStandable, relicsIn, script as ukgothScript, windowStart,
+         musterSlots, DOOR_IN_ROOM_2, LANDING_FROM_599, LANDING_FROM_38, MUSTER_CLEAR_RADIUS, UKGOTH } from './fleetscripts/ukgoth-group-node.mjs';
 import { planFineCutWalk } from './m59-fine-cut-walk.mjs';
-import { roomGeometry } from './m59-ground.mjs';
+import { roomGeometry, reachability } from './m59-ground.mjs';
+import { splitFood } from './m59-fleetscript.mjs';
 
 let count = 0;
 const tests = [];
@@ -471,6 +474,192 @@ test('a compiled group walk under a fake runner: a body whose walk fails is drop
     assert.equal(mine[0].args.town_trips, false); assert.deepEqual(mine[0].args.confine_rooms, []); assert.equal(mine[0].args.assigned_room, 50);
     assert.deepEqual(mine.at(-1).args.confine_rooms, [70]); assert.equal(mine.at(-1).args.assigned_room, 50);
   }
+});
+
+// ------------------------------------------------------------------ the 2026-12-04 10:05Z window, 0 of 6: each failure shape
+const sq = (row, col) => ({ row, col, ...squareCentre({ row, col }) });
+test('10:05Z muster: every room-2 slot for 6, 8 and 20 bodies is REACHABLE from both landings (r21c3 from 599, r4c43 from 38)', () => {
+  const geo2 = roomGeometry(2);
+  assert.ok(standable?.muster, 'the map gives a muster standable test');
+  // The three slots that run got (r19c2, r18c2, r19c3) are on the 9600 shelf above the 8192 road: refused now.
+  for (const s of [sq(19, 2), sq(18, 2), sq(19, 3), sq(17, 2)]) assert.equal(standable.muster(s), false, `r${s.row}c${s.col} is on the shelf`);
+  for (const n of [6, 8, 20]) {
+    const m = musterSlots(n, standable.muster);
+    assert.equal(m.ok, true, `${n}: ${m.why}`);
+    for (const s of m.slots) for (const from of [LANDING_FROM_599, LANDING_FROM_38]) {
+      // an independent check: the mover's own reachability, from the landing's centre to the slot's
+      const r = reachability(geo2, squareCentre(from), squareCentre(s));
+      assert.equal(r.reached, true, `${n}: r${s.row}c${s.col} not reached from r${from.row}c${from.col} (${r.why})`);
+    }
+  }
+});
+test('10:05Z muster: no slot on or beside the 599 door or its landing; no two slots touch (a lane is always left)', () => {
+  const m = musterSlots(20, standable.muster);
+  for (const s of m.slots) {
+    for (const p of [DOOR_IN_ROOM_2, LANDING_FROM_599]) assert.ok(dist(s, squareCentre(p)) >= MUSTER_CLEAR_RADIUS, `r${s.row}c${s.col} crowds r${p.row}c${p.col}`);
+  }
+  for (const [i, a] of m.slots.entries()) for (const b of m.slots.slice(i + 1)) assert.ok(Math.max(Math.abs(a.row - b.row), Math.abs(a.col - b.col)) >= 2, 'two muster slots touch');
+  // the planner uses the same slots
+  const a = agentsN(6), t = planUkgothTrip({ agents: a, reads: readsFor(a), now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0, standable });
+  assert.deepEqual(t.slots.muster.map(s => `${s.row},${s.col}`), musterSlots(6, standable.muster).slots.map(s => `${s.row},${s.col}`));
+  assert.ok(!t.bodies.some(b => b.muster === 'r21c3' || b.muster === 'r20c1'));
+  // with no geometry the fixed road list is used, still clear of the landing, and the plan says so
+  const f = musterSlots(6, null); assert.equal(f.ok, true);
+  for (const s of f.slots) assert.ok(dist(s, squareCentre(LANDING_FROM_599)) >= MUSTER_CLEAR_RADIUS);
+  assert.match(planUkgothTrip({ agents: a, reads: readsFor(a), now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0 }).warnings.join(), /no room-2 geometry/);
+});
+test('10:05Z Fozzie: a body whose keeper REQUIRES safe legs in 599 goes, relaxed for the trip (left out only with relaxSafeLegs:false); one inside 599, or under 150 vigor, is said', () => {
+  const a = agentsN(4), r = readsFor(a);
+  r.u2 = { ...r.u2, safeLegs: { rooms: [599, 27, 2500], required: true, fineLegs: true } };
+  r.u3 = { ...r.u3, room: UKGOTH, row: 4, col: 63, safeLegs: { rooms: [599], required: false } };
+  r.u4 = { ...r.u4, vigor: 79, meals: 3 }; r.u1 = { ...r.u1, vigor: 60, meals: 0 };
+  const t = planUkgothTrip({ agents: a, reads: r, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0, standable });
+  assert.ok(t.order.includes('u2')); assert.equal(t.order.length, 4);
+  const w = t.warnings.join('\n');
+  assert.match(w, /u2: safe_legs.required=true in 599 -- relaxed to required:false for this trip/);
+  const t2 = planUkgothTrip({ agents: a, reads: r, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0, standable, relaxSafeLegs: false });
+  assert.ok(!t2.order.includes('u2')); assert.match(t2.warnings.join('\n'), /u2: left out -- .*REQUIRES safe legs in room 599/);
+  assert.match(w, /u3: starts INSIDE Ukgoth \(599\) at r4c63/);
+  assert.match(w, /u4: vigor 79 -- eats at the muster \(3 meal/); assert.match(w, /u1: vigor 60 -- NO FOOD/);
+  assert.match(formatUkgothPlan(t), /warning: u2: safe_legs/);
+  // the pure rule: required only matters for a room it covers; not-required never refuses
+  assert.equal(safeLegsRefusal({ rooms: [599], required: true }, [2, 38]), null);
+  assert.equal(safeLegsRefusal({ rooms: [599], required: false }, [599]), null);
+  assert.equal(safeLegsRefusal(null, [599]), null);
+  assert.match(safeLegsRefusal({ required: true }, [101, 599]), /599/, 'the default room list is 599');
+});
+test('10:05Z the compiled walk RELAXES a safe-legs-required body before anything walks and restores it after; the dry run names it and a body inside 599', async () => {
+  const starts = [];
+  const call = async (tool, args) => {
+    const a = args.agent;
+    if (tool === 'look') return a === 'b' ? { room: { num: 599 }, you: { row: 4, col: 63 } } : { room: { num: 38 }, you: { row: 20, col: 3 } };
+    if (tool === 'status') return { hp: { value: 40, max: 40 }, vigor: { value: a === 'a' ? 79 : 190 } };
+    if (tool === 'autopilot' && args.action === 'start') { starts.push(args); return { ok: true }; }
+    if (tool === 'autopilot') return { mode: 'survive', policy: { survivalEnabled: true,
+      safeLegs: a === 'c' ? { rooms: [599, 27], required: true } : a === 'b' ? { rooms: [599], required: false } : null } };
+    if (tool === 'inventory') return { items: [] };
+    throw Error('unexpected ' + tool);
+  };
+  const now = Date.now();
+  const base = { home: 38, marginMs: 0, deadline: { at: now + 3_600_000 }, onLog: () => {},
+    muster: { room: 2, estimate: { kind: 'fixed', ms: 300 }, feed: { above: 150 } }, waypoints: [{ id: 'A', room: 599, estimate: { kind: 'fixed', ms: 0 } }] };
+  // one body, so the preflight barrier does not wait for the others
+  const gw = compileGroupWalk({ ...base, key: 'legs-' + now, agents: ['c'] });
+  const all = gw.steps('c', {});
+  const state = {}, cctx = { agent: 'c', call, state, keeper: async () => ({}) };
+  const r = await all[0].fn(cctx);
+  assert.equal(r.ok, true, r.why);
+  assert.ok(!gw.group().dropped.has('c'), 'not dropped');
+  assert.deepEqual(state.groupRelaxSafeLegs, { rooms: [599, 27], required: true }, 'the original is kept for the restore');
+  // the posture step: required:false BEFORE any walk, the other keys kept
+  const pi = all.findIndex(s => s.label === 'posture'), wi = all.findIndex(s => s.do === 'walk');
+  assert.ok(pi > 0 && wi > pi, 'the posture step comes before the first walk');
+  assert.equal((await all[pi].fn(cctx)).ok, true);
+  assert.deepEqual(starts.at(-1).safe_legs, { rooms: [599, 27], required: false });
+  // the orders-back step (after the walk home) puts the original back
+  const bi = all.findIndex(s => s.label === 'group: orders back');
+  assert.ok(bi > all.findLastIndex(s => s.do === 'walk'), 'restored after the walk home');
+  await all[bi].fn(cctx);
+  assert.deepEqual(starts.at(-1).safe_legs, { rooms: [599, 27], required: true });
+  // a body that is not relaxed never has safe_legs touched
+  const st2 = {}, c2 = { agent: 'c', call: async (t, a) => (t === 'autopilot' && a.action === 'start') ? (starts.push(a), { ok: true }) : call(t, { ...a, agent: 'x' }), state: st2, keeper: async () => ({}) };
+  const gw3 = compileGroupWalk({ ...base, key: 'legs-n-' + now, agents: ['c'] }); const s3 = gw3.steps('c', {});
+  await s3[0].fn(c2); await s3.find(s => s.label === 'posture').fn(c2);
+  assert.equal('safe_legs' in starts.at(-1), false);
+  await s3.find(s => s.label === 'group: orders back').fn(c2);
+  assert.equal('safe_legs' in starts.at(-1), false);
+  // relaxSafeLegs:false keeps the refusal
+  const gw2 = compileGroupWalk({ ...base, key: 'legs-r-' + now, agents: ['c'], relaxSafeLegs: false });
+  const r2 = await gw2.steps('c', {})[0].fn({ agent: 'c', call, state: {}, keeper: async () => ({}) });
+  assert.equal(r2.ok, false); assert.match(r2.why, /REQUIRES safe legs in room 599/);
+  const three = compileGroupWalk({ ...base, key: 'legs-3-' + now, agents: ['a', 'b', 'c'] });
+  const text = await dryReport(three.spec, call, { now, nextHourStart: () => now });
+  assert.match(text, /c .*SAFE LEGS REQUIRED in a trip room: relaxed/); assert.match(text, /b .*STARTS INSIDE SAFE-LEG ROOM 599/);
+  assert.match(text, /a .*vigor 79 .*LOW VIGOR \(eats at the muster\)/);
+  const text2 = await dryReport({ ...three.spec, relaxSafeLegs: false }, call, { now, nextHourStart: () => now });
+  assert.match(text2, /c .*SAFE LEGS REQUIRED \(refused\)/);
+});
+test('10:05Z t1/t13: the stand-square cut is COALESCED before it is sent, and its budget comes from the leg (not a fixed 240 s)', async () => {
+  const gate = ukgothGate(), slot = queueSlots(6, gate).slots[0];
+  const from = { x: 26176, y: 1984 };            // t14's recorded landing on r2c26, protocol (1700,188)
+  const geo = roomGeometry(599);
+  const dense = planFineCutWalk(geo, from, { row: slot.row, col: slot.col }, { room: 599, at: slot });
+  assert.equal(dense.ok, true, dense.why);
+  const c = virtualClock(), sent = [];
+  let pos = { ...from };
+  const ctx = { agent: 'a', state: {},
+    call: async () => { const s = squareOf(pos); return { room: { num: 599 }, you: { x: pos.x / 16 + 64, y: pos.y / 16 + 64, row: s.row, col: s.col } }; },
+    keeper: async (name, args, ms) => { sent.push({ name, args, ms }); pos = { ...args.leg.waypoints.at(-1) }; return { arrived: true }; } };
+  const w = { id: 'B', room: 599, estimate: { kind: 'room', squares: 98 } };
+  const budget = fineCutBudgetMs(w);
+  assert.ok(budget >= 2.5 * legEstimate(w.estimate) && budget >= FINE_CUT_MIN_MS);
+  assert.equal(fineCutBudgetMs({ walkTimeoutMs: 99_000 }), 99_000);
+  const r = await fineCutMover(ctx, w, slot, { key: 'k', agents: ['a'], now: c.now, sleep: c.sleep, timeoutMs: budget, geometry: geo });
+  assert.equal(r.ok, true, r.why);
+  const leg = sent[0].args.leg;
+  assert.ok(dense.route.legs[0].waypoints.length > 1000, `the dense cut is ${dense.route.legs[0].waypoints.length} aims`);
+  assert.ok(leg.waypoints.length * 5 < dense.route.legs[0].waypoints.length, `coalesced to ${leg.waypoints.length} aims, not ~10x fewer`);
+  assert.equal(leg.coalesced_from, dense.route.legs[0].waypoints.length);
+  assert.ok(sent[0].args.timeoutMs > 240_000 - 10_000, 'the keeper walk gets the leg-sized budget');
+  // and the coalesced leg still ends on the exact queue point
+  assert.ok(dist(leg.waypoints.at(-1), slot) <= 8);
+});
+test('10:05Z t1/t13: a walk that runs out of its own clock with nobody in the way says SLOW, with the aim count', async () => {
+  const gate = ukgothGate(), slot = queueSlots(6, gate).slots[3], from = gate.before[Math.max(0, slot.index - 40)];
+  const c = virtualClock();
+  const ctx = { agent: 'a', state: {},
+    call: async () => { const s = squareOf(from); return { room: { num: 599 }, you: { x: from.x / 16 + 64, y: from.y / 16 + 64, row: s.row, col: s.col } }; },
+    keeper: async () => ({ arrived: false, reason: 'rail_wait_budget_exhausted', completed_aims: 466, total_aims: 1692, body_waits: 0 }) };
+  const r = await fineCutMover(ctx, { room: 599 }, slot, { key: 'k', agents: ['a'], now: c.now, sleep: c.sleep, timeoutMs: 120_000 });
+  assert.equal(r.ok, false); assert.match(r.why, /^slow: .*aim 466\/1692 .*no body in the way/);
+  const ctx2 = { ...ctx, keeper: async () => ({ arrived: false, reason: 'rail_wait_budget_exhausted', completed_aims: 3, total_aims: 90, body_waits: 7 }) };
+  assert.equal((await fineCutMover(ctx2, { room: 599 }, slot, { key: 'k', agents: ['a'], now: c.now, sleep: c.sleep, timeoutMs: 120_000 })).why, 'rail_wait_budget_exhausted');
+});
+test('10:05Z Piggy: a cut the KEEPER cancels (a wall rung) is a pause: re-planned from where it rested and walked; an operator cancel still drops', async () => {
+  const gate = ukgothGate(), slot = queueSlots(6, gate).slots[3], from = gate.before[Math.max(0, slot.index - 40)];
+  const c = virtualClock(), sent = [];
+  let pos = { x: from.x, y: from.y };
+  const look = async () => { const s = squareOf(pos); return { room: { num: 599 }, you: { x: pos.x / 16 + 64, y: pos.y / 16 + 64, row: s.row, col: s.col } }; };
+  const ctx = { agent: 'a', state: {}, call: look,
+    keeper: async (name, args) => { sent.push(args);
+      if (sent.length === 1) { pos = { x: args.leg.waypoints[1]?.x ?? pos.x, y: args.leg.waypoints[1]?.y ?? pos.y };
+        return { arrived: false, cancelled: true, reason: 'movement cancelled by a newer command',
+                 cancelled_by_origin: { source: 'keeper', name: 'shelter' }, cancelled_by_label: 'keeper:shelter' }; }
+      pos = { ...args.leg.waypoints.at(-1) }; return { arrived: true }; } };
+  const r = await fineCutMover(ctx, { room: 599 }, slot, { key: 'k', agents: ['a'], now: c.now, sleep: c.sleep, timeoutMs: 120_000 });
+  assert.equal(r.ok, true, r.why); assert.equal(sent.length, 2, 're-issued once after the keeper\'s rung');
+  const s0 = sent[1].leg.waypoints[0];
+  assert.ok(dist(s0, sent[0].leg.waypoints[1] ?? s0) <= 128, 'the second cut starts where the body rested, not where the first began');
+  // nobody cancels the keeper: no cancel_movement is ever called (ctx.call only answers look)
+  pos = { x: from.x, y: from.y };   // back at the start: the cases below never move the body
+  const opCtx = { ...ctx, keeper: async () => ({ arrived: false, cancelled: true, cancelled_by_origin: { source: 'operator', name: 'tim' }, cancelled_by_label: 'operator:tim' }) };
+  const r2 = await fineCutMover(opCtx, { room: 599 }, slot, { key: 'k', agents: ['a'], now: c.now, sleep: c.sleep, timeoutMs: 120_000 });
+  assert.equal(r2.ok, false); assert.equal(r2.why, 'movement cancelled');
+  // and a keeper that keeps taking it is bounded
+  const busy = { ...ctx, keeper: async () => ({ arrived: false, cancelled: true, cancelled_by_origin: { source: 'keeper', name: 'play_dead' } }) };
+  const r3 = await fineCutMover(busy, { room: 599 }, slot, { key: 'k', agents: ['a'], now: c.now, sleep: c.sleep, timeoutMs: 600_000, maxSurvivalPauses: 3 });
+  assert.equal(r3.ok, false); assert.match(r3.why, /survival took the body 4 time/);
+  assert.equal(keeperCancelled({ cancelled: true, cancelled_by_label: 'keeper:travel_guard' }), true);
+  assert.equal(keeperCancelled({ cancelled: false, cancelled_by_origin: { source: 'keeper' } }), false);
+});
+test('10:05Z vigor: the muster feeds a body to above its line, biggest bite under 200, waits on a full stomach, never an inky cap', async () => {
+  const c = virtualClock();
+  let vigor = 79; const ate = [];
+  const items = [{ name: 'inky-cap mushroom', amount: 5 }, { name: 'meat pie', amount: 4 }, { name: 'apple', amount: 9 }];
+  const worth = Object.fromEntries(splitFood(items).food.map(f => [f.name, f.nutrition]));
+  assert.ok(worth['meat pie'] > worth.apple && worth['inky-cap mushroom'] > worth['meat pie'], 'the fake assumes the food tree');
+  const call = async (tool, args) => {
+    if (tool === 'status') return { vigor: { value: vigor } };
+    if (tool === 'inventory') return { items };
+    if (tool === 'act') { ate.push(args.target); if (ate.length !== 2) vigor += worth[args.target]; return { ok: true }; }   // the 2nd bite: a full stomach
+    throw Error(tool);
+  };
+  const r = await feedToVigor({ agent: 'a', call }, { above: 150, until: c.now() + 600_000, now: c.now, sleep: c.sleep });
+  assert.equal(r.fed, true, JSON.stringify(r)); assert.ok(r.vigor > 150 && r.vigor <= 200);
+  assert.ok(!ate.includes('inky-cap mushroom'), 'never an inky cap, though it is the biggest bite'); assert.equal(ate[0], 'meat pie');
+  assert.ok(ate.length >= 4, 'a bite that gained nothing was waited out and eaten again');
+  const none = await feedToVigor({ agent: 'a', call: async t => t === 'status' ? { vigor: { value: 70 } } : { items: [] } }, { above: 150, now: c.now, sleep: c.sleep, until: c.now() + 60_000 });
+  assert.equal(none.fed, false); assert.equal(none.stopped, 'no food'); assert.equal(none.ok, true, 'never a failure');
 });
 
 for (const [name, fn] of tests) {

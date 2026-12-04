@@ -29,18 +29,29 @@
 // crosser that fails has its run ended -- never left alive to cross on a later window and strand itself on the lift.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { walk } from '../m59-fleetscript.mjs';
+import { walk, splitFood } from '../m59-fleetscript.mjs';
 import { asAgents } from '../m59-fleetlib.mjs';
 import { readAnchorMs, nextGameHourStart, gameHourAt, GAME_HOUR_MS } from '../m59-dayclock.mjs';
 import { planSchedule, maxBodiesFor, legEstimate, orderSingleFile, assignSlots, railSlots, boxSquares, squareCentre,
          dist, sqName, formatSchedule, utc, pacific, invocationId, MAX_GROUP } from '../m59-groupwalk.mjs';
 import { fineRecoveryInterruption } from '../m59-fine-recovery-gate.mjs';
 import { isActiveRecoveryDecision } from '../m59-survival-decision.mjs';
-import { compileGroupWalk, readPosition, readHealth, readPosture, receipt } from './group-walk.mjs';
+import { compileGroupWalk, readPosition, readHealth, readPosture, receipt, safeLegsRefusal, vigorOf } from './group-walk.mjs';
 
 export const UKGOTH = 599, OUTSIDE_CV = 2, OUTLET_ROOM = 589;
 export const ENTRY = { row: 2, col: 27 };            // where the hop from room 2 lands
 export const DOOR_IN_ROOM_2 = { row: 20, col: 1 };   // the 599 edge exit in room 2
+/** Where a body lands in room 2: from 599 (the 599 north edge) and from Castle Victoria (38). */
+export const LANDING_FROM_599 = { row: 21, col: 3 };
+export const LANDING_FROM_38 = { row: 4, col: 43 };
+/**
+ * MUSTER SPACING. No two muster squares touch, even corner to corner (> a square's diagonal), so in the two-square-wide
+ * road a waiting body always leaves its neighbour square open as the lane; and nothing stands within two squares of the
+ * 599 door or its landing, where arrivals from 599 appear (t15/t17 blocked on r21c3, 2026-12-04).
+ */
+export const MUSTER_GAP = 1449, MUSTER_CLEAR_RADIUS = 2048;
+/** A body that sets out under this much vigor is fed at the muster (resting stops at 80; the road takes the rest). */
+export const MUSTER_FEED_VIGOR = 150;
 export const STONE = { row: 27, col: 61 };
 export const BOX = { ...STONE, within: 2 };
 /** Squares a waiting body must not stand on: the stone, and the leg-2 approach / outlet path through the box. */
@@ -87,11 +98,24 @@ const isRelic = i => /relic of qor/i.test(String(i?.name ?? ''));
 export const relicsIn = items => (items ?? []).filter(isRelic).reduce((n, i) => n + Math.max(1, Number(i.amount) || 1), 0);
 const inBox = p => p && p.room === UKGOTH && Math.abs(p.row - STONE.row) <= BOX.within && Math.abs(p.col - STONE.col) <= BOX.within;
 
-/** Muster squares in room 2: a block west of centre, nearest the 599 door first. */
-export function musterCandidates() {
+/**
+ * Muster squares in room 2: every square of the room, nearest the 599 door first; the standable test (the floods from
+ * both landings) keeps only the road. The old block (rows 17-24, cols 2-7) put half the group on the 9600 shelf above
+ * the 8192 road, 1408 units up against a 384 step: unreachable from either door (2026-12-04 10:05Z window).
+ */
+export function musterCandidates(rows = 25, cols = 44) {
   const out = [];
-  for (let r = 17; r <= 24; r++) for (let c = 2; c <= 7; c++) out.push({ row: r, col: c });
+  for (let r = 1; r <= rows; r++) for (let c = 1; c <= cols; c++) out.push({ row: r, col: c });
   return out;
+}
+/** Without geometry: the road squares the 2026-12-04 floods from both landings reached, nearest the door first. */
+export const MUSTER_ROAD_FALLBACK = Object.freeze([
+  { row: 20, col: 5 }, { row: 20, col: 7 }, { row: 20, col: 9 }, { row: 20, col: 11 }, { row: 19, col: 13 },
+  { row: 17, col: 13 }, { row: 16, col: 15 }, { row: 14, col: 16 }, { row: 12, col: 16 }, { row: 12, col: 18 }]);
+/** The muster slot assignment, as the plan makes it (pure; `standable` from musterStandable or null). */
+export function musterSlots(count, standable = null) {
+  return assignSlots(standable ? musterCandidates() : MUSTER_ROAD_FALLBACK, count, { from: squareCentre(DOOR_IN_ROOM_2), minGap: MUSTER_GAP,
+    exclude: [DOOR_IN_ROOM_2, LANDING_FROM_599], excludeRadius: MUSTER_CLEAR_RADIUS, standable });
 }
 /** Box squares: off the path, the deepest from the entry first, the troll spawns last. */
 export function boxCandidates() {
@@ -131,7 +155,7 @@ export function ukgothLegs({ cycleMs = 25_000 } = {}) {
  */
 export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs = null, h0 = null, window = 'next',
                                   cycleMs = 25_000, marginMs = 60_000, spares = 2, minHealth = 0.6, accept = '',
-                                  gate = null, standable = null } = {}) {
+                                  gate = null, standable = null, relaxSafeLegs = true } = {}) {
   agents = asAgents(agents);
   const warnings = [], refusals = [];
   h0 ??= windowStart(window, { now, anchorMs });
@@ -142,10 +166,20 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
   const fit = [];
   for (const a of agents) {
     const r = reads[a] ?? {};
+    // Every road into room 2 crosses Ukgoth (east door r4c63 to north door r2c27), and legs B/C and the outlet are in
+    // it: a keeper that REQUIRES safe legs there is refused from squares like r4c63 (Fozzie, 2026-12-04).
+    // The group walk relaxes it to required:false for the trip and restores it after (relaxSafeLegs, default on).
+    const legs = r.safeLegs?.required === true ? safeLegsRefusal(r.safeLegs, [UKGOTH, OUTSIDE_CV]) : null;
     const why = r.piloted ? 'a person is piloting it' : r.survival === false ? 'survival is switched off'
       : r.health != null && r.health < minHealth ? `health ${(r.health * 100).toFixed(0)}% under ${(minHealth * 100).toFixed(0)}%`
+      : legs && !relaxSafeLegs ? legs
       : r.room == null && Object.keys(reads).length ? 'no position from look' : null;
-    if (why) warnings.push(`${a}: left out -- ${why}`); else fit.push(a);
+    if (why) { warnings.push(`${a}: left out -- ${why}`); continue; }
+    fit.push(a);
+    if (legs) warnings.push(`${a}: safe_legs.required=true in 599 -- relaxed to required:false for this trip (restored after the walk home)`);
+    if (r.room === UKGOTH) warnings.push(`${a}: starts INSIDE Ukgoth (599) at ${r.row != null ? sqName(r) : '?'}: its muster walk crosses 599 to the north door first`);
+    if (Number.isFinite(r.vigor) && r.vigor < MUSTER_FEED_VIGOR)
+      warnings.push(`${a}: vigor ${r.vigor} -- ${r.meals > 0 ? `eats at the muster (${r.meals} meal(s) carried)` : 'NO FOOD: under 80 a scratch on the road sends it to a wall'}`);
   }
   const N = fit.length;
   if (!N) refusals.push('no body is fit to go');
@@ -159,7 +193,8 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
   const order = orderSingleFile(fit.map(a => ({ agent: a, health: reads[a]?.health ?? 0, scarce: relics[a],
     pos: reads[a]?.room === OUTSIDE_CV && Number.isFinite(reads[a]?.x) ? reads[a] : null })), { head: door });
   // Stand squares.
-  const muster = assignSlots(musterCandidates(), N, { from: door, standable: standable?.muster ?? null });
+  if (!standable?.muster) warnings.push('no room-2 geometry: muster squares come from the fixed road list, unchecked against the floor');
+  const muster = musterSlots(N, standable?.muster ?? null);
   const queue = queueSlots(N, gate ?? ukgothGate());
   const box = assignSlots(boxCandidates(), N, { minGap: 1024, exclude: BOX_PATH, excludeRadius: 512, standable: standable?.box ?? null });
   for (const [what, s] of [['muster', muster], ['queue', queue], ['box', box]]) if (!s.ok) refusals.push(`${what}: ${s.why}`);
@@ -185,12 +220,34 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
            warnings, refusals, ok: !refusals.length, maxBodies, cycleMs, hourNow: gameHourAt(now, anchorMs) };
 }
 
-/** Stand squares checked against the baked map: floor under the square's centre (m59-ground). Null when no map. */
+/**
+ * WHERE A BODY CAN WALK TO, from every square it can arrive on: one flood of the mover's own edge test (m59-railcut
+ * `flood` with m59-ground `edgeOf`, the trace the mover enforces) from each landing, kept as lattice point sets.
+ * A point is standable only when EVERY flood reached its lattice point and its floor is within one step of the first
+ * landing's. "Is there floor" let the 9600 shelf above the road through (r19c2, r18c2, r19c3, 2026-12-04).
+ */
+export function reachableFrom(geo, landings, { lattice = 64 } = {}) {
+  return import('../m59-railcut.mjs').then(async ({ flood, MAX_STEP_HEIGHT }) => {
+    const { edgeOf, floorAt } = await import('../m59-ground.mjs');
+    const snap = v => Math.round(v / lattice) * lattice;
+    const seeds = landings.map(l => ({ x: snap(squareCentre(l).x), y: snap(squareCentre(l).y) }));
+    const sets = seeds.map(s => flood(s, { edge: edgeOf(geo), bounds: { w: geo.cols * 1024, h: geo.rows * 1024 }, lattice, cap: 2_000_000 }));
+    const base = floorAt(geo, seeds[0].x, seeds[0].y);
+    return p => {
+      const k = `${snap(p.x)},${snap(p.y)}`;
+      if (!sets.every(s => s.has(k))) return false;
+      const f = floorAt(geo, p.x, p.y);
+      return f != null && base != null && Math.abs(f - base) <= MAX_STEP_HEIGHT;
+    };
+  });
+}
+/** Stand squares checked against the baked map (m59-ground). Null when no map. */
 export async function geometryStandable() {
   try {
     const { roomGeometry, floorAt } = await import('../m59-ground.mjs');
-    const at = room => { const geo = roomGeometry(room); return geo ? p => floorAt(geo, p.x, p.y) != null : null; };
-    return { muster: at(OUTSIDE_CV), box: at(UKGOTH) };
+    const g2 = roomGeometry(OUTSIDE_CV), g599 = roomGeometry(UKGOTH);
+    return { muster: g2 ? await reachableFrom(g2, [LANDING_FROM_599, LANDING_FROM_38]) : null,
+             box: g599 ? p => floorAt(g599, p.x, p.y) != null : null };
   } catch { return null; }
 }
 
@@ -217,7 +274,9 @@ export async function readBody(call, agent) {
   const inv = await call('inventory', { agent }, 30_000).catch(() => null);
   const st = await call('status', { agent, brief: true }, 30_000).catch(() => null);
   return { room: p.room, row: p.row, col: p.col, x: p.x, y: p.y, health, survival: posture.survival,
-           relics: relicsIn(inv?.items), piloted: !!(st?.piloted?.by ?? st?.piloted === true) };
+           relics: relicsIn(inv?.items), piloted: !!(st?.piloted?.by ?? st?.piloted === true),
+           safeLegs: posture.safe_legs ?? null, vigor: vigorOf(st),
+           meals: inv?.items ? splitFood(inv.items).food.filter(f => !/^inky.?cap/i.test(f.name) && f.nutrition > 0).reduce((n, f) => n + Math.max(1, Number(f.amount) || 1), 0) : null };
 }
 
 // ------------------------------------------------------------------ the run
@@ -319,8 +378,9 @@ export function ukgothSpec(p, { node } = {}) {
   const minHealth = Number(p.minHealth ?? 0.6), cycleMs = Number(p.cycleMs ?? 25_000);
   const home = Number(p.home ?? 38);
   const nodeLib = () => node ?? import('./mana-node.mjs');
+  const relaxSafeLegs = !(p.relaxSafeLegs === false || p.relaxSafeLegs === 'false');
   return {
-    key, runId, agents, home, minHealth, marginMs: Number(p.marginMs ?? 60_000), maxLeadMs: Number(p.maxLeadMin ?? 45) * 60_000,
+    key, runId, agents, home, minHealth, relaxSafeLegs, marginMs: Number(p.marginMs ?? 60_000), maxLeadMs: Number(p.maxLeadMin ?? 45) * 60_000,
     deadline: { at: windowStart(p.window) },
     legs: ukgothLegs({ cycleMs }),
     // The trip's own planner replaces the generic order and slots, so the dry run and the run agree.
@@ -328,12 +388,12 @@ export function ukgothSpec(p, { node } = {}) {
       g.data.standableP ??= geometryStandable().then(x => { g.data.standable = x; });
       await g.data.standableP;
       const b = await readBody(ctx.call, ctx.agent);
-      return { relics: b.relics, scarce: b.relics, piloted: b.piloted, survival: b.survival };
+      return { relics: b.relics, scarce: b.relics, piloted: b.piloted, survival: b.survival, safeLegs: b.safeLegs, vigor: b.vigor, meals: b.meals };
     },
     order: (live, reads, g) => {
       const t = planUkgothTrip({ agents: live, reads, now: g.now(), anchorMs: readAnchorMs(), h0: windowStart(p.window),
         cycleMs, marginMs: Number(p.marginMs ?? 60_000), spares: Number(p.spares ?? 2), minHealth, accept: p.accept ?? '',
-        standable: g.data.standable ?? null });
+        standable: g.data.standable ?? null, relaxSafeLegs });
       g.data.trip = t; return t.order;
     },
     onPlan: async (g) => {
@@ -349,6 +409,7 @@ export function ukgothSpec(p, { node } = {}) {
       return { ok: true };
     },
     muster: { id: 'M', room: OUTSIDE_CV, slots: () => null, mover: 'walkTo', within: 0, estimate: { kind: 'fixed', ms: ESTIMATES.musterMs },
+              feed: { above: MUSTER_FEED_VIGOR },
               barrier: { min: 1, stragglers: 'drop', onTimeout: 'proceed' } },
     waypoints: [
       { id: 'A', room: UKGOTH, at: ENTRY, mover: 'travel', departGapMs: ESTIMATES.hopGapMs, estimate: ESTIMATES.hop },
@@ -428,6 +489,7 @@ export const script = {
     minHealth: { type: 'number', default: 0.6, describe: 'a body under this fraction drops out to the keeper' },
     accept: { type: 'string', default: '', describe: 'long_box_wait: allow more than 8 bodies' },
     expectedGame: { type: 'string', describe: 'host:port of the game server (remote fleets)' },
+    relaxSafeLegs: { type: 'string', default: 'true', describe: 'true: a body whose keeper has safe_legs.required in 599 walks with required:false for the trip (restored after); false: it is left out' },
     dry: { type: 'string', default: 'false', describe: 'true: read every body and print the plan; claims and moves nothing' },
   },
   async resolveAgents(p) {
@@ -438,8 +500,10 @@ export const script = {
     for (const a of agents) reads[a] = await readBody(call, a).catch(e => ({ error: e.message }));
     const t = planUkgothTrip({ agents, reads, anchorMs: readAnchorMs(), window: p.window, cycleMs: Number(p.cycleMs),
       marginMs: Number(p.marginMs), spares: Number(p.spares), minHealth: Number(p.minHealth), accept: p.accept,
-      standable: await geometryStandable() });
-    for (const a of agents) { const r = reads[a]; console.log(`  ${a.padEnd(8)} room ${r.room ?? '?'} ${r.row != null ? sqName(r) : '?'} hp ${r.health == null ? '?' : (r.health * 100).toFixed(0) + '%'} relics ${r.relics ?? '?'}${r.error ? ' ' + r.error : ''}`); }
+      standable: await geometryStandable(), relaxSafeLegs: !(p.relaxSafeLegs === false || p.relaxSafeLegs === 'false') });
+    for (const a of agents) { const r = reads[a]; console.log(`  ${a.padEnd(8)} room ${r.room ?? '?'} ${r.row != null ? sqName(r) : '?'} hp ${r.health == null ? '?' : (r.health * 100).toFixed(0) + '%'}` +
+      ` vigor ${r.vigor ?? '?'} meals ${r.meals ?? '?'} relics ${r.relics ?? '?'}` +
+      `${r.safeLegs?.required === true ? ' SAFE-LEGS-REQUIRED' : ''}${r.room === UKGOTH ? ' INSIDE-599' : ''}${r.error ? ' ' + r.error : ''}`); }
     console.log(formatUkgothPlan(t));
     const lead = t.plan.latestMusterAt - Date.now();
     if (lead > Number(p.maxLeadMin) * 60_000) console.log(`  note: start no earlier than ${utc(t.plan.latestMusterAt - Number(p.maxLeadMin) * 60_000)} (maxLeadMin ${p.maxLeadMin})`);

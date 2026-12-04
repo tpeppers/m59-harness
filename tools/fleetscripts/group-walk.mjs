@@ -8,7 +8,8 @@
 // The plan as JSON (the REPL form; a script composes richer ones with compileGroupWalk, below):
 //   { "key": "cv-to-tos", "home": 50, "deadline": {"at": "2026-12-04T08:00:00Z"} | {"gameHour": 0, "offsetMs": 5000},
 //     "marginMs": 60000, "minHealth": 0.6,
-//     "muster":    { "room": 2, "slots": ["r20c3","r20c5","r21c3"], "mover": "walkTo", "barrier": {"min": 1} },
+//     "muster":    { "room": 2, "slots": ["r20c5","r20c7","r20c9"], "mover": "walkTo", "barrier": {"min": 1},
+//                    "feed": {"above": 150} },
 //     "waypoints": [ { "id": "A", "room": 599, "mover": "travel", "departGapMs": 10000, "estimate": {"kind":"hop","p90Ms":22200} },
 //                    { "id": "B", "room": 599, "slots": "auto", "at": "r49c43", "mover": "fineCut",
 //                      "estimate": {"kind":"room","squares":98} } ] }
@@ -22,11 +23,15 @@
 //   * NEVER `cancel_movement` A HURT BODY. A body that drops out (health under the floor, a failed step, a straggler)
 //     is marked dropped -- which wakes every barrier, so it never stalls the group -- and is left to the keeper's
 //     survival layer, which this run never leases. Its tail only ever walks it home.
+// Never stand a body on a door or its arrival square: a muster `slots` list (or `exclude`) must leave the landing of
+// every door a group member can arrive by clear (the 2026-12-04 10:05Z run lost two bodies to that, plus a ledge).
+// A muster `standable(point)` is a REACHABILITY test from those landings, never "is there floor here".
 import { unlinkSync, mkdirSync, appendFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { walk, walkTo, crawlTo, verify, currentCallOrigin, healthFractionOf } from '../m59-fleetscript.mjs';
+import { walk, walkTo, crawlTo, verify, currentCallOrigin, healthFractionOf, splitFood } from '../m59-fleetscript.mjs';
+import { safeLegsFor } from '../m59-safelegs.mjs';
 import { asAgents } from '../m59-fleetlib.mjs';
 import { protocolToClient } from '../m59-finepos.mjs';
 import { nextGameHourStart, readAnchorMs } from '../m59-dayclock.mjs';
@@ -77,13 +82,77 @@ export async function readHealth(call, agent) {
   const st = await call('status', { agent, brief: true }, 30_000).catch(() => null);
   return healthFractionOf(st);
 }
+export const vigorOf = st => { const v = Number(st?.vigor?.value ?? st?.vitals?.vigor?.value); return Number.isFinite(v) ? v : null; };
+export async function readVigor(call, agent) {
+  return vigorOf(await call('status', { agent, brief: true }, 30_000).catch(() => null));
+}
 /** The orders a body walks in under, and the posture it is given back afterwards. */
 export async function readPosture(call, agent) {
   const st = await call('autopilot', { action: 'status', agent }, 30_000).catch(() => null);
   const pol = st?.policy ?? {};
   return { mode: st?.mode ?? null, farm_strategy: pol.farmStrategy ?? null, assigned_room: pol.assignedRoom ?? null,
            confine_rooms: Array.isArray(pol.confineRooms) ? pol.confineRooms : [], town_trips: pol.townTrips ?? null,
-           survival: pol.survivalEnabled ?? st?.survivalEnabled ?? st?.survival_enabled ?? null };
+           survival: pol.survivalEnabled ?? st?.survivalEnabled ?? st?.survival_enabled ?? null,
+           safe_legs: pol.safeLegs ?? null };
+}
+
+// ------------------------------------------------------------------ safe legs: a refusal, not a pause
+/**
+ * WILL THIS BODY'S KEEPER REFUSE TO CROSS ONE OF THESE ROOMS? `safe_legs.required: true` makes the keeper refuse any
+ * crossing of a safe-leg room it cannot plan as a chain of walls -- and from some squares it never can (a declared
+ * jump the fine-rail search cannot see; a corridor that does not reach the body). Fozzie (t12), 2026-12-04 10:05Z
+ * window: a leftover Island posture made 599 mandatory, every walk to room 2 and home to 101 was refused within a
+ * second for an hour, and the run read each refusal as a survival pause. Returns the refusal text, or null.
+ *   rooms: every room the trip's walks cross or stand in (the waypoints, and the road to the muster)
+ */
+export function safeLegsRefusal(policy, rooms = []) {
+  if (!policy || policy === false || policy.off === true || policy.required !== true) return null;
+  const hit = [...new Set(rooms.map(Number).filter(Number.isFinite))].filter(r => safeLegsFor(r, policy));
+  if (!hit.length) return null;
+  return `its keeper REQUIRES safe legs in room${hit.length > 1 ? 's' : ''} ${hit.join(', ')} (safe_legs.required=true), ` +
+    'and refuses every crossing it cannot plan as walls (safe_legs_required) -- set its safe_legs to null or required:false first';
+}
+/** Rooms on the road from `from` to `to` (the map's own route), or [] when the map cannot say. */
+export async function roadRooms(from, to) {
+  if (!Number.isFinite(Number(from)) || !Number.isFinite(Number(to)) || Number(from) === Number(to)) return [Number(from)].filter(Number.isFinite);
+  try {
+    const { loadMap, findPath } = await import('../m59-map.mjs');
+    const p = findPath(loadMap(), Number(from), Number(to));
+    return p?.found ? [Number(from), ...p.hops.map(h => Number(h.to))] : [Number(from)];
+  } catch { return [Number(from)]; }
+}
+
+// ------------------------------------------------------------------ vigor: fed at the muster, not rested on the road
+/**
+ * EAT WHERE THE BODY STANDS UNTIL VIGOR IS ABOVE `above`, or until `until`. Resting stops at 80 of 200, and a body
+ * that sets out near 80 crosses it within minutes of walking -- then any scratch is "hurt in a room that spawns
+ * monsters", and the keeper's wall rung cancels the group's walk (Piggy, t14, 2026-12-04 09:56:41Z, vigor 79). The
+ * biggest bite that cannot carry vigor past 200 (the server refuses those), never an inky cap; a bite that gains
+ * nothing is a full stomach, so it waits for room. Never fails the body: it reports what it managed.
+ */
+const NEVER_EAT = /^inky.?cap/i;
+export async function feedToVigor(ctx, { above = 150, until = Date.now() + 120_000, now = () => Date.now(),
+                                          sleep = ms => new Promise(r => setTimeout(r, ms)), fullWaitMs = 45_000 } = {}) {
+  const read = async () => vigorOf(await ctx.call('status', { agent: ctx.agent, brief: true }, 30_000).catch(() => null));
+  const v0 = await read();
+  let vigor = v0, meals = 0, why = 'time';
+  while (now() < until) {
+    if (vigor == null) { why = 'vigor unreadable'; break; }
+    if (vigor > above) { why = 'above target'; break; }
+    const inv = await ctx.call('inventory', { agent: ctx.agent }, 30_000).catch(() => null);
+    const food = splitFood(inv?.items ?? []).food.filter(f => !NEVER_EAT.test(f.name) && f.nutrition > 0);
+    if (!food.length) { why = 'no food'; break; }
+    const bite = food.filter(f => vigor + f.nutrition <= 200).sort((a, b) => b.nutrition - a.nutrition)[0];
+    if (!bite) { why = 'no bite fits under 200'; break; }
+    await ctx.call('act', { agent: ctx.agent, verb: 'eat', target: bite.name }, 30_000).catch(() => null);
+    await sleep(1500);
+    const after = await read();
+    if (after != null && after > vigor) { meals++; vigor = after; continue; }
+    if (now() + fullWaitMs >= until) { why = 'stomach full, no time to wait'; break; }
+    await sleep(fullWaitMs);
+    vigor = await read();
+  }
+  return { ok: true, vigor_before: v0, vigor, meals, stopped: why, fed: vigor != null && vigor > above };
 }
 
 // ------------------------------------------------------------------ the spec
@@ -113,6 +182,13 @@ export function normaliseSpec(spec) {
   if (spec.parallel === false) throw Error('a group walk cannot run with parallel:false: its barriers would deadlock');
   return { ...spec, agents, waypoints: wps, marginMs: spec.marginMs ?? 60_000, minHealth: spec.minHealth ?? 0.6,
            home: spec.home == null ? null : Number(spec.home) };
+}
+/** Every room the trip's walks touch: the road to the muster, each waypoint, and the road home. */
+export async function tripRooms(spec, startRoom) {
+  const wps = spec.waypoints ?? [];
+  const rooms = [...await roadRooms(startRoom, wps[0]?.room), ...wps.map(w => w.room)];
+  if (spec.home != null && wps.length) rooms.push(...await roadRooms(wps.at(-1).room, spec.home));
+  return [...new Set(rooms.filter(Number.isFinite))];
 }
 /** The legs the schedule is worked over: one per waypoint, the muster first. */
 export function scheduleLegs(spec) {
@@ -280,7 +356,21 @@ export function compileGroupWalk(rawSpec) {
       if (pos.room == null) refusal = 'no position from look';
       else if (health != null && health < spec.minHealth) refusal = `health ${(health * 100).toFixed(0)}% under the group floor`;
       else if (posture.survival === false) refusal = 'survival is switched off for this body';
-      else if (spec.check) { const c = await spec.check(ctx, g, g.data.reads[ctx.agent]); if (c && c.ok === false) refusal = c.why; }
+      else if (posture.safe_legs?.required === true) {
+        // A KEEPER THAT REQUIRES SAFE LEGS ON THIS TRIP'S ROAD IS RELAXED FOR THE TRIP, not dropped: the posture step
+        // below sets required:false (the default, and what every other body crossed 599 under) BEFORE anything
+        // walks, and the orders-back step puts the original back AFTER the walk home. The mover still plans safe legs
+        // first; it only stops refusing when no wall chain exists (Fozzie, 599 r4c63 -> r2c27: "no plan (detour)").
+        // `relaxSafeLegs: false`, or no posture step, keeps the refusal.
+        const legs = safeLegsRefusal(posture.safe_legs, await tripRooms(spec, pos.room));
+        if (legs && spec.posture !== false && spec.relaxSafeLegs !== false) {
+          ctx.state.groupRelaxSafeLegs = posture.safe_legs;
+          say(`${ctx.agent} ${legs.replace(/ -- set its .*$/, '')}: relaxed to required:false for this trip, restored after the walk home`);
+        } else refusal = legs;
+      }
+      if (!refusal && safeLegsFor(pos.room, posture.safe_legs ?? null))
+        say(`${ctx.agent} starts INSIDE a safe-leg room (${pos.room} at ${sqName(pos)}): its first walk is a crossing of that room`);
+      if (!refusal && spec.check) { const c = await spec.check(ctx, g, g.data.reads[ctx.agent]); if (c && c.ok === false) refusal = c.why; }
       if (refusal) return { ok: false, why: refusal };
       const b = await g.barrier('preflight', ctx.agent, { min: 1, deadlineAt: g.now() + 90_000, stragglers: 'drop', onTimeout: 'proceed' });
       if (b.verdict === 'abort') return { ok: false, why: b.why };
@@ -292,6 +382,7 @@ export function compileGroupWalk(rawSpec) {
     if (spec.posture !== false) out.push(gstep('posture', async (ctx) => {
       const during = { mode: 'survive', confine_rooms: [], town_trips: false,
         ...(spec.home ? { assigned_room: spec.home } : {}), ...(ctx.state.groupPosture?.farm_strategy ? { farm_strategy: null } : {}),
+        ...(ctx.state.groupRelaxSafeLegs ? { safe_legs: { ...ctx.state.groupRelaxSafeLegs, required: false } } : {}),
         ...(spec.posture?.during ?? {}) };
       const r = await ctx.call('autopilot', { action: 'start', agent: ctx.agent, ...during, why: `group-walk ${key}: walking with the group` }, 60_000)
         .catch(e => ({ error: e.message }));
@@ -324,7 +415,8 @@ export function compileGroupWalk(rawSpec) {
         else if (w.mover === 'crawl')
           out.push(crawlTo(st => sc(target(st)), st => sr(target(st)), { room: w.room, within: w.within ?? 0, bodyRetries: 8, deadlineMs: w.deadlineMs ?? 180_000 }));
         else if (w.mover === 'fineCut')
-          out.push(gstep(`${w.id}: fine cut`, async (ctx) => fineCutMover(ctx, w, target(ctx.state), { key, agents: spec.agents, names: spec.names })));
+          out.push(gstep(`${w.id}: fine cut`, async (ctx) => fineCutMover(ctx, w, target(ctx.state),
+            { key, agents: spec.agents, names: spec.names, timeoutMs: fineCutBudgetMs(w) })));
         else if (typeof w.mover === 'function')
           out.push(gstep(`${w.id}: move`, async (ctx, g) => w.mover(ctx, target(ctx.state), g)));
       }
@@ -340,6 +432,19 @@ export function compileGroupWalk(rawSpec) {
         g.arrive(w.id, ctx.agent);
         receipt(key, { agent: ctx.agent, at_waypoint: w.id, room: p.room, square: sqName(p) });
         return { ok: true, at: sqName(p) };
+      }));
+      // FED BEFORE THE NEXT LEG, while the group waits anyway: bounded by this leg's own end in the schedule, and never
+      // a reason to drop the body (a body that could not eat is still the keeper's to rest; it is said, not refused).
+      if (w.feed) out.push(gstep(`${w.id}: feed`, async (ctx, g) => {
+        const above = Number(w.feed.above ?? 150);
+        const end = g.data.plan?.legs?.[k]?.end ?? Infinity;
+        const until = Math.min(end - 15_000, g.now() + (Number(w.feed.maxMs) || 10 * 60_000));
+        if (!(until > g.now())) return { ok: true, skipped: 'no time to eat before the next leg' };
+        const r = await feedToVigor(ctx, { above, until, now: () => g.now(), sleep: ms => g.sleep(ms) });
+        if (r.meals || !r.fed) say(`${ctx.agent} vigor ${r.vigor_before ?? '?'} -> ${r.vigor ?? '?'} over ${r.meals} meal(s) (${r.stopped})` +
+          (r.fed ? '' : `: under ${above}, a scratch on the road sends it to a wall`));
+        receipt(key, { agent: ctx.agent, kind: 'feed', at_waypoint: w.id, ...r });
+        return { ok: true, ...r };
       }));
       if (w.barrier) out.push(gstep(`${w.id}: barrier`, async (ctx, g) => {
         const b = w.barrier;
@@ -375,6 +480,7 @@ export function compileGroupWalk(rawSpec) {
       const back = o.farm_strategy ? { mode: o.mode ?? 'farm', farm_strategy: o.farm_strategy }
         : { mode: o.mode ?? 'survive', assigned_room: spec.posture?.after?.assigned_room ?? spec.home ?? o.assigned_room, confine_rooms: o.confine_rooms ?? [] };
       if (o.town_trips != null) back.town_trips = o.town_trips;
+      if (ctx.state.groupRelaxSafeLegs) back.safe_legs = ctx.state.groupRelaxSafeLegs;
       const r = await ctx.call('autopilot', { action: 'start', agent: ctx.agent, ...back, ...(spec.posture?.after ?? {}), why: `group-walk ${key}: orders restored` }, 60_000)
         .catch(e => ({ error: e.message }));
       receipt(key, { agent: ctx.agent, kind: 'posture-restored', back, error: r?.error ?? null });
@@ -404,12 +510,44 @@ export const KEEPER_RECOVERY_REASONS = Object.freeze(['keeper_recovery_active', 
 /** The exact client point to walk to: a fine slot (a queue point on a rail) is kept, a bare square is its centre. */
 export const cutTargetOf = target => Number.isFinite(target?.x) && Number.isFinite(target?.y)
   ? { x: target.x, y: target.y } : squareCentre(target);
-export async function fineCutMover(ctx, w, target, { key, agents, names = null, timeoutMs = 240_000, recoveryPollMs = 5000,
+/**
+ * THE STAND-SQUARE WALK'S BUDGET, FROM THE LEG. A fixed 240 s was a quarter of what a dense cut needed at the rail
+ * walker's confirm-per-aim pace (t1/t13, 2026-12-04: 466 of 1692 aims in 230 s); the coalesced leg needs about a
+ * tenth of that, and the budget is 2.5x the leg's own estimate with 240 s as the floor. `w.walkTimeoutMs` overrides.
+ */
+export const FINE_CUT_MIN_MS = 240_000;
+export function fineCutBudgetMs(w) {
+  if (Number.isFinite(w?.walkTimeoutMs)) return w.walkTimeoutMs;
+  let est = 0; try { est = w?.estimate ? legEstimate(w.estimate) : 0; } catch { est = 0; }
+  return Math.max(FINE_CUT_MIN_MS, Math.round(2.5 * est));
+}
+/** A walk the KEEPER cancelled (shelter, play_dead, travel_guard, a wall rung): survival, so a pause, never a drop. */
+export const keeperCancelled = reply => reply?.cancelled === true &&
+  (reply.cancelled_by_origin?.source === 'keeper' || /^keeper:/.test(String(reply.cancelled_by_label ?? reply.cancelled_by ?? '')));
+/**
+ * COALESCE THE DENSE CUT the way the proven Ukgoth approach does (m59-ukgoth-node-route: same-height, stock-traceable
+ * chords only, never across a room exit's apron, at most 64-unit wire points). The rail walker confirms the server's
+ * position before EVERY aim, so a 1670-aim leg walks at round-trip speed, ~0.12 squares/s; the same leg coalesced
+ * is ~144 aims. A leg that cannot be coalesced is sent as it was.
+ */
+export async function coalesceCut(geo, room, leg, from) {
+  try {
+    const [{ coalesceCheckedRailLeg }, { roomExitSquares, loadMap }] = await Promise.all([import('../m59-rail-coalesce.mjs'), import('../m59-map.mjs')]);
+    const rooms = loadMap().rooms ?? {};
+    const avoid = roomExitSquares(rooms[room] ?? rooms[String(room)], { rows: geo.rows, cols: geo.cols, includeInland: true,
+      from: from && Number.isInteger(from.row) ? { row: from.row, col: from.col, confirmed: true } : null });
+    return coalesceCheckedRailLeg(geo, leg, { avoidSquares: avoid, maxDistance: 64 });
+  } catch { return leg; }
+}
+export async function fineCutMover(ctx, w, target, { key, agents, names = null, timeoutMs = FINE_CUT_MIN_MS, recoveryPollMs = 5000,
+                                                    maxSurvivalPauses = 6, plan: planner = null, geometry = null,
                                                     now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   if (!target) return { ok: false, why: 'no stand square' };
   const [{ roomGeometry }, { planFineCutWalk }] = await Promise.all([import('../m59-ground.mjs'), import('../m59-fine-cut-walk.mjs')]);
+  const geo = geometry ?? roomGeometry(w.room);
   const until = now() + timeoutMs;
   const at = cutTargetOf(target);
+  let pauses = 0;
   for (;;) {
     const p = await readPosition(ctx.call, ctx.agent);
     if (p.room !== w.room || !Number.isFinite(p.x)) return { ok: false, why: `not in room ${w.room} with a fine position` };
@@ -418,21 +556,37 @@ export async function fineCutMover(ctx, w, target, { key, agents, names = null, 
     if (dist(p, at) <= 128) return { ok: true, already: true };
     // THE FINE POINT, NOT THE SQUARE. Planning to {row,col} walked every body to the square's CENTRE, so queue slots
     // that share a square sent two bodies to one point -- the 06:05Z object_blocked again (review, 2026-12-04).
-    const plan = planFineCutWalk(roomGeometry(w.room), { x: p.x, y: p.y }, { row: target.row, col: target.col }, { room: w.room, at });
+    const plan = (planner ?? planFineCutWalk)(geo, { x: p.x, y: p.y }, { row: target.row, col: target.col }, { room: w.room, at });
     if (!plan.ok) return { ok: false, why: `no checked cut ${sqName(p)} -> ${sqName(target)}: ${plan.why}` };
+    const leg = await coalesceCut(geo, w.room, plan.route.legs[0], p);
     const characters = (names ? agents.map(a => names[a]).filter(Boolean) : []).slice(0, 25);
     const left = until - now();
     if (left < 15_000) return { ok: false, why: 'the stand-square walk ran out of time' };
     // The keeper's own walk budget sits UNDER this call's, so a walk the script gives up on is not still walking.
-    const reply = await ctx.keeper('walk_rail', { room: w.room, leg: plan.route.legs[0], origin: currentCallOrigin(),
+    const reply = await ctx.keeper('walk_rail', { room: w.room, leg, origin: currentCallOrigin(),
       bodyDetour: true, timeoutMs: left - 10_000,
       ...(characters.length ? { convoy: { key: `group:${key}`, characters } } : {}) }, left).catch(e => ({ arrived: false, reason: e.message }));
+    if (reply?.arrived) return { ok: true, via: plan.via, aims: leg.waypoints?.length ?? null, coalesced_from: leg.coalesced_from ?? null };
+    // THE KEEPER'S SURVIVAL TOOK THE BODY: a pause, not a drop. Piggy (t14), 2026-12-04 09:56:41Z: a wall rung
+    // ("hurt in a room that spawns monsters", vigor 79, 146/149 HP) cancelled the cut; three seconds later the keeper
+    // yielded the body back to the script, which had already dropped him. Wait, then RE-PLAN from wherever it rested.
+    // Nothing here ever cancels the keeper (never `cancel_movement` a hurt body); a re-issue the keeper is still
+    // mending through is refused by the keeper itself (keeper_recovery_active), which is waited out below.
+    if (keeperCancelled(reply)) {
+      if (++pauses <= maxSurvivalPauses && until - now() > recoveryPollMs + 15_000) { await sleep(recoveryPollMs); continue; }
+      return { ok: false, why: `the keeper's survival took the body ${pauses} time(s) and the walk ran out of ${pauses > maxSurvivalPauses ? 'pauses' : 'time'}`,
+               cancelled_by_origin: reply.cancelled_by_origin ?? null, cancelled_by_label: reply.cancelled_by_label ?? null };
+    }
     if (reply?.cancelled) return { ok: false, why: 'movement cancelled', cancelled_by: reply.cancelled_by ?? null,
       cancelled_by_origin: reply.cancelled_by_origin ?? null, cancelled_by_label: reply.cancelled_by_label ?? null };
-    if (reply?.arrived) return { ok: true, via: plan.via };
     // THE KEEPER IS MENDING THIS BODY: wait while the schedule allows, then walk on from wherever it rested. Dropping
     // a body because it sat down at 85% would cost the group a member the keeper was about to hand back.
     if (KEEPER_RECOVERY_REASONS.includes(reply?.reason) && until - now() > recoveryPollMs + 15_000) { await sleep(recoveryPollMs); continue; }
+    // THE WALK'S OWN CLOCK RAN OUT. `rail_wait_budget_exhausted` is the whole leg's deadline, not a wait for a rail or
+    // a convoy; with no body waits it means the walk was SLOW, and saying so keeps the next reader off traffic.
+    if (reply?.reason === 'rail_wait_budget_exhausted' && !(Number(reply.body_waits) > 0))
+      return { ok: false, why: `slow: the stand-square walk's ${Math.round(timeoutMs / 1000)} s budget ran out at aim ` +
+        `${reply.completed_aims ?? '?'}/${reply.total_aims ?? leg.waypoints?.length ?? '?'} with no body in the way (rail_wait_budget_exhausted)` };
     return { ok: false, why: reply?.reason ?? reply?.error ?? 'the checked cut did not arrive' };
   }
 }
@@ -489,8 +643,16 @@ export async function dryReport(spec, call, { now = Date.now(), nextHourStart = 
   const lines = [];
   for (const a of spec.agents) {
     const p = await readPosition(call, a); const h = await readHealth(call, a); const po = await readPosture(call, a);
+    const v = await readVigor(call, a);
+    const legs = po.safe_legs?.required === true ? safeLegsRefusal(po.safe_legs, await tripRooms(spec, p.room)) : null;
+    const relaxed = legs && spec.posture !== false && spec.relaxSafeLegs !== false;
     lines.push(`  ${a.padEnd(8)} room ${p.room ?? '?'} ${p.row != null ? sqName(p) : '?'}  hp ${h == null ? '?' : (h * 100).toFixed(0) + '%'}` +
-      `${po.survival === false ? '  SURVIVAL OFF (refused)' : ''}${h != null && h < spec.minHealth ? '  UNDER THE FLOOR (refused)' : ''}`);
+      `  vigor ${v ?? '?'}` +
+      `${po.survival === false ? '  SURVIVAL OFF (refused)' : ''}${h != null && h < spec.minHealth ? '  UNDER THE FLOOR (refused)' : ''}` +
+      `${legs ? (relaxed ? '  SAFE LEGS REQUIRED in a trip room: relaxed to required:false for the trip, restored after'
+                         : `  SAFE LEGS REQUIRED (refused): ${legs}`) : ''}` +
+      `${p.room != null && safeLegsFor(p.room, po.safe_legs ?? null) ? `  STARTS INSIDE SAFE-LEG ROOM ${p.room}` : ''}` +
+      `${v != null && v <= 100 ? `  LOW VIGOR (${spec.waypoints.some(w => w.feed) ? 'eats at the muster' : 'nothing feeds it: a scratch sends it to a wall'})` : ''}`);
   }
   const plan = planFor(spec, { now, nextHourStart });
   return [`group ${spec.key}: ${spec.agents.length} bodies`, ...lines, formatSchedule(plan, { agents: spec.agents }),

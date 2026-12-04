@@ -419,5 +419,29 @@ console.log('(c) a genuine terminal end still ends the walk, with its reason, an
   ok('death during a survival pause still ends the walk as a death', res.ok === false && /died/.test(res.why ?? ''), JSON.stringify(res));
 }
 
+console.log('a keeper POLICY refusal held as a suspended journey (safe_legs_required) is terminal, never waited on as survival');
+{
+  // Fozzie (t12), 2026-12-04: from 599 r4c63 every walk was refused in a second, stored as a suspended journey, and
+  // read as "the keeper PAUSED the walk ... for survival" for an hour (REPL log 391-433, 444-449, 474-476, 495).
+  const lbl = originLabel(FS);
+  const st = walkOrderState({ autopilot: { suspended_journey: { to: 713, ordered_by: lbl, trigger: 'safe_legs_required' } } }, { mine: FS, to: 713 });
+  ok('walkOrderState answers REFUSED for safe_legs_required', st.state === 'refused' && st.trigger === 'safe_legs_required', JSON.stringify(st));
+  const p = walkOrderState({ autopilot: { suspended_journey: { to: 713, ordered_by: lbl, trigger: 'rest at the safe wall' } } }, { mine: FS, to: 713 });
+  ok('a survival trigger is still a pause', p.state === 'paused', JSON.stringify(p));
+  const sent = fakeBroker({
+    room: () => 599,
+    phase: ({ travels, mine }) => travels.length
+      ? { autopilot: { suspended_journey: { to: 713, ordered_by: label(mine), trigger: 'safe_legs_required', attempts: 1 } } }
+      : {},
+  });
+  const logs = [], began = Date.now();
+  const r = await run(sent, { logs, survivalPauseMs: 60_000 });
+  const res = r.results?.t8 ?? {};
+  ok('the walk fails as a refusal, naming safe legs', res.ok === false && res.refused === 'safe_legs_required' && /REFUSED .*safe_legs/.test(res.why ?? ''), JSON.stringify(res));
+  ok('one travel only: a refusal is never re-issued', sent.filter(c => c.name === 'travel').length === 1, String(sent.filter(c => c.name === 'travel').length));
+  ok('and it is never logged as a survival pause', !logs.some(l => /PAUSED the walk/.test(l)), logs.join(' | '));
+  ok('fast: it does not spend the pause allowance', Date.now() - began < 5000, `${Date.now() - began}ms`);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

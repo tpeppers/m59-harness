@@ -2740,6 +2740,15 @@ async function compiledWalkInner(ctx, agent, to, { minHealth, despiteHazard = nu
         return { ok: false, terminal: true, taken_by: st.by, ...preemptedFields(),
                  why: `the walk to ${to} was ended by ${st.by}, not by the keeper: ${st.why} — ` +
                       'not re-issued, because that would override them' };
+      // A REFUSAL IS NOT A PAUSE. The keeper's policy refused the walk (safe_legs_required) and holds it suspended;
+      // its resume re-sends the same travel from the same square into the same refusal (Fozzie, 2026-12-04).
+      if (st.state === 'refused')
+        return { ok: false, terminal: true, refused: st.trigger, ...preemptedFields(),
+                 why: `the keeper REFUSED the walk to ${to} (${st.trigger}) — a policy refusal, not a survival ` +
+                      'pause: re-issuing repeats it. ' + (st.trigger === 'safe_legs_required'
+                        ? 'Its safe_legs.required makes a safe-leg room on this road impassable from where it stands; ' +
+                          'set safe_legs to null (or required:false) or walk it out by another door first'
+                        : 'Change the policy or the road first') };
       if (st.state === 'pack_blocked')
         return { ok: false, outcome: 'travel_pack_blocked', ...preemptedFields(),
                  why: `the walk to ${to} cannot resume unarmed with ${st.bulk_free}/${st.needs} free bulk — ` +
