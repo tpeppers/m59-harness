@@ -14,7 +14,9 @@ import { planUkgothTrip, formatUkgothPlan, boxCandidates, queueSlots, ukgothGate
          ukgothSpec, BOX_PATH, STONE, APPROACH_MAX_MS, LAST_SPEECH_BEFORE_END_MS, CANCEL_SAFE_HEALTH,
          SPEECH, SPEECH_GAP_MS, geometryStandable, relicsIn, script as ukgothScript, windowStart,
          musterSlots, DOOR_IN_ROOM_2, LANDING_FROM_599, LANDING_FROM_38, MUSTER_CLEAR_RADIUS, UKGOTH,
-         waitOutRecovery, recoveryOf, isRelic, LANE_BLOCK_RADIUS, CORE_RADIUS } from './fleetscripts/ukgoth-group-node.mjs';
+         waitOutRecovery, recoveryOf, isRelic, LANE_BLOCK_RADIUS, CORE_RADIUS, PRESS_LANES, pressCross } from './fleetscripts/ukgoth-group-node.mjs';
+import { RoomGeometry, applySectorHeights } from './m59-roo.mjs';
+import { loadMap } from './m59-map.mjs';
 import { planFineCutWalk } from './m59-fine-cut-walk.mjs';
 import { roomGeometry, reachability } from './m59-ground.mjs';
 import { splitFood } from './m59-fleetscript.mjs';
@@ -833,6 +835,46 @@ test('12-05 shared floor: a body staged within FLOOR_SHARE_MS of the last speech
   const r = await each({ agent: 'u2', call, state: {} }, g, { release: () => g.release('cross', 'u2'), requeue: async () => ({ ok: true }) });
   assert.equal(r.ok, true, r.why); assert.deepEqual(said, [], 'no speech: it crossed on the shared floor');
   assert.equal(g.data.relics.u1 + g.data.relics.u2, 0);
+});
+test('12-05 press lanes: each is blocked with the relic lift up, clear with it down, lands on the inner shelf, and keeps a body width from every other lane', () => {
+  const room = loadMap().rooms[599];
+  const mk = h => { const g = RoomGeometry.fromJSON(room.roo); if (h) applySectorHeights(g, [{ index: 63, floor: h }], { mask: new Uint8Array(g.rows * g.cols) }); return g; };
+  const up = mk(0), down = mk(5440);
+  const fits = (g, a, b) => { const t = g.traceFineMoveClient(a.x, a.y, b.x, b.y, { slide: false }); return t?.arrived === true && !t.blocked && dist(t, b) < 0.05; };
+  const fl = (g, q) => g.floorBaseAtClient(q.x, q.y, g.leafAtClient(q.x, q.y));
+  assert.ok(PRESS_LANES.length >= 6);
+  for (const [i, l] of PRESS_LANES.entries()) {
+    assert.equal(fits(up, l.start, l.land), false, `lane ${i} is open with the lift up`);
+    assert.equal(fits(down, l.start, l.land), true, `lane ${i} is shut with the lift down`);
+    assert.ok(Math.abs(fl(up, l.start) - 5280) <= 16, `lane ${i} starts on the plateau`);
+    assert.equal(fl(up, l.land), fl(down, l.land), `lane ${i} lands off the lift`);
+    for (const [j, m] of PRESS_LANES.entries()) if (j > i) {
+      assert.ok(dist(l.start, m.start) >= 560 && dist(l.land, m.land) >= 560, `lanes ${i},${j} too close`);
+    }
+  }
+});
+test('12-05 press: the whole line presses, ONE speech by the first relic holder, everybody walks through and approaches', async () => {
+  const c = virtualClock();
+  const agents = ['u1', 'u2', 'u3'];
+  const g = createGroupRun('press', agents, c); g.setOrder(agents);
+  for (const a of agents) { g.arrive('A', a); g.arrive('B', a); }
+  g.data.relics = { u1: 0, u2: 1, u3: 0 };
+  g.data.trip = { firstSpeechAt: c.now() + 5000 }; g.data.lastSpeechAt = c.now() + 10 * 60_000;
+  g.data.pressLane = Object.fromEntries(agents.map((a, i) => [a, PRESS_LANES[i]]));
+  let floorAt = Infinity; const said = [], pressed = [], approached = [];
+  const node = { checkNodeRequest: async () => true,
+    runSingleNode: async (ctx, o) => { approached.push([ctx.agent, o.mode]); return { ok: true, status: 'approached' }; } };
+  const ctxOf = agent => ({ agent,
+    call: async (tool, args) => { if (tool === 'say') { said.push(args.agent); floorAt = c.now(); return { ok: true }; } if (tool === 'status') return { hp: { value: 100, max: 100 } }; throw Error(tool); },
+    keeper: async (name, args) => { assert.equal(name, 'press'); pressed.push(agent);
+      while (c.now() < floorAt + 500) await c.sleep(150);   // grinding until the floor drops
+      return { arrived: true, status: 'pressed', tries: 40, steps: 6, refusals: { geometry_blocked: 34 } }; } });
+  const rs = await Promise.all(agents.map(a => pressCross(ctxOf(a), g, { p: { minHealth: 0.6 }, node })));
+  for (const r of rs) assert.equal(r.ok, true, r.why);
+  assert.deepEqual(said, ['u2'], 'one speech, by the relic holder');
+  assert.equal(g.data.relics.u2, 0);
+  assert.deepEqual(pressed.sort(), agents);
+  assert.deepEqual(approached.map(x => x[1]), ['approach', 'approach', 'approach']);
 });
 test('12-05 01:20Z t19: muster squares have a standable CORE and leave a LANE with every other square occupied', () => {
   const m = musterSlots(8, standable.muster);

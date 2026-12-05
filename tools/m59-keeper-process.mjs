@@ -2899,6 +2899,19 @@ const server = createServer(async (req, res) => {
             json(await asWalkOrder(args,'checked rail in room '+args.room,()=>walkCheckedRail(session,args)));
             return;
           }
+          // PRESS: straight at one point, no slide, no detour, retried until a gate opens (m59-press.mjs).
+          case 'press': {
+            if(args.origin?.source==='fleetscript'&&session.keeperRecoveryTravel){json({arrived:false,reason:'keeper_recovery_trip_active',trip_id:session.keeperRecoveryTravel.id});return;}
+            const recovery=currentSurvivalDecision(session),health=session.client?.vitals?.()?.health;
+            if(args.origin?.source==='fleetscript'&&health?.value<health?.max&&isActiveRecoveryDecision(recovery)){
+              json({arrived:false,reason:'keeper_recovery_active',decision_id:recovery.id});return;
+            }
+            const {pressFine}=await import('./m59-press.mjs');
+            json(await asWalkOrder(args,'press to '+args.x+','+args.y,()=>pressFine(session,{x:args.x,y:args.y,
+              maxMs:args.max_ms??args.maxMs,tickMs:args.tick_ms??args.tickMs,strideKod:args.stride_kod??args.strideKod,
+              arriveWithin:args.arrive_within??args.arriveWithin})));
+            return;
+          }
           case 'ice_node_route': {
             const recovery = currentSurvivalDecision(session);
             const health = session.client?.vitals?.()?.health;

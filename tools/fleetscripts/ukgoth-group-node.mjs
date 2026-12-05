@@ -29,11 +29,12 @@
 // crosser that fails has its run ended -- never left alive to cross on a later window and strand itself on the lift.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { walk, splitFood } from '../m59-fleetscript.mjs';
+import { walk, splitFood, currentCallOrigin } from '../m59-fleetscript.mjs';
+import { clientToProtocol } from '../m59-finepos.mjs';
 import { asAgents } from '../m59-fleetlib.mjs';
 import { readAnchorMs, nextGameHourStart, gameHourAt, GAME_HOUR_MS } from '../m59-dayclock.mjs';
 import { planSchedule, maxBodiesFor, legEstimate, orderSingleFile, assignSlots, railSlots, boxSquares, squareCentre,
-         dist, sqName, formatSchedule, utc, pacific, invocationId, MAX_GROUP } from '../m59-groupwalk.mjs';
+         dist, sqName, formatSchedule, utc, pacific, invocationId, MAX_GROUP, squareOf } from '../m59-groupwalk.mjs';
 import { fineRecoveryInterruption } from '../m59-fine-recovery-gate.mjs';
 import { isActiveRecoveryDecision } from '../m59-survival-decision.mjs';
 import { compileGroupWalk, readPosition, readHealth, readPosture, receipt, safeLegsRefusal, vigorOf, planShares, planFoodShares, foodStacks,
@@ -445,6 +446,89 @@ export async function crossOnce(ctx, g, { release, t, p, node, keeperState = kee
   return ok ? { ok: true, status: r.status } : { ok: false, why: `crossing ${r?.status}: ${r?.result?.reason ?? r?.failure ?? '?'}`, crossed: false, spoke };
 }
 
+/**
+ * PRESS LANES (operator, 2026-12-05: "line up everyone ... grind against the wall until it comes down"). Instead of the
+ * single-file relay over gate.stage, every body stands on its OWN plateau square and presses (keeper `press`, m59-press.mjs:
+ * straight steps, no slide, no detour) at its own landing on the inner shelf. One speech drops the floor for ~10 s and
+ * every body walks through at once. Computed offline from the 599 BSP with the relic lift (sector 63, server id 1) up
+ * (7040) and down (5440): each lane is blocked with the lift up and clear with it down, every landing joins the inner rail
+ * (same shelf, within 1024, a clear line), and no lane passes within 600 of another. Two columns of three, client units,
+ * listed leaders first: a follower starts 576 behind its leader on the same line and lands 576 short of it, so a column
+ * walks through together and nobody waits on the lift.
+ */
+export const PRESS_LANES = Object.freeze([
+  { start: { x: 44288, y: 49152 }, land: { x: 43292, y: 47110 } },
+  { start: { x: 44928, y: 49024 }, land: { x: 43876, y: 46867 } },
+  { start: { x: 44541, y: 49670 }, land: { x: 43545, y: 47628 } },
+  { start: { x: 45181, y: 49542 }, land: { x: 44128, y: 47385 } },
+  { start: { x: 44793, y: 50187 }, land: { x: 43797, y: 48145 } },
+  { start: { x: 45433, y: 50059 }, land: { x: 44381, y: 47902 } },
+]);
+/** One press's budget: the line forms, up to three speeches 17 s apart, the walk through. */
+export const PRESS_MS = 90_000;
+/** After the whole line is pressing, a moment for every body to close up against the gate before the speech. */
+export const PRESS_SETTLE_MS = 3000;
+/** The floor is down ~10 s after a speech: the caller waits this long before deciding whether to speak again. */
+export const PRESS_WALK_MS = 12_000;
+
+/** The body that says the line for the press: the first in file order holding a relic and inside 599. */
+export function pressCaller(g) {
+  return g.data.pressCaller ??= g.order.find(a => g.live().includes(a) && (g.data.relics?.[a] ?? 0) > 0 && g.has('A', a)) ?? null;
+}
+
+/** The caller's half: wait for the line, speak, and speak again (a relic each time) while anybody is still pressing. */
+export async function callPressFloors(ctx, g) {
+  const relics = g.data.relics;
+  const lineBy = Math.max(g.now(), g.data.trip.firstSpeechAt) + 20_000;
+  while (g.now() < lineBy && g.live().some(a => !g.data.pressing?.has(a))) await g.sleep(500);
+  await g.sleep(PRESS_SETTLE_MS);
+  for (let n = 0; n < 6; n++) {
+    const waiting = [...(g.data.pressing ?? [])].filter(a => g.live().includes(a) && !g.data.pressDone?.has(a));
+    if (!waiting.length) return { ok: true, speeches: n };
+    const speaker = relics[ctx.agent] > 0 ? ctx.agent
+      : g.live().filter(a => relics[a] > 0 && g.has('A', a)).sort((a, b) => relics[b] - relics[a])[0];
+    if (!speaker) { receipt(g.key, { agent: ctx.agent, kind: 'press-no-relic', waiting }); return { ok: false, why: 'no relic of Qor left in the group' }; }
+    if (g.now() > g.data.lastSpeechAt) return { ok: false, why: 'past the last useful speech before the hour' };
+    const pace = await g.paced('speech', SPEECH_GAP_MS);
+    if (!pace.ok) return { ok: false, why: pace.why };
+    const said = await ctx.call('say', { agent: speaker, text: SPEECH }, 30_000).catch(e => ({ error: e.message }));
+    if (said?.error) { receipt(g.key, { agent: ctx.agent, kind: 'press-speech-failed', speaker, error: said.error }); return { ok: false, why: said.error }; }
+    relics[speaker]--;
+    g.data.lastSpokeAt = g.now(); g.data.lastSpeaker = speaker;
+    receipt(g.key, { agent: ctx.agent, kind: 'speech', speaker, press: true, waiting });
+    await g.sleep(PRESS_WALK_MS);
+  }
+  return { ok: true };
+}
+
+/** ONE BODY'S PRESS: line up on its lane, press at its landing until the floor drops, then the approach to the box. */
+export async function pressCross(ctx, g, { p, node }) {
+  const lane = g.data.pressLane?.[ctx.agent];
+  if (!lane) return { ok: false, why: 'no press lane for this body' };
+  await node.checkNodeRequest(ctx, { node: 'ukgoth', mode: 'approach', expectedGame: p.expectedGame });
+  // The line: every live body on its press square, or the first speech time, whichever is first.
+  while (g.live().some(a => !g.has('B', a)) && g.now() < g.data.trip.firstSpeechAt) await g.sleep(1000);
+  if (!await healthyNow(ctx, Number(p.minHealth))) return { ok: false, why: 'hurt at the press line' };
+  const land = clientToProtocol(lane.land);
+  (g.data.pressing ??= new Set()).add(ctx.agent);
+  receipt(g.key, { agent: ctx.agent, kind: 'press-start', lane });
+  const callerP = ctx.agent === pressCaller(g) ? callPressFloors(ctx, g) : null;
+  const r = await ctx.keeper('press', { x: land.x, y: land.y, max_ms: PRESS_MS, origin: currentCallOrigin() }, PRESS_MS + 15_000)
+    .catch(e => ({ arrived: false, reason: e.message }));
+  (g.data.pressDone ??= new Set()).add(ctx.agent);
+  receipt(g.key, { agent: ctx.agent, kind: 'press', arrived: !!r?.arrived, reason: r?.reason ?? r?.error ?? null, tries: r?.tries, steps: r?.steps, refusals: r?.refusals, ms: r?.ms });
+  let out;
+  if (!r?.arrived) out = { ok: false, why: `press ${r?.reason ?? r?.error ?? 'did not arrive'}` };
+  else {
+    const a = await node.runSingleNode(ctx, { node: 'ukgoth', mode: 'approach', maxMs: APPROACH_MAX_MS });
+    const ok = !!a?.ok && ['approached', 'awaiting_mana_gate'].includes(a.status);
+    receipt(g.key, { agent: ctx.agent, kind: 'crossing', press: true, ok, status: a?.status, reason: a?.result?.reason ?? a?.failure ?? null });
+    out = ok ? { ok: true, status: a.status } : { ok: false, why: `approach ${a?.status}: ${a?.result?.reason ?? a?.failure ?? '?'}` };
+  }
+  if (callerP) await callerP;
+  return out;
+}
+
 /** How many approach refusals for the keeper's own recovery one body may take at its turn before it is a failure. */
 export const MAX_RECOVERY_REFUSALS = 6;
 /** How often a mending body is looked at again, and how many times it may go to the back of the line. */
@@ -496,6 +580,7 @@ export function ukgothSpec(p, { node, keeperState = keeperStateOf } = {}) {
   const home = Number(p.home ?? 38);
   const nodeLib = () => node ?? import('./mana-node.mjs');
   const relaxSafeLegs = !(p.relaxSafeLegs === false || p.relaxSafeLegs === 'false');
+  const press = p.press === true || p.press === 'true';
   return {
     key, runId, agents, home, minHealth, relaxSafeLegs, marginMs: Number(p.marginMs ?? 60_000), maxLeadMs: Number(p.maxLeadMin ?? 45) * 60_000,
     deadline: { at: windowStart(p.window) },
@@ -520,7 +605,10 @@ export function ukgothSpec(p, { node, keeperState = keeperStateOf } = {}) {
       g.data.relics = { ...t.relics };
       // The last useful speech: the crossing, the walk to the box square and the meld must all fit before hour 1.
       g.data.lastSpeechAt = t.windowEndsAt - LAST_SPEECH_BEFORE_END_MS;
-      for (const [wp, list] of [['M', t.slots.muster], ['B', t.slots.queue], ['C', t.slots.box]]) {
+      if (press && t.order.length > PRESS_LANES.length) return { ok: false, why: `press: ${PRESS_LANES.length} lanes for ${t.order.length} bodies` };
+      const pressSlots = PRESS_LANES.map(l => ({ ...l.start, ...squareOf(l.start) }));
+      if (press) g.data.pressLane = Object.fromEntries(t.order.map((a, i) => [a, PRESS_LANES[i]]));
+      for (const [wp, list] of [['M', t.slots.muster], ['B', press ? pressSlots : t.slots.queue], ['C', t.slots.box]]) {
         g.slots.set(wp, new Map(t.order.map((a, i) => [a, list[i]])));
       }
       return { ok: true };
@@ -539,7 +627,7 @@ export function ukgothSpec(p, { node, keeperState = keeperStateOf } = {}) {
     waypoints: [
       { id: 'A', room: UKGOTH, at: ENTRY, mover: 'travel', departGapMs: ESTIMATES.hopGapMs, estimate: ESTIMATES.hop },
       { id: 'B', room: UKGOTH, slots: () => null, mover: 'fineCut', within: 0, estimate: ESTIMATES.toPlateau, slackMs: ESTIMATES.plateauSlackMs,
-        action: { kind: 'serial', key: 'cross',
+        action: press ? { kind: 'all', run: async (ctx, g) => pressCross(ctx, g, { p: { ...p, minHealth }, node: await nodeLib() }) } : { kind: 'serial', key: 'cross',
           // First turn at the scheduled first speech; each later turn cycleMs after the one before it.
           // ...or AT ONCE while the last speech's floor is still down: the next body crosses on it (shared floor).
           notBefore: g => g.now() - (g.data.lastSpokeAt ?? -Infinity) <= FLOOR_SHARE_MS ? g.data.trip.firstSpeechAt
