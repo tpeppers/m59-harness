@@ -280,10 +280,13 @@ test('the trip refuses more than 8 without accept=long_box_wait, and never more 
   assert.equal(t.ok, false); assert.match(t.refusals.join(), /long_box_wait/);
   assert.ok(boxCandidates().length >= 20 && boxCandidates().length <= 21);
 });
-test('relics: fewer than one a body is refused; a body without one is given one at the muster (12-05), so it speaks for itself', () => {
+test('relics: none at all is refused; fewer than one a body plans a shared floor (12-05); a body without one is given one at the muster', () => {
   const a = agentsN(4);
+  const none = planUkgothTrip({ agents: a, reads: readsFor(a, 0), now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0 });
+  assert.equal(none.ok, false); assert.match(none.refusals.join(), /no relic of Qor in the group/);
+  // Operator 2026-12-05: "multiple people can cross on a single relic" -- 2 relics for 4 bodies is a plan with a warning.
   const short = planUkgothTrip({ agents: a, reads: { ...readsFor(a, 0), u1: { ...readsFor(a)['u1'], relics: 2 } }, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0 });
-  assert.equal(short.ok, false); assert.match(short.refusals.join(), /2 relic\(s\) of Qor for 4/);
+  assert.equal(short.ok, true, short.refusals.join()); assert.match(short.warnings.join(), /2 relic\(s\) for 4 bodies: 2 must cross on a floor/);
   const r = { ...readsFor(a, 0), u1: { ...readsFor(a)['u1'], relics: 3 }, u2: { ...readsFor(a)['u2'], relics: 1 } };
   const t = planUkgothTrip({ agents: a, reads: r, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0, spares: 0 });
   assert.equal(t.ok, true, t.refusals.join());
@@ -812,6 +815,24 @@ test('12-05 04:05Z the relay end to end: an approach refused keeper_recovery_act
   const r2 = await spec2.waypoints.find(w => w.id === 'B').action.each({ agent: 't12', call, state: {} }, g2,
     { release: () => g2.release('cross', 't12'), requeue: async () => ({ ok: true }) });
   assert.equal(r2.ok, true, r2.why); assert.ok(approaches >= 3 && approaches <= 7, `approaches ${approaches}`);
+});
+test('12-05 shared floor: a body staged within FLOOR_SHARE_MS of the last speech crosses on it, spending nothing', async () => {
+  const c = virtualClock(), gate = ukgothGate();
+  const pos = { x: gate.stage.x, y: gate.stage.y };
+  let approaches = 0;
+  const node = { checkNodeRequest: async () => true, runSingleNode: async () => { approaches++; await c.sleep(3000); pos.y = gate.clear.y; return { ok: true, status: 'approached' }; } };
+  const spec = ukgothSpec({ agents: 'u1,u2', window: 'next', cycleMs: 25000, minHealth: 0.6 }, { node, keeperState: async () => ({ hp: { value: 150, max: 150 }, autopilot_status: {} }) });
+  const each = spec.waypoints.find(w => w.id === 'B').action.each;
+  const said = [];
+  const call = async (tool, args) => { if (tool === 'look') { const s = squareOf(pos); return { room: { num: 599 }, you: { x: pos.x / 16 + 64, y: pos.y / 16 + 64, row: s.row, col: s.col } }; }
+    if (tool === 'status') return { hp: { value: 150, max: 150 } }; if (tool === 'say') { said.push(args.agent); return { ok: true }; } throw Error(tool); };
+  const g = createGroupRun('share', ['u1', 'u2'], c); g.setOrder(['u2', 'u1']); for (const a of ['u1', 'u2']) { g.arrive('A', a); g.arrive('B', a); }
+  g.data.relics = { u1: 0, u2: 0 }; g.data.lastSpeechAt = c.now() + 10 * 60_000; g.data.trip = { ...(g.data.trip ?? {}), firstSpeechAt: c.now() };
+  g.data.lastSpokeAt = c.now() - 1000; g.data.lastSpeaker = 'u9';   // somebody spoke a second ago: the floor is down
+  await g.turn('cross', 'u2', {});
+  const r = await each({ agent: 'u2', call, state: {} }, g, { release: () => g.release('cross', 'u2'), requeue: async () => ({ ok: true }) });
+  assert.equal(r.ok, true, r.why); assert.deepEqual(said, [], 'no speech: it crossed on the shared floor');
+  assert.equal(g.data.relics.u1 + g.data.relics.u2, 0);
 });
 test('12-05 01:20Z t19: muster squares have a standable CORE and leave a LANE with every other square occupied', () => {
   const m = musterSlots(8, standable.muster);

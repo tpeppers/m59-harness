@@ -62,6 +62,8 @@ export const BOX_SPAWNS = Object.freeze([{ row: 28, col: 63 }, { row: 25, col: 6
 export const BOX_ENTRY = { row: 29, col: 59 };
 export const SPEECH = 'Qor the Vile';
 export const SPEECH_GAP_MS = 17_000;     // the floor is fully back up ~16.3 s after a speech
+/** A body staged this soon after the last speech crosses on that speech's floor instead of spending a relic. */
+export const FLOOR_SHARE_MS = Number(process.env.M59_UKGOTH_FLOOR_SHARE_MS ?? 5000);
 export const STAGED_RADIUS = 48;         // the staged wait accepts a body within 48 client units of gate.stage
 export const DEFAULT_MAX_BODIES = 8;     // more waits up to ~10 minutes in the box; accept=long_box_wait
 /** A crosser has this long from the start of its turn to stand staged on the stage. */
@@ -199,10 +201,14 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
   }
   const N = fit.length;
   if (!N) refusals.push('no body is fit to go');
-  // Relics: one speech per crossing (today's code crosses one body per speech), plus spares for a retry.
+  // Relics. ONE SPEECH LOWERS THE FLOOR FOR EVERYBODY (operator 2026-12-05: "multiple people can cross on a single
+  // relic"): a body staged while the floor is still down crosses on the last speech (FLOOR_SHARE_MS), so fewer relics
+  // than bodies is a plan, not a refusal. At least one is needed; a body that finds the floor up and no relic left in
+  // the group ends its run and walks home like any other failed crossing.
   const relics = Object.fromEntries(fit.map(a => [a, Number(reads[a]?.relics) || 0]));
   const held = Object.values(relics).reduce((x, y) => x + y, 0);
-  if (Object.keys(reads).length && held < N) refusals.push(`${held} relic(s) of Qor for ${N} crossings: carry ${N - held} more, or run with ${Math.max(0, held)} bodies`);
+  if (Object.keys(reads).length && held < 1) refusals.push(`no relic of Qor in the group: at least one is needed to lower the floor`);
+  else if (Object.keys(reads).length && held < N) warnings.push(`${held} relic(s) for ${N} bodies: ${N - held} must cross on a floor another body's speech lowered (within ${FLOOR_SHARE_MS / 1000} s of it), or go home`);
   else if (Object.keys(reads).length && held < N + spares) warnings.push(`${held} relics for ${N} crossings: fewer than the ${spares} spare(s) a failed crossing would retry with`);
   // File order: health, relic holders spread through the file, nearest the room-2 door first when already there.
   const door = squareCentre(DOOR_IN_ROOM_2);
@@ -405,6 +411,11 @@ export async function crossOnce(ctx, g, { release, t, p, node, keeperState = kee
     if (since && g.now() - since >= 1500) break;
     await g.sleep(500);
   }
+  // THE FLOOR IS STILL DOWN from the last speech: cross on it, spend nothing. The floor drops for about 10 s per speech
+  // (i9.kod) and stage -> clear is one square, so a body staged within FLOOR_SHARE_MS of the speech has time to cross.
+  if (g.now() - (g.data.lastSpokeAt ?? -Infinity) <= FLOOR_SHARE_MS) {
+    receipt(g.key, { agent: ctx.agent, kind: 'shared-floor', speaker: g.data.lastSpeaker ?? null, ageMs: g.now() - g.data.lastSpokeAt, attempt: t });
+  } else {
   // The speech: this body if it carries a relic, else the carrier with the most to spare, >= 17 s after the last one.
   const live = g.live();
   // A speaker for somebody else must be IN 599 to be heard (it has reached A and not been dropped); most to spare first.
@@ -417,7 +428,9 @@ export async function crossOnce(ctx, g, { release, t, p, node, keeperState = kee
   const said = await ctx.call('say', { agent: speaker, text: SPEECH }, 30_000).catch(e => ({ error: e.message }));
   if (said?.error) return finish(`${speaker} could not speak: ${said.error}`);
   relics[speaker]--; spoke = true;
+  g.data.lastSpokeAt = g.now(); g.data.lastSpeaker = speaker;
   receipt(g.key, { agent: ctx.agent, kind: 'speech', speaker, attempt: t });
+  }
   // The next turn may begin once this body is past gate.clear (north of the stage line) or its run has ended.
   for (;;) {
     if (settled) break;
@@ -528,7 +541,9 @@ export function ukgothSpec(p, { node, keeperState = keeperStateOf } = {}) {
       { id: 'B', room: UKGOTH, slots: () => null, mover: 'fineCut', within: 0, estimate: ESTIMATES.toPlateau, slackMs: ESTIMATES.plateauSlackMs,
         action: { kind: 'serial', key: 'cross',
           // First turn at the scheduled first speech; each later turn cycleMs after the one before it.
-          notBefore: g => Math.max(g.data.trip.firstSpeechAt, ((g.turns.get('cross')?.startedAt.at(-1)?.at) ?? -Infinity) + cycleMs),
+          // ...or AT ONCE while the last speech's floor is still down: the next body crosses on it (shared floor).
+          notBefore: g => g.now() - (g.data.lastSpokeAt ?? -Infinity) <= FLOOR_SHARE_MS ? g.data.trip.firstSpeechAt
+            : Math.max(g.data.trip.firstSpeechAt, ((g.turns.get('cross')?.startedAt.at(-1)?.at) ?? -Infinity) + cycleMs),
           // A body that never reached its queue slot, a minute past its own turn, does not hold the line.
           lateAfter: (a, g) => !g.has('B', a) && g.now() > (g.data.trip.bodies.find(b => b.agent === a)?.turnAt ?? Infinity) + 60_000 ? 'never reached the plateau queue' : null,
           each: async (ctx, g, { release, requeue }) => {
@@ -599,7 +614,7 @@ export const script = {
   partialStart: { min: 1 },
   describe: 'Muster outside Castle Victoria, cross into Ukgoth single file, cross the relic floor one body per speech BEFORE hour 0, meld together at H0+5s, return home',
   recipe: { run: 'ukgoth-group-node agents=<a,b,...> [home=38] [window=next|<ISO>] [cycleMs=25000] [spares=2] [expectedGame=host:port] [dry=true]',
-    needs: ['one relic of Qor per body (a body without one is spoken for by a carrier on the plateau), plus spares for a retry',
+    needs: ['at least one relic of Qor: a body staged within FLOOR_SHARE_MS of a speech crosses on that floor; otherwise one per crossing (a carrier on the plateau speaks for a body without one)',
             'more than 8 bodies: accept=long_box_wait (up to ~10 min in the box with hour-0 Stone Trolls)',
             'start it within maxLeadMin (45) of the latest muster: dry=true prints that time'],
     notes: ['docs/m59-group-walk.md; touch substrate/group-walks/<key>.stop to send everyone home',
