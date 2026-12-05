@@ -720,6 +720,7 @@ export const script = {
     expectedGame: { type: 'string', describe: 'host:port of the game server (remote fleets)' },
     relaxSafeLegs: { type: 'string', default: 'true', describe: 'true: a body whose keeper has safe_legs.required in 599 walks with required:false for the trip (restored after); false: it is left out' },
     dry: { type: 'string', default: 'false', describe: 'true: read every body and print the plan; claims and moves nothing' },
+    press: { type: 'string', default: 'false', describe: 'true: every body presses at its own PRESS_LANES landing and crosses on one speech (keeper `press`), instead of the single-file relay' },
   },
   async resolveAgents(p) {
     const agents = asAgents(p.agents);
@@ -734,6 +735,8 @@ export const script = {
       ` vigor ${r.vigor ?? '?'} meals ${r.meals ?? '?'} relics ${r.relics ?? '?'}` +
       `${r.safeLegs?.required === true ? ' SAFE-LEGS-REQUIRED' : ''}${r.room === UKGOTH ? ' INSIDE-599' : ''}${r.error ? ' ' + r.error : ''}`); }
     console.log(formatUkgothPlan(t));
+    if (String(p.press) === 'true') console.log(t.order.length > PRESS_LANES.length ? `  PRESS: ${PRESS_LANES.length} lanes for ${t.order.length} bodies -- REFUSED` :
+      t.order.map((a, i) => `  press ${a.padEnd(6)} lane ${i}: from ${sqName(squareOf(PRESS_LANES[i].start))} to ${sqName(squareOf(PRESS_LANES[i].land))}`).join(String.fromCharCode(10)));
     const lead = t.plan.latestMusterAt - Date.now();
     if (lead > Number(p.maxLeadMin) * 60_000) console.log(`  note: start no earlier than ${utc(t.plan.latestMusterAt - Number(p.maxLeadMin) * 60_000)} (maxLeadMin ${p.maxLeadMin})`);
     console.log('  (dry: nothing was claimed or moved)');
