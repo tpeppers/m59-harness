@@ -15,7 +15,7 @@ and rail-book hashes. It opens no game connection. Exit1 indicates a failed
 positive/negative control or changed inputs; exit2 indicates explicitly
 unresolved/controller-only scope, rather than silently counting it as success.
 
-`m59-groupwalk-test.mjs` (31) pins the group walk ([docs/m59-group-walk.md](m59-group-walk.md)). It checks the
+`m59-groupwalk-test.mjs` (50) pins the group walk ([docs/m59-group-walk.md](m59-group-walk.md)). It checks the
 following. The game clock reads the 06:06:39Z receipt as hour 0, and hour 0 next begins at :05:40.6. The backward
 schedule is monotone, a late start is refused, and `maxBodiesFor` names the group that still fits. Stand squares
 are distinct, keep the minimum gap and avoid the stage, the stone and r28c59. A barrier with a dropped body
@@ -23,7 +23,12 @@ resolves, and stragglers are dropped or the barrier aborts. The relay is FIFO, s
 per crosser at least 17 s apart, and cancels and awaits a failed crosser's run before the next turn. The Ukgoth
 trip is planned for 1, 4, 10 and 20 bodies on the real rail book and map. A compiled walk driven by a fake runner
 drops a failed body without stalling the others and runs every tail, and the last tail forgets the run. Since
-the 2026-12-04 review it also pins: the mover walks to a queue slot's exact point (never two bodies to one square's
+the 2026-12-05 batch it also pins: both group scripts declare `partialStart`; the muster share (a relic each, spares
+spread, one verified stationary hand-over per recipient, the relay reading counts back; food from members with more
+than their own need and two meals, eaten after); a body the keeper is mending waits at its turn, at the back of the
+line while anyone is behind it, and an approach refused `keeper_recovery_active` spends no relic or attempt; muster
+squares have a standable core and leave a lane; a slotted stand square is walked then crawled, both optional, judged
+by the read-back. Since the 2026-12-04 review it also pins: the mover walks to a queue slot's exact point (never two bodies to one square's
 centre), with `bodyDetour`, a keeper budget under the call's and a keeper recovery waited out; a `.next` skip ends
 every body's wait; a stopped or finished run is never reused by the next invocation, and stale stop/skip files are
 ignored; a REPL plan without a key gives every body one group; `cancel_movement` needs the keeper's state, no

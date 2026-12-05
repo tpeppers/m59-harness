@@ -30,7 +30,7 @@ import { unlinkSync, mkdirSync, appendFileSync, readFileSync, statSync } from 'n
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { walk, walkTo, crawlTo, verify, currentCallOrigin, healthFractionOf, splitFood } from '../m59-fleetscript.mjs';
+import { walk, walkTo, crawlTo, verify, currentCallOrigin, healthFractionOf, splitFood, foodIn } from '../m59-fleetscript.mjs';
 import { safeLegsFor } from '../m59-safelegs.mjs';
 import { asAgents } from '../m59-fleetlib.mjs';
 import { protocolToClient } from '../m59-finepos.mjs';
@@ -153,6 +153,167 @@ export async function feedToVigor(ctx, { above = 150, until = Date.now() + 120_0
     vigor = await read();
   }
   return { ok: true, vigor_before: v0, vigor, meals, stopped: why, fed: vigor != null && vigor > above };
+}
+
+// ------------------------------------------------------------------ sharing inside the group
+/**
+ * WHO HANDS WHAT TO WHOM SO EVERY BODY CARRIES `each` (pure). `holdings` {agent: count}; `order` the bodies in file
+ * order (recipients served in it). With `balance` (the default) the spares are spread too, so no one body carries the
+ * group's margin: a body that drops takes only its own share with it (the 04:05Z run: t12 carried all 8 relics, hit
+ * keeper_recovery_active at his turn, and the two bodies behind him had none). A donor never goes under its target.
+ *   -> { moves: [{from, to, amount}], after: {agent: count}, short: [agents still under `each`] }
+ */
+export function planShares(holdings, { order = Object.keys(holdings), each = 1, balance = true } = {}) {
+  const have = Object.fromEntries(order.map(a => [a, Math.max(0, Math.floor(Number(holdings[a]) || 0))]));
+  const total = Object.values(have).reduce((x, y) => x + y, 0), n = Math.max(1, order.length);
+  const base = Math.floor(total / n), extra = total - base * order.length;
+  const target = Object.fromEntries(order.map((a, i) => [a, balance ? base + (i < extra ? 1 : 0) : each]));
+  const moves = [];
+  const give = (from, to, amount) => {
+    have[from] -= amount; have[to] += amount;
+    const m = moves.find(x => x.from === from && x.to === to);
+    if (m) m.amount += amount; else moves.push({ from, to, amount });
+  };
+  // 1. THE FLOOR: every body up to `each`, from whoever has the most above `each`.
+  for (const to of order) while (have[to] < each) {
+    const d = order.filter(x => x !== to && have[x] > each).sort((x, y) => have[y] - have[x])[0];
+    if (!d) break;
+    give(d, to, Math.min(each - have[to], have[d] - each));
+  }
+  // 2. THE SPARES, spread: up to each body's target, from whoever is furthest above both its target and `each`.
+  if (balance) for (const to of order) while (have[to] < target[to]) {
+    const over = x => have[x] - Math.max(target[x], each);
+    const d = order.filter(x => x !== to && over(x) > 0).sort((x, y) => over(y) - over(x))[0];
+    if (!d) break;
+    give(d, to, Math.min(target[to] - have[to], over(d)));
+  }
+  return { moves, after: have, short: order.filter(a => have[a] < each) };
+}
+/** Edible food in a pack, one row per stack WITH its id (foodIn keeps names only). Never an inky cap. */
+export function foodStacks(items = []) {
+  return (items ?? []).flatMap(i => { const f = foodIn([i])[0];
+    return f && f.nutrition > 0 && !NEVER_EAT.test(f.name) ? [{ id: i.id ?? null, name: f.name, nutrition: f.nutrition, amount: f.amount }] : []; });
+}
+/**
+ * WHO FEEDS WHOM AT THE MUSTER (pure). bodies: [{agent, vigor, food: foodStacks(...)}]. A body needs
+ * `above + 1 - vigor` nutrition; what it carries covers that first. A donor gives only what is
+ * beyond its own need and `keepMeals` meals, biggest bites first. Neediest (lowest vigor) first.
+ *   -> { moves: [{from, to, name, amount, nutrition}], short: [{agent, missing}] }
+ */
+export function planFoodShares(bodies, { above = 150, keepMeals = 2 } = {}) {
+  const sum = fs => fs.reduce((n, f) => n + f.nutrition * f.amount, 0);
+  const B = bodies.filter(b => Number.isFinite(b.vigor)).map(b => ({ ...b, food: (b.food ?? []).map(f => ({ ...f })) }));
+  const need = b => Math.max(0, above + 1 - b.vigor);
+  const spare = b => {
+    // What a donor can give: everything beyond its own need, keeping `keepMeals` of its biggest meals regardless.
+    const own = need(b); const stacks = [...b.food].sort((x, y) => y.nutrition - x.nutrition);
+    let kept = 0, keptN = 0; const give = [];
+    for (const f of stacks) {
+      let k = 0; while (k < f.amount && (keptN < keepMeals || kept < own)) { kept += f.nutrition; keptN++; k++; }
+      if (f.amount - k > 0) give.push({ ...f, amount: f.amount - k });
+    }
+    return give;
+  };
+  const moves = [], short = [];
+  for (const b of [...B].sort((x, y) => x.vigor - y.vigor)) {
+    let missing = need(b) - sum(b.food);
+    if (missing <= 0) continue;
+    for (const d of B.filter(x => x !== b).sort((x, y) => sum(spare(y)) - sum(spare(x)))) {
+      if (missing <= 0) break;
+      for (const f of spare(d).sort((x, y) => y.nutrition - x.nutrition)) {
+        if (missing <= 0) break;
+        const amount = Math.min(f.amount, Math.ceil(missing / f.nutrition));
+        if (!(amount > 0)) continue;
+        const src = d.food.find(x => x.name === f.name && x.id === f.id); src.amount -= amount;
+        const dst = b.food.find(x => x.name === f.name); if (dst) dst.amount += amount; else b.food.push({ ...f, id: null, amount });
+        moves.push({ from: d.agent, to: b.agent, name: f.name, amount, nutrition: f.nutrition });
+        missing -= amount * f.nutrition;
+      }
+    }
+    if (missing > 0) short.push({ agent: b.agent, missing });
+  }
+  return { moves, short };
+}
+/** Count what matches in a pack (stacks count by amount). */
+const countMatching = (items, match) => (items ?? []).filter(match).reduce((n, i) => n + Math.max(1, Number(i.amount) || 1), 0);
+/**
+ * ONE HAND-OVER BETWEEN TWO GROUP BODIES STANDING IN ONE ROOM, by id with its name and generation, nobody walking
+ * (stationary supply), and VERIFIED BY COUNT on both sides afterwards -- `supply`'s own reply is a claim.
+ *   match(item) -> bool picks the stacks; amount how many.
+ */
+export async function handOver(call, { from, to, match, amount, label = 'item', timeoutMs = 90_000 }) {
+  const inv = async a => call('inventory', { agent: a }, 30_000).catch(() => null);
+  const g0 = await inv(from), r0 = await inv(to);
+  if (!g0?.items || !r0?.items) return { ok: false, moved: 0, why: `could not read ${!g0?.items ? from : to}'s pack` };
+  const before = { from: countMatching(g0.items, match), to: countMatching(r0.items, match) };
+  const stacks = g0.items.filter(i => match(i) && Number(i.id) > 0).sort((a, b) => (Number(b.amount) || 1) - (Number(a.amount) || 1));
+  const what = []; let left = amount;
+  for (const s of stacks) { if (left <= 0) break; const n = Math.min(left, Math.max(1, Number(s.amount) || 1));
+    what.push({ id: Number(s.id), amount: n, name: String(s.name) }); left -= n; }
+  if (!what.length) return { ok: false, moved: 0, why: `${from} carries no ${label}` };
+  const reply = await call('supply', { from, to, what, who_travels: 'neither', stationary: true, no_dropoff: true,
+    ...(Number.isFinite(g0.ids_as_of) ? { ids_as_of: g0.ids_as_of } : {}) }, timeoutMs).catch(e => ({ error: e.message }));
+  const g1 = await inv(from), r1 = await inv(to);
+  const after = { from: g1?.items ? countMatching(g1.items, match) : null, to: r1?.items ? countMatching(r1.items, match) : null };
+  const moved = after.to == null ? 0 : Math.max(0, after.to - before.to);
+  const ok = moved >= Math.min(amount, before.from);
+  return { ok, moved, before, after, why: ok ? null : `${label} ${from} -> ${to}: ${moved} of ${amount} arrived` +
+    `${reply?.error || reply?.reason ? ` (${reply.error ?? reply.reason})` : ''}` };
+}
+/**
+ * THE SHARE AT A WAYPOINT, run once for the group (every body awaits the same promise). `w.share`:
+ *   { items: [{ label, match(item) -> bool, each = 1, balance = true }], food: { above = 150, keepMeals = 2 },
+ *     onShared(g, { counts }) }
+ * -> { byAgent: { agent: { [label]: count, food_received } }, counts: { label: {agent: n} }, moves: [...] }
+ */
+export async function shareAt(call, g, w, { until = Infinity, say = () => {}, key = g.key, readyWp = null } = {}) {
+  const here = () => g.live().filter(a => g.has(w.id, a));
+  // NOBODY IS TRADED WITH MID-MEAL: wait for every body here to finish eating its own food first (bounded).
+  if (readyWp) while (g.now() < until && !here().every(a => g.has(readyWp, a))) await g.sleep(1000);
+  const byAgent = {}, counts = {}, done = [];
+  const time = () => g.now() < until;
+  const inv = async a => (await call('inventory', { agent: a }, 30_000).catch(() => null))?.items ?? null;
+  for (const it of w.share.items ?? []) {
+    const bodies = g.order.filter(a => here().includes(a));
+    const holdings = {}; for (const a of bodies) { const items = await inv(a); holdings[a] = items ? countMatching(items, it.match) : 0; }
+    const plan = planShares(holdings, { order: bodies, each: it.each ?? 1, balance: it.balance !== false });
+    for (const m of plan.moves) {
+      if (!time()) { say(`share ${it.label}: out of time before ${m.from} -> ${m.to}`); break; }
+      if (!here().includes(m.from) || !here().includes(m.to)) continue;
+      const r = await handOver(call, { from: m.from, to: m.to, match: it.match, amount: m.amount, label: it.label });
+      done.push({ ...m, label: it.label, ok: r.ok, moved: r.moved, why: r.why });
+      receipt(key, { kind: 'share', label: it.label, from: m.from, to: m.to, amount: m.amount, moved: r.moved, ok: r.ok, why: r.why });
+      say(`share ${it.label}: ${m.from} -> ${m.to} x${m.amount}: ${r.ok ? 'verified' : r.why}`);
+    }
+    // THE COUNTS THE RELAY USES ARE READ BACK, never the plan's arithmetic.
+    counts[it.label] = {};
+    for (const a of bodies) { const items = await inv(a); counts[it.label][a] = items ? countMatching(items, it.match) : (holdings[a] ?? 0);
+      (byAgent[a] ??= {})[it.label] = counts[it.label][a]; }
+    const short = bodies.filter(a => counts[it.label][a] < (it.each ?? 1));
+    if (short.length) say(`share ${it.label}: still under ${it.each ?? 1}: ${short.join(', ')}`);
+  }
+  if (w.share.food && time()) {
+    const above = Number(w.share.food.above ?? 150);
+    const bodies = [];
+    for (const a of here()) {
+      const v = vigorOf(await call('status', { agent: a, brief: true }, 30_000).catch(() => null));
+      bodies.push({ agent: a, vigor: v, food: foodStacks(await inv(a) ?? []) });
+    }
+    const plan = planFoodShares(bodies, { above, keepMeals: w.share.food.keepMeals ?? 2 });
+    for (const m of plan.moves) {
+      if (!time()) { say(`share food: out of time before ${m.from} -> ${m.to}`); break; }
+      const match = i => String(i?.name ?? '').trim().toLowerCase() === m.name.toLowerCase();
+      const r = await handOver(call, { from: m.from, to: m.to, match, amount: m.amount, label: m.name });
+      (byAgent[m.to] ??= {}).food_received = (byAgent[m.to].food_received ?? 0) + r.moved;
+      done.push({ ...m, label: 'food', ok: r.ok, moved: r.moved, why: r.why });
+      receipt(key, { kind: 'share', label: 'food', ...m, moved: r.moved, ok: r.ok, why: r.why });
+      say(`share food: ${m.from} -> ${m.to} ${m.amount} ${m.name}: ${r.ok ? 'verified' : r.why}`);
+    }
+    for (const s of plan.short) say(`share food: ${s.agent} is still ${s.missing} nutrition short of ${above} (nobody has it to spare)`);
+  }
+  const out = { byAgent, counts, moves: done };
+  if (typeof w.share.onShared === 'function') { try { await w.share.onShared(g, out); } catch (e) { say(`share: onShared: ${e.message}`); } }
+  return out;
 }
 
 // ------------------------------------------------------------------ the spec
@@ -315,9 +476,12 @@ export function compileGroupWalk(rawSpec) {
       })];
       case 'serial': return [gstep(`${where}: serial`, async (ctx, g) => {
         const turnKey = a.key ?? where;
-        const t = await g.turn(turnKey, ctx.agent, { ready: a.ready ?? null, notBefore: a.notBefore ?? 0, lateAfter: a.lateAfter ?? null });
+        const opts = { ready: a.ready ?? null, notBefore: a.notBefore ?? 0, lateAfter: a.lateAfter ?? null };
+        const t = await g.turn(turnKey, ctx.agent, opts);
         if (!t.ok) return t;
-        try { return await a.each(ctx, g, { index: t.index, release: () => g.release(turnKey, ctx.agent) }); }
+        // `requeue()`: give the turn up unfinished, go to the back of the line, and resolve when it comes round again.
+        const requeue = async () => { g.requeue(turnKey, ctx.agent); return g.turn(turnKey, ctx.agent, opts); };
+        try { return await a.each(ctx, g, { index: t.index, release: () => g.release(turnKey, ctx.agent), requeue }); }
         finally { g.release(turnKey, ctx.agent); }
       })];
       case 'roles': return [gstep(`${where}: roles`, async (ctx, g) => {
@@ -410,8 +574,18 @@ export function compileGroupWalk(rawSpec) {
           (ctx.state.groupSlots ??= {})[w.id] = slotOf(g, w.id, ctx.agent) ?? w.at;
           return ctx.state.groupSlots[w.id] ? { ok: true, slot: sqName(ctx.state.groupSlots[w.id]) } : { ok: false, why: `no stand square at ${w.id}` };
         }));
-        if (w.mover === 'walkTo' || w.mover === 'travel')
-          out.push(walkTo(st => sc(target(st)), st => sr(target(st)), { room: w.room, within: w.within ?? 0, deadlineMs: w.deadlineMs ?? 180_000, why: `group ${key}: ${w.id} stand square` }));
+        if (w.mover === 'walkTo' || w.mover === 'travel') {
+          // WALK FOR THE DISTANCE, CRAWL FOR THE LAST SQUARES, AND LET THE READ-BACK JUDGE. `walk_to` plans on the
+          // coarse grid, and with bodies standing in the near lane it slid t19 into r20c12 -- the foot of the 9600
+          // shelf, one square short of r19c13 -- and failed "no movement at r20c12 across two attempts", dropping a
+          // body that was one square from its post (2026-12-05 01:20Z). Both moves are optional: the `arrived` step
+          // below (within + 1 square of the stand square, read from `look`) is the only verdict.
+          out.push(walkTo(st => sc(target(st)), st => sr(target(st)), { room: w.room, within: w.within ?? 0, deadlineMs: w.deadlineMs ?? 180_000,
+            why: `group ${key}: ${w.id} stand square`, ...(w.finishCrawl === false ? {} : { optional: true }) }));
+          if (w.finishCrawl !== false)
+            out.push(crawlTo(st => sc(target(st)), st => sr(target(st)), { room: w.room, within: w.within ?? 0, bodyRetries: 8,
+              deadlineMs: w.crawlDeadlineMs ?? 90_000, optional: true }));
+        }
         else if (w.mover === 'crawl')
           out.push(crawlTo(st => sc(target(st)), st => sr(target(st)), { room: w.room, within: w.within ?? 0, bodyRetries: 8, deadlineMs: w.deadlineMs ?? 180_000 }));
         else if (w.mover === 'fineCut')
@@ -439,11 +613,12 @@ export function compileGroupWalk(rawSpec) {
         const above = Number(w.feed.above ?? 150);
         const end = g.data.plan?.legs?.[k]?.end ?? Infinity;
         const until = Math.min(end - 15_000, g.now() + (Number(w.feed.maxMs) || 10 * 60_000));
-        if (!(until > g.now())) return { ok: true, skipped: 'no time to eat before the next leg' };
+        if (!(until > g.now())) { g.arrive(`${w.id}:fed`, ctx.agent); return { ok: true, skipped: 'no time to eat before the next leg' }; }
         const r = await feedToVigor(ctx, { above, until, now: () => g.now(), sleep: ms => g.sleep(ms) });
         if (r.meals || !r.fed) say(`${ctx.agent} vigor ${r.vigor_before ?? '?'} -> ${r.vigor ?? '?'} over ${r.meals} meal(s) (${r.stopped})` +
           (r.fed ? '' : `: under ${above}, a scratch on the road sends it to a wall`));
         receipt(key, { agent: ctx.agent, kind: 'feed', at_waypoint: w.id, ...r });
+        g.arrive(`${w.id}:fed`, ctx.agent);
         return { ok: true, ...r };
       }));
       if (w.barrier) out.push(gstep(`${w.id}: barrier`, async (ctx, g) => {
@@ -455,6 +630,30 @@ export function compileGroupWalk(rawSpec) {
         if (d.verdict === 'abort') { if (b.onTimeout !== 'proceed') g.stop(`barrier ${w.id}: ${d.why}`); return { ok: false, why: d.why }; }
         return { ok: !g.dropped.has(ctx.agent), why: g.dropped.get(ctx.agent) };
       }));
+      // SHARED OUT INSIDE THE GROUP, once, while everybody stands at this waypoint: items so each body carries its
+      // own (a relic each, not eight on one body that can drop), and food to the bodies that cannot feed themselves.
+      // Then those bodies eat. Never a reason to drop anybody; what could not be shared is said.
+      if (w.share) {
+        out.push(gstep(`${w.id}: share`, async (ctx, g) => {
+          const end = g.data.plan?.legs?.[k]?.end ?? Infinity;
+          const until = Math.min(end - 20_000, g.now() + (Number(w.share.maxMs) || 6 * 60_000));
+          const r = await (g.data[`share:${w.id}`] ??= shareAt(ctx.call, g, w, { until, say, key, readyWp: w.feed ? `${w.id}:fed` : null })
+            .catch(e => { say(`share at ${w.id} failed: ${e.message} -- carrying on with what each body holds`); return { byAgent: {}, counts: {}, moves: [], error: e.message }; }));
+          return { ok: true, ...(r.byAgent?.[ctx.agent] ?? {}) };
+        }));
+        if (w.share.food) out.push(gstep(`${w.id}: eat what was shared`, async (ctx, g) => {
+          const got = g.data[`share:${w.id}`] ? (await g.data[`share:${w.id}`]).byAgent?.[ctx.agent]?.food_received ?? 0 : 0;
+          if (!got) return { ok: true, skipped: 'received no food' };
+          const above = Number(w.share.food.above ?? 150);
+          const end = g.data.plan?.legs?.[k]?.end ?? Infinity;
+          const until = Math.min(end - 15_000, g.now() + 5 * 60_000);
+          if (!(until > g.now())) return { ok: true, skipped: 'no time to eat before the next leg' };
+          const r = await feedToVigor(ctx, { above, until, now: () => g.now(), sleep: ms => g.sleep(ms) });
+          say(`${ctx.agent} ate shared food: vigor ${r.vigor_before ?? '?'} -> ${r.vigor ?? '?'} over ${r.meals} meal(s) (${r.stopped})`);
+          receipt(key, { agent: ctx.agent, kind: 'feed-shared', at_waypoint: w.id, ...r });
+          return { ok: true, ...r };
+        }));
+      }
       out.push(...compileAction(w.action, agent, state, w.id));
       prevRoom = w.room;
     }
@@ -615,6 +814,8 @@ export function specFromParams(p) {
 
 export const script = {
   name: 'group-walk',
+  // A body another live job holds (or a person pilots) is left out by name, never a refusal of the whole group.
+  partialStart: { min: 1 },
   describe: 'Walk up to 20 characters through muster -> A -> B ... with a stand square each, single file, timed back from a deadline, barriers and straggler drops',
   recipe: { run: 'group-walk agents=<a,b,...> plan=<json | path.json> [dry=true]',
     notes: ['docs/m59-group-walk.md: the plan shape, the schedule rule and the two rules (one driver; never cancel a hurt body)',

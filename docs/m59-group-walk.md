@@ -179,6 +179,39 @@ to start (no earlier than `maxLeadMin` before the latest muster).
   `m59-ukgoth-node-route.mjs` (~10x fewer aims) and budgeted at 2.5x the leg estimate.
 - **Vigor near 80 sends a scratched body to a wall.** The muster now feeds each body above 150 (never an inky cap).
 
+**What the 2026-12-05 batch taught** (00:05Z melded 5 of 6; three later runs failed for operational reasons), each
+pinned in `m59-groupwalk-test.mjs` (and the partial start in `m59-fleetscript-test.mjs`):
+
+- **One busy body refused the whole group** (03:10Z: t2 held by a seven-minute-old `come-home` job). Both group
+  scripts declare `partialStart: { min: 1 }`: fleetScript's `liveStart` gate leaves a body another LIVE job holds, a
+  person pilots or an operator override names OUT, by name with its own reason (on the log, and `start_dropped` in the
+  result), and runs the rest while at least `min` remain. It narrows the runner's `agents` array in place, so the
+  group's own roster is the bodies that started. Unfit bodies (health, survival off, no position) were already left
+  out per body by the plan.
+- **One relic carrier was a single point of failure** (04:05Z: t12 carried all 8, dropped at his turn; t19 and hk5
+  had none). The muster now SHARES after its barrier, once for the group (`w.share`, `shareAt`): a relic each and the
+  spares spread (`planShares`; 8 over 5 bodies is 2,2,2,1,1, still one hand-over per recipient), by stationary
+  `supply` by id with its name and `ids_as_of`, nobody walking, VERIFIED BY COUNT on both sides. The relay's relic
+  counts are the read-back, never the plan. A speaker for somebody else must have reached 599.
+- **Food is shared too.** After every body has eaten its own (`M: feed`, unchanged), bodies still under vigor 150 get
+  food from members with more than their own need plus two meals (`planFoodShares`), then eat it (`M: eat what was
+  shared`). Nothing about a share ever drops a body; what could not be done is said.
+- **`keeper_recovery_active` at a body's turn is a wait, not a drop** (t12, 02:05Z and 04:05Z: a play-dead logoff on
+  the plateau about a minute before his turn -- `keeper-t12.log` "rejoin: logging off rather than dying" at 01:58:31Z
+  and 04:00:53Z -- then the healing session; he was at full health two minutes later with half the hour left). At its
+  turn a body the keeper is mending (`fineRecoveryInterruption` on its `/state`) goes to the BACK of the line while
+  anybody on the plateau is behind it (`g.requeue`, at most 3 times), else waits in place, every 5 s, only while one
+  more crossing still fits before the last useful speech. An approach refused `keeper_recovery_active` before any
+  speech spends no relic and no attempt. Nothing here cancels or moves the body.
+- **A muster slot one square away was a drop** (t19, 01:20Z: walking to r19c13 past bodies on r20c9 and r20c11,
+  `walk_to` slid him into r20c12 -- the foot of the 9600 shelf, 16 of 64 sampled points floor -- and failed "no
+  movement at r20c12 across two attempts"). The slot was reachable; the coarse-grid `walk_to` was the problem. A
+  slotted stand square is now walked (optional), then CRAWLED (optional, `crawl_to` asks the keeper what it can step
+  on), and only the `arrived` read-back (within one square) judges. Slot selection also requires a standable CORE
+  (every point within 192 of the centre) and a LANE: with a body on every chosen square (blocked disc 512), the two
+  landings stay joined and every square's rim is reached (`reachableFrom(...).lane`). Today's road slots pass both;
+  they are guards.
+
 **Follow-ups**, as separate `#movement` commits:
 
 - Bake an `entry.north` rail from r2c27 to `gate.before`, so leg B becomes a `walk_rail` with a stop index.

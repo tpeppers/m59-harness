@@ -177,7 +177,7 @@ export function orderSingleFile(bodies, { head = null, spreadScarce = true } = {
  * same floor component as the waypoint). Returns `{ ok, slots, short, why }`; `ok` only when `count` were found.
  */
 export function assignSlots(candidates, count, { minGap = MIN_OPEN_GAP, exclude = [], excludeRadius = BODY_RADIUS * 2,
-                                                  standable = null, from = null, farthestFirst = false } = {}) {
+                                                  standable = null, from = null, farthestFirst = false, fits = null } = {}) {
   let pts = candidates.map(toPointLoose);
   if (from) { const f = toPointLoose(from); pts = pts.map((p, i) => ({ p, i, d: dist(p, f) }))
     .sort((a, b) => (farthestFirst ? b.d - a.d : a.d - b.d) || a.i - b.i).map(x => x.p); }
@@ -187,6 +187,9 @@ export function assignSlots(candidates, count, { minGap = MIN_OPEN_GAP, exclude 
     if (ex.some(e => dist(e, p) < excludeRadius)) continue;
     if (slots.some(s => dist(s, p) < minGap)) continue;
     if (typeof standable === 'function' && !standable(p)) continue;
+    // A SET-LEVEL TEST LAST (the expensive one): may this point join the slots already chosen? The muster's lane
+    // check -- with a body on every chosen square, can every one of them still be walked to from every landing.
+    if (typeof fits === 'function' && !fits(slots, p)) continue;
     slots.push(p);
   }
   const ok = slots.length >= count;
@@ -278,6 +281,7 @@ export function formatSchedule(plan, { label = 'deadline', ref = plan.deadlineAt
  *                                  that happened to consume the file
  *   await g.turn(key, agent, opts) FIFO relay: resolves when it is this body's turn (`order` set by setOrder)
  *   g.release(key, agent)          the current turn-holder is clear; the next may start
+ *   g.requeue(key, agent)          the holder gives its turn up unfinished and goes to the back of the line
  *   await g.paced(key, gapMs)      reserve the next moment at least `gapMs` after the last one (a speech)
  */
 export function createGroupRun(key, agents, { now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)),
@@ -354,6 +358,17 @@ export function createGroupRun(key, agents, { now = () => Date.now(), sleep = ms
         }
         await wake(now() < nb ? nb - now() : pollMs);
       }
+    },
+    /**
+     * TO THE BACK OF THE LINE, NOT OUT OF IT: the holder gives the turn up without finishing it, and is moved behind
+     * every body still waiting, so the next may go while this one mends (t12 at his turn, keeper_recovery_active,
+     * 2026-12-05 02:05Z and 04:05Z). It waits its turn again with `turn`.
+     */
+    requeue(key, agent) {
+      const t = g.turns.get(key);
+      if (t && t.holder === agent) t.holder = null;
+      g.order = [...g.order.filter(a => a !== agent), agent]; g.note(agent, `requeued at ${key}`);
+      changed();
     },
     release(key, agent) {
       const t = g.turns.get(key); if (!t) return;

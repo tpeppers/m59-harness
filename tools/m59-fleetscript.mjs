@@ -1332,7 +1332,8 @@ export const UNSAFE_GUARANTEES = Object.freeze({
   liveStart: {
     what: 'every run starts from the world as it is: a body a PERSON is piloting is refused (or ' +
           'code-kicked, when the script declares `codeKick`, and read again after the kick), a body ' +
-          'another LIVE job holds is refused, a job whose owner is dead is taken over with its ' +
+          'another LIVE job holds is refused (or, when a group script declares `partialStart`, left out ' +
+          'by name while at least `min` bodies remain), a job whose owner is dead is taken over with its ' +
           'movement cancelled first, and the room each body stands in is read live (`look`) into ' +
           '`state.startRoom` -- never from the broker snapshot',
     since: '2026-11-01',
@@ -5297,6 +5298,26 @@ async function liveStartGate({ name, agents, fleet, codeKick, pollMs, log, warnM
   return { ok: true, tookOver: verdict.dead, cancelled };
 }
 
+/** `partialStart` -> the fewest bodies a run may start with, or null when the script did not declare one. */
+export function partialStartMin(partialStart) {
+  if (partialStart == null || partialStart === false) return null;
+  if (partialStart === true) return 1;
+  const n = Number(typeof partialStart === 'object' ? partialStart.min ?? 1 : partialStart);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+/**
+ * WHICH BODIES A REFUSED GATE NAMES, each with its own line of the refusal (the line that names it, else the whole
+ * refusal). Only bodies that are in `agents`; a refusal that names nobody (an unreadable override file) leaves nothing
+ * out, so it still refuses the run.
+ */
+export function leaveOut(gate, agents) {
+  const names = new Set(agents.map(String));
+  const lines = String(gate?.why ?? '').split(/\n/).map(l => l.replace(/^.*?refusing -- /, '').trim()).filter(Boolean);
+  const words = l => new Set(l.split(/[^\w]+/));
+  return [...new Set((gate?.contended ?? []).map(String))].filter(a => names.has(a)).map(a => ({
+    agent: a, why: lines.find(l => words(l).has(a)) ?? lines.join(' ') }));
+}
+
 // ---------------------------------------------------------------- the compiler
 //
 // `steps` may be an array, or a function of the agent so each courier can compute its own
@@ -5358,6 +5379,13 @@ export async function fleetScript({
   // (default 240 s). The kick releases the pilot claim, waits for the keeper to be in the world, and the pilot
   // state is then read AGAIN before step 0. Never implied by `unsafe`: kicking a person off is an act, not a waiver.
   codeKick = false,
+  // A PARTIAL START, DECLARED (guarantee `liveStart`). A body another LIVE job holds, a person pilots, or an operator
+  // override names is normally a refusal of the WHOLE run. `partialStart: { min: N }` (or `true`, min 1) leaves those
+  // bodies out instead -- each named on the log with the reason, and in the result as `start_dropped` -- and runs the
+  // rest when at least `min` remain. The caller's `agents` array is narrowed IN PLACE, so a script that reads its own
+  // group from its params (group-walk) sees only the bodies that started. The 2026-12-05 03:10Z Ukgoth group: t2 was
+  // held by a seven-minute-old come-home job and the other four bodies never left.
+  partialStart = null,
   // Widen which devnotes this errand is shown. The rooms it walks to are matched
   // automatically, so most tasks need nothing here; `{ tags, touches }` adds topics and
   // files on top of that.
@@ -5620,8 +5648,19 @@ They are driven by tools/m59-menagerie.mjs and ` +
   // and a session's runs meet only on the broker. So the broker is asked -- its pilot claims and its job board --
   // and a dead owner's row is taken over with its walk cancelled first. See m59-livestart.mjs for the rules.
   let liveTakeover = { tookOver: [], cancelled: new Set() };
+  const startDropped = [];
   if (!waived.has('liveStart')) {
-    const gate = await liveStartGate({ name, agents, fleet, codeKick, pollMs, log: onLog, warnMode: warn.mode });
+    let gate = await liveStartGate({ name, agents, fleet, codeKick, pollMs, log: onLog, warnMode: warn.mode });
+    const minStart = partialStartMin(partialStart);
+    while (!gate.ok && minStart != null) {
+      const out = leaveOut(gate, agents);
+      if (!out.length || agents.length - out.length < minStart) break;
+      for (const d of out) { startDropped.push(d); onLog(d.agent, `liveStart: left out of this run (partialStart) -- ${d.why}`); }
+      const keep = agents.filter(a => !out.some(d => d.agent === String(a)));
+      agents.splice(0, agents.length, ...keep);
+      onLog(`liveStart: going on with ${agents.length} of ${agents.length + out.length}: ${agents.join(', ')}`);
+      gate = await liveStartGate({ name, agents, fleet, codeKick, pollMs, log: onLog, warnMode: warn.mode });
+    }
     if (!gate.ok) {
       for (const line of String(gate.why).split(/\n/)) onLog(`REFUSING -- ${line}`);
       return { ok: false, refused: true, why: gate.why, contended: gate.contended ?? [],
@@ -6175,10 +6214,10 @@ They are driven by tools/m59-menagerie.mjs and ` +
   }
 
   const ok = agents.filter(a => results[a]?.ok).length;
-  ctx.log(`${name}: ${ok}/${agents.length} completed`);
+  ctx.log(`${name}: ${ok}/${agents.length} completed` + (startDropped.length ? ` (${startDropped.length} left out at the start: ${startDropped.map(d => d.agent).join(', ')})` : ''));
   await jobHandle?.end?.({ ok: ok > 0, result: `${ok}/${agents.length} completed` });
   ACTIVE_JOB_IDS.delete(jobHandle?.id);
-  return { ok: ok > 0, results };
+  return { ok: ok > 0, results, ...(startDropped.length ? { start_dropped: startDropped } : {}) };
 }
 export {estimatePlayer as estimatePlayerCombat} from './m59-player-evidence.mjs';
 export {readEvidence as readPlayerEvidence} from './m59-player-evidence-store.mjs';

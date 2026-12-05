@@ -335,6 +335,10 @@ export async function runNamed(name, params, { scripts, fleetScript, onLog = con
     // THE CODE KICK (guarantee `liveStart`): a body a person is piloting is refused unless the script declares that
     // taking it is its first act (`codeKick: true | { budgetMs }`), or the invocation says so (`codeKick=true`).
     codeKick: script.codeKick ?? (withDefaults.codeKick === true || withDefaults.codeKick === 'true'),
+    // A PARTIAL START (guarantee `liveStart`): a group script declares it, so one busy body is left out rather than
+    // refusing the group. fleetScript narrows `agents` IN PLACE -- the same array the steps closure above hands the
+    // script -- so the script's own group is the bodies that started.
+    partialStart: script.partialStart ?? null,
   });
   // Initialization scripts may hand standing work to a managed service only
   // AFTER the runner has cancelled its journeys and released every body/lock.

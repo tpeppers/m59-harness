@@ -9,11 +9,12 @@ import { planSchedule, maxBodiesFor, legEstimate, resolveDeadline, orderSingleFi
          stragglerDecision, createGroupRun, groupRun, invocationId, squareCentre, squareOf, dist, toPoint, formatSchedule, MIN_OPEN_GAP } from './m59-groupwalk.mjs';
 import { compileGroupWalk, normaliseSpec, specFromParams, defaultKey, stopFile, nextFile, stopRequestedFor, consumeNextFor,
          cutTargetOf, fineCutMover, LOG_DIR, script as groupScript, fineCutBudgetMs, FINE_CUT_MIN_MS, keeperCancelled,
-         feedToVigor, safeLegsRefusal, dryReport } from './fleetscripts/group-walk.mjs';
+         feedToVigor, safeLegsRefusal, dryReport, planShares, planFoodShares, foodStacks, handOver, shareAt } from './fleetscripts/group-walk.mjs';
 import { planUkgothTrip, formatUkgothPlan, boxCandidates, queueSlots, ukgothGate, crossOnce, cancelSafeFrom, relayReserveMs,
          ukgothSpec, BOX_PATH, STONE, APPROACH_MAX_MS, LAST_SPEECH_BEFORE_END_MS, CANCEL_SAFE_HEALTH,
          SPEECH, SPEECH_GAP_MS, geometryStandable, relicsIn, script as ukgothScript, windowStart,
-         musterSlots, DOOR_IN_ROOM_2, LANDING_FROM_599, LANDING_FROM_38, MUSTER_CLEAR_RADIUS, UKGOTH } from './fleetscripts/ukgoth-group-node.mjs';
+         musterSlots, DOOR_IN_ROOM_2, LANDING_FROM_599, LANDING_FROM_38, MUSTER_CLEAR_RADIUS, UKGOTH,
+         waitOutRecovery, recoveryOf, isRelic, LANE_BLOCK_RADIUS, CORE_RADIUS } from './fleetscripts/ukgoth-group-node.mjs';
 import { planFineCutWalk } from './m59-fine-cut-walk.mjs';
 import { roomGeometry, reachability } from './m59-ground.mjs';
 import { splitFood } from './m59-fleetscript.mjs';
@@ -279,7 +280,7 @@ test('the trip refuses more than 8 without accept=long_box_wait, and never more 
   assert.equal(t.ok, false); assert.match(t.refusals.join(), /long_box_wait/);
   assert.ok(boxCandidates().length >= 20 && boxCandidates().length <= 21);
 });
-test('relics: fewer than one a body is refused; a body without one is spoken for by a carrier', () => {
+test('relics: fewer than one a body is refused; a body without one is given one at the muster (12-05), so it speaks for itself', () => {
   const a = agentsN(4);
   const short = planUkgothTrip({ agents: a, reads: { ...readsFor(a, 0), u1: { ...readsFor(a)['u1'], relics: 2 } }, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0 });
   assert.equal(short.ok, false); assert.match(short.refusals.join(), /2 relic\(s\) of Qor for 4/);
@@ -287,7 +288,9 @@ test('relics: fewer than one a body is refused; a body without one is spoken for
   const t = planUkgothTrip({ agents: a, reads: r, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0, spares: 0 });
   assert.equal(t.ok, true, t.refusals.join());
   const spoken = Object.values(t.speakers); assert.ok(spoken.every(Boolean));
-  assert.equal(spoken.filter(s => s === 'u1').length, 3); assert.equal(spoken.filter(s => s === 'u2').length, 1);
+  assert.ok(t.order.every(x => t.speakers[x] === x), JSON.stringify(t.speakers));
+  assert.deepEqual(t.relicShare.moves.map(m => m.from), ['u1', 'u1']);
+  assert.ok(Object.values(t.relicShare.after).every(n => n === 1));
   assert.equal(relicsIn([{ name: 'relic of Qor' }, { name: 'Relic of Qor', amount: 2 }, { name: 'elderberry', amount: 9 }]), 3);
 });
 test('a late start is refused with the number that still fits; a hurt or survival-off body is left out by name', () => {
@@ -660,6 +663,192 @@ test('10:05Z vigor: the muster feeds a body to above its line, biggest bite unde
   assert.ok(ate.length >= 4, 'a bite that gained nothing was waited out and eaten again');
   const none = await feedToVigor({ agent: 'a', call: async t => t === 'status' ? { vigor: { value: 70 } } : { items: [] } }, { above: 150, now: c.now, sleep: c.sleep, until: c.now() + 60_000 });
   assert.equal(none.fed, false); assert.equal(none.stopped, 'no food'); assert.equal(none.ok, true, 'never a failure');
+});
+
+// ------------------------------------------------------------------ the 2026-12-05 batch: four operational failures
+test('12-05 03:10Z: both group scripts declare a partial start, so one busy body never refuses the group', () => {
+  assert.deepEqual(ukgothScript.partialStart, { min: 1 }); assert.deepEqual(groupScript.partialStart, { min: 1 });
+});
+test('12-05 04:05Z relics: a relic each, the spares spread, nobody donates below one; short bodies named', () => {
+  const order = ['t12', 'hk5', 't19', 't2', 't9'];
+  const r = planShares({ t12: 8, hk5: 0, t19: 0, t2: 0, t9: 0 }, { order });
+  assert.deepEqual(r.after, { t12: 2, hk5: 2, t19: 2, t2: 1, t9: 1 });
+  assert.equal(r.moves.length, 4, 'one hand-over per recipient (amounts merged)'); assert.ok(r.moves.every(m => m.from === 't12'));
+  assert.deepEqual(r.short, []);
+  const few = planShares({ a: 2, b: 0, c: 0 }, { order: ['a', 'b', 'c'] });
+  assert.deepEqual(few.after, { a: 1, b: 1, c: 0 }); assert.deepEqual(few.short, ['c']);
+  const flat = planShares({ a: 2, b: 1, c: 1 }, { order: ['a', 'b', 'c'] });
+  assert.deepEqual(flat.moves, [], 'everyone already has one and the spread is within one: nothing moves');
+  assert.deepEqual(planShares({ a: 1, b: 1, c: 3 }, { order: ['a', 'b', 'c'] }).after, { a: 2, b: 2, c: 1 }, 'a pile of spares is spread');
+  assert.equal(planShares({ a: 5, b: 0 }, { order: ['a', 'b'], balance: false }).after.b, 1);
+});
+test('12-05 04:05Z food: the hungry are fed from what others have to spare; a donor keeps its own need and two meals', () => {
+  const pie = { id: 9, name: 'meat pie', nutrition: 25 };
+  const r = planFoodShares([{ agent: 't12', vigor: 82, food: [] }, { agent: 't19', vigor: 81, food: [] },
+    { agent: 't2', vigor: 180, food: [{ ...pie, amount: 21 }] }], { above: 150 });
+  const to = a => r.moves.filter(m => m.to === a).reduce((n, m) => n + m.amount * m.nutrition, 0);
+  assert.ok(to('t12') >= 69 && to('t19') >= 70, JSON.stringify(r.moves)); assert.ok(r.moves.every(m => m.from === 't2'));
+  assert.deepEqual(r.short, []);
+  const poor = planFoodShares([{ agent: 'a', vigor: 80, food: [] }, { agent: 'b', vigor: 100, food: [{ ...pie, amount: 3 }] }], { above: 150 });
+  assert.equal(poor.moves.length, 0, 'b needs its own 3 pies'); assert.equal(poor.short[0].agent, 'a');
+  assert.deepEqual(foodStacks([{ id: 1, name: 'inky-cap mushroom', amount: 4 }, { id: 2, name: 'meat pie', amount: 2 }, { id: 3, name: 'sapphire' }]).map(f => f.id), [2]);
+});
+// A fake broker for hand-overs: packs per agent, `supply` moves what it is asked (or refuses), counts are read back.
+const fakePacks = (packs, { refuse = new Set() } = {}) => {
+  const sent = [];
+  const call = async (tool, args) => {
+    sent.push({ tool, ...args });
+    if (tool === 'inventory') return { items: (packs[args.agent] ?? []).map(i => ({ ...i })), ids_as_of: 7 };
+    if (tool === 'status') return { vigor: { value: packs[args.agent + ':vigor'] ?? 180 } };
+    if (tool === 'supply') {
+      if (refuse.has(args.to)) return { supplied: false, reason: 'receiver_full' };
+      for (const w of args.what) {
+        const src = packs[args.from].find(i => i.id === w.id); src.amount -= w.amount;
+        const dst = (packs[args.to] ??= []).find(i => i.name === src.name);
+        if (dst) dst.amount += w.amount; else packs[args.to].push({ id: 100 + sent.length, name: src.name, amount: w.amount });
+      }
+      packs[args.from] = packs[args.from].filter(i => i.amount > 0);
+      return { supplied: true };
+    }
+    throw Error('unexpected ' + tool);
+  };
+  return { call, sent };
+};
+test('12-05 hand-over: by id with its name and generation, nobody walks, verified by the receiver\'s count', async () => {
+  const { call, sent } = fakePacks({ a: [{ id: 5, name: 'relic of Qor', amount: 8 }], b: [] });
+  const r = await handOver(call, { from: 'a', to: 'b', match: isRelic, amount: 2, label: 'relic' });
+  assert.equal(r.ok, true, r.why); assert.equal(r.moved, 2);
+  const s = sent.find(x => x.tool === 'supply');
+  assert.deepEqual(s.what, [{ id: 5, amount: 2, name: 'relic of Qor' }]); assert.equal(s.who_travels, 'neither');
+  assert.equal(s.stationary, true); assert.equal(s.no_dropoff, true); assert.equal(s.ids_as_of, 7);
+  const bad = fakePacks({ a: [{ id: 5, name: 'relic of Qor', amount: 8 }], b: [] }, { refuse: new Set(['b']) });
+  const r2 = await handOver(bad.call, { from: 'a', to: 'b', match: isRelic, amount: 1, label: 'relic' });
+  assert.equal(r2.ok, false); assert.match(r2.why, /0 of 1 arrived.*receiver_full/);
+});
+test('12-05 the muster share: once for the group, relic counts READ BACK into the relay, food to the hungry, a failure never drops', async () => {
+  const c = virtualClock();
+  const packs = { t12: [{ id: 5, name: 'relic of Qor', amount: 8 }], t19: [], hk5: [], t2: [{ id: 9, name: 'meat pie', amount: 21 }],
+                  't12:vigor': 82, 't19:vigor': 81, 'hk5:vigor': 160, 't2:vigor': 180 };
+  const { call, sent } = fakePacks(packs, { refuse: new Set(['hk5']) });
+  const g = createGroupRun('share', ['t12', 'hk5', 't19', 't2'], c);
+  g.setOrder(['t12', 'hk5', 't19', 't2']); g.data.relics = { t12: 8, hk5: 0, t19: 0, t2: 0 };
+  for (const a of g.agents) { g.arrive('M', a); g.arrive('M:fed', a); }
+  const w = { id: 'M', share: { items: [{ label: 'relic of Qor', match: isRelic, each: 1 }], food: { above: 150 },
+    onShared: (gg, r) => { for (const [a, n] of Object.entries(r.counts['relic of Qor'])) gg.data.relics[a] = n; } } };
+  const lines = [];
+  const [r1, r2] = await Promise.all([g.data.s ??= shareAt(call, g, w, { say: l => lines.push(l), key: 'share-test' }), g.data.s]);
+  assert.equal(r1, r2, 'one share for the whole group');
+  assert.equal(sent.filter(x => x.tool === 'supply' && isRelic({ name: 'relic of Qor' }) && x.what[0].id === 5).length, 3, 'three relic hand-overs');
+  assert.deepEqual(g.data.relics, { t12: 4, hk5: 0, t19: 2, t2: 2 }, 'hk5 refused (full): the relay reads 0, not the plan\'s 2');
+  assert.ok(lines.some(l => /still under 1: hk5/.test(l)));
+  assert.ok(r1.byAgent.t12.food_received >= 3 && r1.byAgent.t19.food_received >= 3, JSON.stringify(r1.byAgent));
+  assert.ok(!g.dropped.size, 'a share never drops anybody');
+});
+test('12-05 the relay: requeue gives the turn up unfinished and puts the body at the back of the line', async () => {
+  const c = virtualClock();
+  const g = createGroupRun('rq', ['a', 'b', 'c'], c); g.setOrder(['a', 'b', 'c']);
+  const seen = [];
+  await Promise.all(['a', 'b', 'c'].map(async who => {
+    let t = await g.turn('x', who, {}); if (!t.ok) return;
+    if (who === 'a' && !seen.includes('a?')) { seen.push('a?'); g.requeue('x', 'a'); t = await g.turn('x', 'a', {}); }
+    seen.push(who); await c.sleep(1000); g.release('x', who);
+  }));
+  assert.deepEqual(seen, ['a?', 'b', 'c', 'a']);
+});
+test('12-05 02:05Z/04:05Z t12: a body the keeper is mending WAITS at its turn (back of the line while anyone waits), and is not dropped', async () => {
+  const c = virtualClock();
+  const mending = { hp: { value: 96, max: 150 }, autopilot_status: { survival_decisions: { current: { id: 'd1', source: 'keeper', status: 'active', kind: 'rest' } } } };
+  assert.equal(recoveryOf(mending), 'keeper_recovery_active'); assert.equal(recoveryOf({ hp: { value: 150, max: 150 } }), null);
+  assert.equal(recoveryOf(null), null);
+  const g = createGroupRun('mend', ['t12', 'hk5', 't19'], c); g.setOrder(['t12', 'hk5', 't19']);
+  g.data.lastSpeechAt = c.now() + 10 * 60_000;
+  for (const a of g.agents) g.arrive('B', a);
+  let healedAt = c.now() + 120_000;
+  const keeperState = async () => (c.now() < healedAt ? mending : { hp: { value: 150, max: 150 } });
+  const order = [];
+  await Promise.all(g.agents.map(async who => {
+    const opts = {};
+    const t = await g.turn('cross', who, opts); if (!t.ok) return;
+    const requeue = async () => { g.requeue('cross', who); return g.turn('cross', who, opts); };
+    const fit = who === 't12' ? await waitOutRecovery({ agent: who }, g, { requeue, cycleMs: 25_000, keeperState }) : { ok: true };
+    order.push([who, fit.ok, fit.requeues ?? 0]); await c.sleep(25_000); g.release('cross', who);
+  }));
+  assert.deepEqual(order.map(o => o[0]), ['hk5', 't19', 't12'], 't12 went to the back, the others crossed first');
+  const t12 = order.find(o => o[0] === 't12'); assert.equal(t12[1], true); assert.ok(t12[2] >= 1);
+  assert.ok(!g.dropped.has('t12'));
+  // ...and when the mending outlasts the hour, it is a failure with the reason, not a hang
+  const g2 = createGroupRun('mend2', ['x'], c); g2.setOrder(['x']); g2.data.lastSpeechAt = c.now() + 30_000; g2.arrive('B', 'x');
+  const r = await waitOutRecovery({ agent: 'x' }, g2, { cycleMs: 25_000, keeperState: async () => mending });
+  assert.equal(r.ok, false); assert.match(r.why, /outlasted the last useful speech/);
+});
+test('12-05 04:05Z the relay end to end: an approach refused keeper_recovery_active spends no relic and no attempt; the body crosses once mended', async () => {
+  const c = virtualClock(), gate = ukgothGate();
+  let mendedAt = c.now() + 40_000, approaches = 0;
+  const pos = { x: gate.stage.x, y: gate.stage.y };
+  const node = { checkNodeRequest: async () => true,
+    runSingleNode: async () => { approaches++;
+      if (c.now() < mendedAt) return { ok: false, status: 'refused', result: { reason: 'keeper_recovery_active' } };
+      return { ok: true, status: 'approached' }; } };
+  const spec = ukgothSpec({ agents: 't12', window: 'next', cycleMs: 25000, minHealth: 0.6 }, { node,
+    keeperState: async () => c.now() < mendedAt ? { hp: { value: 96, max: 150 }, autopilot_status: { survival_decisions: { current: { id: 'd', source: 'keeper', status: 'active' } } } }
+                                                : { hp: { value: 150, max: 150 }, autopilot_status: {} } });
+  const each = spec.waypoints.find(w => w.id === 'B').action.each;
+  const g = createGroupRun('e2e', ['t12'], c); g.setOrder(['t12']); g.arrive('B', 't12'); g.arrive('A', 't12');
+  g.data.relics = { t12: 2 }; g.data.lastSpeechAt = c.now() + 10 * 60_000;
+  const call = async (tool) => { if (tool === 'look') { const s = squareOf(pos); return { room: { num: 599 }, you: { x: pos.x / 16 + 64, y: pos.y / 16 + 64, row: s.row, col: s.col } }; }
+    if (tool === 'status') return { hp: { value: 150, max: 150 } }; throw Error(tool); };
+  const t = await g.turn('cross', 't12', {});
+  const r = await each({ agent: 't12', call, state: {} }, g, { release: () => g.release('cross', 't12'),
+    requeue: async () => { g.requeue('cross', 't12'); return g.turn('cross', 't12', {}); } });
+  assert.equal(t.ok, true); assert.equal(r.ok, true, r.why);
+  assert.equal(g.data.relics.t12, 2, 'no speech while mending: the approach ended staged-and-done before any say');
+  assert.ok(c.now() >= mendedAt, 'it waited for the mending'); assert.ok(approaches >= 1);
+  // the keeper's /state can lag its refusal: an approach refused keeper_recovery_active is retried, not an attempt
+  mendedAt = c.now() + 20_000; approaches = 0;
+  const spec2 = ukgothSpec({ agents: 't12', window: 'next', cycleMs: 25000, minHealth: 0.6 }, { node, keeperState: async () => ({ hp: { value: 150, max: 150 }, autopilot_status: {} }) });
+  const g2 = createGroupRun('e2e2', ['t12'], c); g2.setOrder(['t12']); g2.arrive('B', 't12');
+  g2.data.relics = { t12: 1 }; g2.data.lastSpeechAt = c.now() + 10 * 60_000;
+  await g2.turn('cross', 't12', {});
+  const r2 = await spec2.waypoints.find(w => w.id === 'B').action.each({ agent: 't12', call, state: {} }, g2,
+    { release: () => g2.release('cross', 't12'), requeue: async () => ({ ok: true }) });
+  assert.equal(r2.ok, true, r2.why); assert.ok(approaches >= 3 && approaches <= 7, `approaches ${approaches}`);
+});
+test('12-05 01:20Z t19: muster squares have a standable CORE and leave a LANE with every other square occupied', () => {
+  const m = musterSlots(8, standable.muster);
+  assert.equal(m.ok, true, m.why);
+  assert.ok(typeof standable.muster.core === 'function' && typeof standable.muster.lane === 'function');
+  for (const s of m.slots) assert.equal(standable.muster.core(s), true, `r${s.row}c${s.col} core`);
+  assert.equal(standable.muster.lane(m.slots.slice(0, -1), m.slots.at(-1)), true);
+  // the shelf's foot, where t19 stopped, is not a stand square at all
+  assert.equal(standable.muster.core(sq(20, 12)), false);
+  // a plug across the road is refused by the lane test: bodies shoulder to shoulder across it at col 10. Two bodies a
+  // square apart are NOT a plug (a body fits between them), which the test also pins.
+  const col10 = [17, 17.6, 18.2, 18.8, 19.4, 20.0, 20.6].map(r => ({ x: 9 * 1024 + 512, y: Math.round(r * 1024) }));
+  assert.equal(standable.muster.lane(col10.slice(0, -1), col10.at(-1)), false);
+  assert.equal(standable.muster.lane([sq(19, 10)], sq(20, 10)), true);
+  assert.ok(LANE_BLOCK_RADIUS > 256 && CORE_RADIUS >= 128);
+});
+test('12-05 01:20Z t19: a slotted stand square is walked, then CRAWLED, both optional; only the read-back judges', async () => {
+  const steps = await groupScript.steps({ agents: 'a,b', agent: 'a', minHealth: 0.6, plan: JSON.stringify({ key: 'k2', home: 50,
+    deadline: { at: '2026-12-04T08:00:00Z' }, muster: { room: 2, slots: ['r20c3', 'r20c5'] }, waypoints: [] }) });
+  const i = steps.findIndex(s => s.do === 'walk_to');
+  assert.equal(steps[i].optional, true); assert.equal(steps[i + 1].do, 'crawl_to'); assert.equal(steps[i + 1].optional, true);
+  assert.match(steps[i + 2].label ?? '', /arrived/);
+  const u = await ukgothScript.steps({ agents: 'u1,u2', agent: 'u1', home: 38, window: 'next', cycleMs: 25000, minHealth: 0.6 });
+  const labels = u.map(s => s.label ?? s.do);
+  const at = l => labels.findIndex(x => typeof x === 'string' && x.startsWith(l));
+  assert.ok(at('M: barrier') < at('M: share') && at('M: share') < at('M: eat what was shared') && at('M: eat what was shared') < at('A: depart'), labels.join(' | '));
+});
+test('12-05 dry run: the plan prints the relic share and the food share', () => {
+  const a = ['t12', 't19', 'hk5', 't2', 't9'];
+  const reads = Object.fromEntries(a.map((x, i) => [x, { room: 101, row: 10, col: 10, health: 1 - i * 0.01, survival: true, relics: x === 't12' ? 8 : 0,
+    vigor: x === 't2' ? 190 : 82, food: x === 't2' ? [{ id: 9, name: 'meat pie', nutrition: 25, amount: 21 }] : [] }]));
+  const t = planUkgothTrip({ agents: a, reads, now: H0 - 30 * 60_000, anchorMs: ANCHOR, h0: H0, standable });
+  assert.equal(t.ok, true, t.refusals.join());
+  const txt = formatUkgothPlan(t);
+  assert.match(txt, /relic share at the muster: t12->\w+ x\d/); assert.match(txt, /food share at the muster.*t2->\w+ \d+ meat pie/);
+  for (const b of t.bodies) { assert.ok(b.relicsAfter >= 1); assert.equal(b.speaker, b.agent, 'after the share everyone speaks for itself'); }
+  assert.match(txt, /8->2/);
 });
 
 for (const [name, fn] of tests) {

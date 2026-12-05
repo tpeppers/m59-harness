@@ -36,7 +36,8 @@ import { planSchedule, maxBodiesFor, legEstimate, orderSingleFile, assignSlots, 
          dist, sqName, formatSchedule, utc, pacific, invocationId, MAX_GROUP } from '../m59-groupwalk.mjs';
 import { fineRecoveryInterruption } from '../m59-fine-recovery-gate.mjs';
 import { isActiveRecoveryDecision } from '../m59-survival-decision.mjs';
-import { compileGroupWalk, readPosition, readHealth, readPosture, receipt, safeLegsRefusal, vigorOf } from './group-walk.mjs';
+import { compileGroupWalk, readPosition, readHealth, readPosture, receipt, safeLegsRefusal, vigorOf, planShares, planFoodShares, foodStacks,
+         KEEPER_RECOVERY_REASONS } from './group-walk.mjs';
 
 export const UKGOTH = 599, OUTSIDE_CV = 2, OUTLET_ROOM = 589;
 export const ENTRY = { row: 2, col: 27 };            // where the hop from room 2 lands
@@ -94,7 +95,7 @@ export function ukgothGate() {
   RAILS ??= JSON.parse(readFileSync(`${ROOT}substrate/m59-ukgoth-node-rails.json`, 'utf8'));
   return RAILS.gate;
 }
-const isRelic = i => /relic of qor/i.test(String(i?.name ?? ''));
+export const isRelic = i => /relic of qor/i.test(String(i?.name ?? ''));
 export const relicsIn = items => (items ?? []).filter(isRelic).reduce((n, i) => n + Math.max(1, Number(i.amount) || 1), 0);
 const inBox = p => p && p.room === UKGOTH && Math.abs(p.row - STONE.row) <= BOX.within && Math.abs(p.col - STONE.col) <= BOX.within;
 
@@ -113,10 +114,27 @@ export const MUSTER_ROAD_FALLBACK = Object.freeze([
   { row: 20, col: 5 }, { row: 20, col: 7 }, { row: 20, col: 9 }, { row: 20, col: 11 }, { row: 19, col: 13 },
   { row: 17, col: 13 }, { row: 16, col: 15 }, { row: 14, col: 16 }, { row: 12, col: 16 }, { row: 12, col: 18 }]);
 /** The muster slot assignment, as the plan makes it (pure; `standable` from musterStandable or null). */
-export function musterSlots(count, standable = null) {
-  return assignSlots(standable ? musterCandidates() : MUSTER_ROAD_FALLBACK, count, { from: squareCentre(DOOR_IN_ROOM_2), minGap: MUSTER_GAP,
-    exclude: [DOOR_IN_ROOM_2, LANDING_FROM_599], excludeRadius: MUSTER_CLEAR_RADIUS, standable });
+export function musterSlots(count, standable = null, { lane = null } = {}) {
+  // `standable` may be the reachability object geometryStandable makes ({ core, lane }) or a bare point test.
+  const core = standable?.core ?? (typeof standable === 'function' ? standable : null);
+  const fits = lane ?? standable?.lane ?? null;
+  return assignSlots(core ? musterCandidates() : MUSTER_ROAD_FALLBACK, count, { from: squareCentre(DOOR_IN_ROOM_2), minGap: MUSTER_GAP,
+    exclude: [DOOR_IN_ROOM_2, LANDING_FROM_599], excludeRadius: MUSTER_CLEAR_RADIUS, standable: core, fits });
 }
+/**
+ * A MUSTER SQUARE A BODY CAN STAND IN THE MIDDLE OF, not on the corner of a shelf: every lattice point within
+ * CORE_RADIUS of its centre is reachable. A guard: r19c13 and r20c11 are 48 of 64 sampled points floor (a shelf
+ * corner) but their cores are clear, and they pass. t19's stall (2026-12-05 01:20Z) was at r20c12, the shelf's foot
+ * (16 of 64, no core), where the coarse-grid `walk_to` slid him on the way to r19c13; the walk-then-crawl in
+ * group-walk is that fix, this keeps a slot from ever being such a square.
+ */
+export const CORE_RADIUS = 192;
+/**
+ * A STANDING BODY'S BLOCKED DISC, for the lane check: a walker's centre is kept this far from a standing body's centre
+ * -- two body radii (PLAYER_RADIUS 248), rounded up. Conservative on purpose: the client slides past closer than
+ * that, but a lane the planner needs a slide for is the lane t19 stalled in.
+ */
+export const LANE_BLOCK_RADIUS = 512;
 /** Box squares: off the path, the deepest from the entry first, the troll spawns last. */
 export function boxCandidates() {
   const off = s => !BOX_PATH.some(p => p.row === s.row && p.col === s.col);
@@ -178,8 +196,6 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
     fit.push(a);
     if (legs) warnings.push(`${a}: safe_legs.required=true in 599 -- relaxed to required:false for this trip (restored after the walk home)`);
     if (r.room === UKGOTH) warnings.push(`${a}: starts INSIDE Ukgoth (599) at ${r.row != null ? sqName(r) : '?'}: its muster walk crosses 599 to the north door first`);
-    if (Number.isFinite(r.vigor) && r.vigor < MUSTER_FEED_VIGOR)
-      warnings.push(`${a}: vigor ${r.vigor} -- ${r.meals > 0 ? `eats at the muster (${r.meals} meal(s) carried)` : 'NO FOOD: under 80 a scratch on the road sends it to a wall'}`);
   }
   const N = fit.length;
   if (!N) refusals.push('no body is fit to go');
@@ -192,14 +208,28 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
   const door = squareCentre(DOOR_IN_ROOM_2);
   const order = orderSingleFile(fit.map(a => ({ agent: a, health: reads[a]?.health ?? 0, scarce: relics[a],
     pos: reads[a]?.room === OUTSIDE_CV && Number.isFinite(reads[a]?.x) ? reads[a] : null })), { head: door });
+  // THE SHARE AT THE MUSTER (the run does the same with verified hand-overs and re-reads the counts): a relic each and
+  // the spares spread, so no body carries the group's crossings; and food to the bodies that cannot feed themselves.
+  const relicShare = planShares(relics, { order, each: 1 });
+  const foodShare = planFoodShares(order.map(a => ({ agent: a, vigor: reads[a]?.vigor, food: reads[a]?.food ?? [] })), { above: MUSTER_FEED_VIGOR });
+  if (Object.keys(reads).length && relicShare.short.length && held >= N) warnings.push(`relics: ${relicShare.short.join(', ')} would still carry none after the share`);
+  for (const a of order) {
+    const r = reads[a] ?? {};
+    if (!(Number.isFinite(r.vigor) && r.vigor < MUSTER_FEED_VIGOR)) continue;
+    const given = foodShare.moves.filter(m => m.to === a).reduce((n, m) => n + m.amount, 0);
+    const short = foodShare.short.find(x => x.agent === a);
+    warnings.push(`${a}: vigor ${r.vigor} -- ${r.meals > 0 ? `eats at the muster (${r.meals} meal(s) carried)` : given ? 'carries no food' : 'NO FOOD'}` +
+      `${given ? `; the group hands it ${given} meal(s) at the muster` : ''}` +
+      `${short ? `; still ${short.missing} nutrition short of ${MUSTER_FEED_VIGOR}: under 80 a scratch on the road sends it to a wall` : ''}`);
+  }
   // Stand squares.
   if (!standable?.muster) warnings.push('no room-2 geometry: muster squares come from the fixed road list, unchecked against the floor');
   const muster = musterSlots(N, standable?.muster ?? null);
   const queue = queueSlots(N, gate ?? ukgothGate());
   const box = assignSlots(boxCandidates(), N, { minGap: 1024, exclude: BOX_PATH, excludeRadius: 512, standable: standable?.box ?? null });
   for (const [what, s] of [['muster', muster], ['queue', queue], ['box', box]]) if (!s.ok) refusals.push(`${what}: ${s.why}`);
-  // Speakers: a body that carries a relic speaks for itself; otherwise the carrier with the most to spare.
-  const budget = { ...relics }, speakers = {};
+  // Speakers, after the share: a body that carries a relic speaks for itself; otherwise the carrier with the most to spare.
+  const budget = Object.keys(reads).length ? { ...relicShare.after } : { ...relics }, speakers = {};
   for (const a of order) {
     let s = budget[a] > 0 ? a : order.filter(x => x !== a && budget[x] > (order.indexOf(x) > order.indexOf(a) ? 1 : 0))
       .sort((x, y) => budget[y] - budget[x])[0] ?? null;
@@ -214,8 +244,9 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
   const relayLeg = plan.legs.find(l => l.id === 'relay');
   const slot = (s, i) => s.slots[i] ? sqName(s.slots[i]) : null;
   const bodies = order.map((a, i) => ({ agent: a, file: i + 1, muster: slot(muster, i), queue: slot(queue, i), queueIndex: queue.slots[i]?.index ?? null,
-    box: slot(box, i), speaker: speakers[a], relics: relics[a], hopAt: plan.legs[1].depart[i], turnAt: relayLeg.depart[i] }));
-  return { h0, meldAt: h0 + 5000, windowEndsAt: h0 + GAME_HOUR_MS, now, plan, order, bodies, relics, speakers,
+    box: slot(box, i), speaker: speakers[a], relics: relics[a], relicsAfter: relicShare.after[a], vigor: reads[a]?.vigor ?? null,
+    hopAt: plan.legs[1].depart[i], turnAt: relayLeg.depart[i] }));
+  return { h0, meldAt: h0 + 5000, windowEndsAt: h0 + GAME_HOUR_MS, now, plan, order, bodies, relics, speakers, relicShare, foodShare,
            slots: { muster: muster.slots, queue: queue.slots, box: box.slots }, firstSpeechAt: relayLeg.start,
            warnings, refusals, ok: !refusals.length, maxBodies, cycleMs, hourNow: gameHourAt(now, anchorMs) };
 }
@@ -226,19 +257,43 @@ export function planUkgothTrip({ agents, reads = {}, now = Date.now(), anchorMs 
  * A point is standable only when EVERY flood reached its lattice point and its floor is within one step of the first
  * landing's. "Is there floor" let the 9600 shelf above the road through (r19c2, r18c2, r19c3, 2026-12-04).
  */
-export function reachableFrom(geo, landings, { lattice = 64 } = {}) {
+export function reachableFrom(geo, landings, { lattice = 64, edge: edgeIn = null } = {}) {
   return import('../m59-railcut.mjs').then(async ({ flood, MAX_STEP_HEIGHT }) => {
     const { edgeOf, floorAt } = await import('../m59-ground.mjs');
     const snap = v => Math.round(v / lattice) * lattice;
     const seeds = landings.map(l => ({ x: snap(squareCentre(l).x), y: snap(squareCentre(l).y) }));
-    const sets = seeds.map(s => flood(s, { edge: edgeOf(geo), bounds: { w: geo.cols * 1024, h: geo.rows * 1024 }, lattice, cap: 2_000_000 }));
+    // THE EDGE TEST IS MEMOISED, so the lane check's re-flood (one per candidate square, with bodies on the chosen
+    // squares) costs set lookups rather than geometry traces.
+    const raw = edgeIn ?? edgeOf(geo), memo = new Map();
+    const edge = (a, b) => { const k = `${a.x},${a.y}>${b.x},${b.y}`; let v = memo.get(k); if (v === undefined) { v = !!raw(a, b); memo.set(k, v); } return v; };
+    const bounds = { w: geo.cols * 1024, h: geo.rows * 1024 };
+    const sets = seeds.map(s => flood(s, { edge, bounds, lattice, cap: 2_000_000, maxMs: 30_000 }));
     const base = floorAt(geo, seeds[0].x, seeds[0].y);
-    return p => {
+    const point = p => {
       const k = `${snap(p.x)},${snap(p.y)}`;
       if (!sets.every(s => s.has(k))) return false;
       const f = floorAt(geo, p.x, p.y);
       return f != null && base != null && Math.abs(f - base) <= MAX_STEP_HEIGHT;
     };
+    // The core: the whole disc of CORE_RADIUS around the point is standable.
+    const core = p => {
+      for (let dx = -CORE_RADIUS; dx <= CORE_RADIUS; dx += lattice) for (let dy = -CORE_RADIUS; dy <= CORE_RADIUS; dy += lattice)
+        if (dx * dx + dy * dy <= CORE_RADIUS * CORE_RADIUS && !point({ x: p.x + dx, y: p.y + dy })) return false;
+      return true;
+    };
+    // THE LANE: with a body standing on every chosen square (and on `p`), the landings are still joined -- nobody
+    // plugs the road -- and every one of those squares can still be reached from them: the free ground touches the
+    // rim of its blocked disc, its own core being clear. One flood per candidate, from the first landing.
+    const lane = (chosen, p) => {
+      const all = [...chosen, p];
+      const blocked = q => all.some(s => dist(s, q) < LANE_BLOCK_RADIUS);
+      const rim = LANE_BLOCK_RADIUS + lattice * 1.5;
+      const reached = flood(seeds[0], { edge: (a, b) => !blocked(b) && edge(a, b), bounds, lattice, cap: 2_000_000, maxMs: 30_000 });
+      if (!seeds.slice(1).every(s => reached.has(`${s.x},${s.y}`))) return false;
+      const pts = [...reached.keys()].map(k => k.split(',').map(Number));
+      return all.every(s => pts.some(([x, y]) => Math.hypot(x - s.x, y - s.y) <= rim));
+    };
+    return Object.assign(point, { core, lane });
   });
 }
 /** Stand squares checked against the baked map (m59-ground). Null when no map. */
@@ -259,7 +314,12 @@ export function formatUkgothPlan(t) {
     formatSchedule(t.plan, { label: 'H0', agents: t.order })];
   L.push('  file agent     muster  queue    box     speaker  relics  hop at     turn at');
   for (const b of t.bodies) L.push(`  ${String(b.file).padStart(4)} ${b.agent.padEnd(9)} ${String(b.muster).padEnd(7)} ${String(b.queue).padEnd(8)} ${String(b.box).padEnd(7)} ` +
-    `${String(b.speaker ?? 'NONE').padEnd(8)} ${String(b.relics).padStart(6)}  ${utc(b.hopAt)}  ${utc(b.turnAt)}`);
+    `${String(b.speaker ?? 'NONE').padEnd(8)} ${`${b.relics}${b.relicsAfter != null && b.relicsAfter !== b.relics ? `->${b.relicsAfter}` : ''}`.padStart(6)}  ${utc(b.hopAt)}  ${utc(b.turnAt)}`);
+  const rs = t.relicShare?.moves ?? [];
+  L.push(`  relic share at the muster: ${rs.length ? rs.map(m => `${m.from}->${m.to} x${m.amount}`).join(', ') : 'none needed'}` +
+    (rs.length ? ` (verified by count; then ${t.order.map(a => `${a} ${t.relicShare.after[a]}`).join(', ')})` : ''));
+  const fs = t.foodShare?.moves ?? [];
+  L.push(`  food share at the muster (vigor under ${MUSTER_FEED_VIGOR}): ${fs.length ? fs.map(m => `${m.from}->${m.to} ${m.amount} ${m.name}`).join(', ') : 'none needed or none to spare'}`);
   for (const w of t.warnings) L.push(`  warning: ${w}`);
   for (const r of t.refusals) L.push(`  REFUSED: ${r}`);
   L.push(t.ok ? `  -> fits: ${t.order.length} bodies, slack ${Math.round(t.plan.slackMs / 1000)} s` : `  -> would refuse; largest group that fits this window: ${t.maxBodies}`);
@@ -276,7 +336,8 @@ export async function readBody(call, agent) {
   return { room: p.room, row: p.row, col: p.col, x: p.x, y: p.y, health, survival: posture.survival,
            relics: relicsIn(inv?.items), piloted: !!(st?.piloted?.by ?? st?.piloted === true),
            safeLegs: posture.safe_legs ?? null, vigor: vigorOf(st),
-           meals: inv?.items ? splitFood(inv.items).food.filter(f => !/^inky.?cap/i.test(f.name) && f.nutrition > 0).reduce((n, f) => n + Math.max(1, Number(f.amount) || 1), 0) : null };
+           meals: inv?.items ? splitFood(inv.items).food.filter(f => !/^inky.?cap/i.test(f.name) && f.nutrition > 0).reduce((n, f) => n + Math.max(1, Number(f.amount) || 1), 0) : null,
+           food: inv?.items ? foodStacks(inv.items) : [] };
 }
 
 // ------------------------------------------------------------------ the run
@@ -320,7 +381,7 @@ export async function crossOnce(ctx, g, { release, t, p, node, keeperState = kee
   // The approach run FIRST: it walks onto the stage and waits there for a floor event. Never awaited until the end.
   // Its budget is the turn's (APPROACH_MAX_MS), so a body that is neither crossing nor cancellable frees the stage.
   const approachP = node.runSingleNode(ctx, { node: 'ukgoth', mode: 'approach', maxMs: Math.min(Number(p.crossMaxMs) || APPROACH_MAX_MS, APPROACH_MAX_MS) });
-  let settled = null; approachP.then(r => { settled = r; }, e => { settled = { ok: false, failure: e.message }; });
+  let settled = null, spoke = false; approachP.then(r => { settled = r; }, e => { settled = { ok: false, failure: e.message }; });
   const finish = async (why) => {
     // A crosser that will not cross has its run ENDED, never left waiting staged for somebody else's floor -- but
     // only when the keeper's own state says nothing of its survival is running (cancelSafeFrom). Otherwise the
@@ -329,13 +390,13 @@ export async function crossOnce(ctx, g, { release, t, p, node, keeperState = kee
     if (!settled) { cancel = cancelSafeFrom(await keeperState(ctx), { floor: Number(p.minHealth) });
       if (cancel.safe) await ctx.call('cancel_movement', { agent: ctx.agent }, 30_000).catch(() => null); }
     const r = await approachP;   // held: the turn stays ours (the stage is still occupied) until the run has ended
-    return { ok: false, why, approach: r?.status ?? null, reason: r?.result?.reason ?? r?.failure ?? null,
+    return { ok: false, why, spoke, approach: r?.status ?? null, reason: r?.result?.reason ?? r?.failure ?? null,
              cancelled: !!cancel?.safe, not_cancelled_because: cancel && !cancel.safe ? cancel.why : null };
   };
   // Staged: within 48 units of gate.stage for 1.5 s.
   let since = null; const stageBy = g.now() + STAGE_MS;
   for (;;) {
-    if (settled) { if (settled.ok) release(); return { ok: !!settled.ok && ['approached', 'awaiting_mana_gate'].includes(settled.status), why: settled.result?.reason ?? settled.failure ?? `approach ended ${settled.status} before any speech` }; }
+    if (settled) { if (settled.ok) release(); return { ok: !!settled.ok && ['approached', 'awaiting_mana_gate'].includes(settled.status), spoke: false, why: settled.result?.reason ?? settled.failure ?? `approach ended ${settled.status} before any speech` }; }
     if (g.now() > stageBy) return finish(`never staged within ${STAGE_MS / 1000} s`);
     if (!await healthyNow(ctx, Number(p.minHealth))) return finish('hurt while staging');
     const pos = await readPosition(ctx.call, ctx.agent);
@@ -346,14 +407,16 @@ export async function crossOnce(ctx, g, { release, t, p, node, keeperState = kee
   }
   // The speech: this body if it carries a relic, else the carrier with the most to spare, >= 17 s after the last one.
   const live = g.live();
-  const speaker = relics[ctx.agent] > 0 ? ctx.agent : live.filter(a => a !== ctx.agent && relics[a] > 0).sort((a, b) => relics[b] - relics[a])[0];
+  // A speaker for somebody else must be IN 599 to be heard (it has reached A and not been dropped); most to spare first.
+  const speaker = relics[ctx.agent] > 0 ? ctx.agent : live.filter(a => a !== ctx.agent && relics[a] > 0 && g.has('A', a))
+    .sort((a, b) => relics[b] - relics[a])[0];
   if (!speaker) return finish('no relic of Qor left in the group');
   const pace = await g.paced('speech', SPEECH_GAP_MS);
   if (!pace.ok) return finish(pace.why);
   if (g.now() > g.data.lastSpeechAt) return finish('past the last useful speech before the hour');
   const said = await ctx.call('say', { agent: speaker, text: SPEECH }, 30_000).catch(e => ({ error: e.message }));
   if (said?.error) return finish(`${speaker} could not speak: ${said.error}`);
-  relics[speaker]--;
+  relics[speaker]--; spoke = true;
   receipt(g.key, { agent: ctx.agent, kind: 'speech', speaker, attempt: t });
   // The next turn may begin once this body is past gate.clear (north of the stage line) or its run has ended.
   for (;;) {
@@ -366,10 +429,51 @@ export async function crossOnce(ctx, g, { release, t, p, node, keeperState = kee
   const ok = !!r?.ok && ['approached', 'awaiting_mana_gate'].includes(r.status);
   receipt(g.key, { agent: ctx.agent, kind: 'crossing', ok, status: r?.status, reason: r?.result?.reason ?? r?.failure ?? null, receipt: r?.receipt ?? null });
   if (ok) release();
-  return ok ? { ok: true, status: r.status } : { ok: false, why: `crossing ${r?.status}: ${r?.result?.reason ?? r?.failure ?? '?'}`, crossed: false };
+  return ok ? { ok: true, status: r.status } : { ok: false, why: `crossing ${r?.status}: ${r?.result?.reason ?? r?.failure ?? '?'}`, crossed: false, spoke };
 }
 
-export function ukgothSpec(p, { node } = {}) {
+/** How many approach refusals for the keeper's own recovery one body may take at its turn before it is a failure. */
+export const MAX_RECOVERY_REFUSALS = 6;
+/** How often a mending body is looked at again, and how many times it may go to the back of the line. */
+export const RECOVERY_POLL_MS = 5000, MAX_REQUEUES = 3;
+/** The keeper's recovery, from its own /state: a reason, or null (no state is "not known to be mending"). */
+export function recoveryOf(state) {
+  if (!state || typeof state !== 'object') return null;
+  const stop = fineRecoveryInterruption(state);
+  return stop ? stop.reason : null;
+}
+/**
+ * AT ITS TURN, A BODY THE KEEPER IS MENDING WAITS -- it is not dropped. t12, 2026-12-05 02:05Z and 04:05Z: a play-dead
+ * logoff on the plateau a minute before his turn, then the healing session; every approach was refused
+ * `keeper_recovery_active`, the run dropped him, and he was at full health two minutes later with half the hour left.
+ * While anybody who has reached the plateau is still waiting behind it, it goes to the back of the line (at most
+ * MAX_REQUEUES times); otherwise it waits in place. Either way only while one more crossing still fits before the last
+ * useful speech. Nothing here moves or cancels the body (never `cancel_movement` a hurt one).
+ */
+export async function waitOutRecovery(ctx, g, { requeue = null, cycleMs = 25_000, keeperState = keeperStateOf,
+                                                pollMs = RECOVERY_POLL_MS, maxRequeues = MAX_REQUEUES } = {}) {
+  let requeues = 0, waitedMs = 0;
+  for (;;) {
+    const why = recoveryOf(await keeperState(ctx));
+    if (!why) return { ok: true, requeues, waitedMs };
+    if (g.now() + cycleMs > (g.data.lastSpeechAt ?? Infinity))
+      return { ok: false, why: `the keeper's recovery (${why}) outlasted the last useful speech`, requeues, waitedMs };
+    const t = g.turns.get('cross');
+    const behind = g.live().filter(a => a !== ctx.agent && g.has('B', a) && !(t?.done?.has(a)));
+    if (requeue && behind.length && requeues < maxRequeues) {
+      requeues++;
+      receipt(g.key, { agent: ctx.agent, kind: 'requeue', why, behind });
+      console.log(`[group ${g.key}] ${ctx.agent}: the keeper is mending it (${why}) -- to the back of the line behind ${behind.join(', ')}`);
+      const back = await requeue();
+      if (!back.ok) return { ok: false, why: back.why, requeues, waitedMs };
+      continue;
+    }
+    if (waitedMs === 0) receipt(g.key, { agent: ctx.agent, kind: 'recovery-wait', why });
+    await g.sleep(pollMs); waitedMs += pollMs;
+  }
+}
+
+export function ukgothSpec(p, { node, keeperState = keeperStateOf } = {}) {
   const agents = asAgents(p.agents);
   const key = p.key ?? `ukgoth-node-${new Date(windowStart(p.window)).toISOString().slice(0, 13)}`;
   // One coordinator per INVOCATION (the runner's agents array): a refused or stopped attempt at this window never
@@ -388,7 +492,7 @@ export function ukgothSpec(p, { node } = {}) {
       g.data.standableP ??= geometryStandable().then(x => { g.data.standable = x; });
       await g.data.standableP;
       const b = await readBody(ctx.call, ctx.agent);
-      return { relics: b.relics, scarce: b.relics, piloted: b.piloted, survival: b.survival, safeLegs: b.safeLegs, vigor: b.vigor, meals: b.meals };
+      return { relics: b.relics, scarce: b.relics, piloted: b.piloted, survival: b.survival, safeLegs: b.safeLegs, vigor: b.vigor, meals: b.meals, food: b.food };
     },
     order: (live, reads, g) => {
       const t = planUkgothTrip({ agents: live, reads, now: g.now(), anchorMs: readAnchorMs(), h0: windowStart(p.window),
@@ -410,7 +514,15 @@ export function ukgothSpec(p, { node } = {}) {
     },
     muster: { id: 'M', room: OUTSIDE_CV, slots: () => null, mover: 'walkTo', within: 0, estimate: { kind: 'fixed', ms: ESTIMATES.musterMs },
               feed: { above: MUSTER_FEED_VIGOR },
-              barrier: { min: 1, stragglers: 'drop', onTimeout: 'proceed' } },
+              barrier: { min: 1, stragglers: 'drop', onTimeout: 'proceed' },
+              // A RELIC EACH (spares spread) AND FOOD FOR THE HUNGRY, handed over at the muster and verified by count.
+              // t12 carried all 8 relics at 04:05Z, dropped at his turn, and t19 and hk5 behind him had none.
+              share: { items: [{ label: 'relic of Qor', match: isRelic, each: 1 }], food: { above: MUSTER_FEED_VIGOR, keepMeals: 2 },
+                       onShared: (g, r) => {
+                         // The relay counts from the READ-BACK, never the plan; a body not read keeps its planned count.
+                         const c = r.counts?.['relic of Qor'] ?? {};
+                         for (const [a, n] of Object.entries(c)) g.data.relics[a] = n;
+                       } } },
     waypoints: [
       { id: 'A', room: UKGOTH, at: ENTRY, mover: 'travel', departGapMs: ESTIMATES.hopGapMs, estimate: ESTIMATES.hop },
       { id: 'B', room: UKGOTH, slots: () => null, mover: 'fineCut', within: 0, estimate: ESTIMATES.toPlateau, slackMs: ESTIMATES.plateauSlackMs,
@@ -419,12 +531,22 @@ export function ukgothSpec(p, { node } = {}) {
           notBefore: g => Math.max(g.data.trip.firstSpeechAt, ((g.turns.get('cross')?.startedAt.at(-1)?.at) ?? -Infinity) + cycleMs),
           // A body that never reached its queue slot, a minute past its own turn, does not hold the line.
           lateAfter: (a, g) => !g.has('B', a) && g.now() > (g.data.trip.bodies.find(b => b.agent === a)?.turnAt ?? Infinity) + 60_000 ? 'never reached the plateau queue' : null,
-          each: async (ctx, g, { release }) => {
+          each: async (ctx, g, { release, requeue }) => {
             const lib = await nodeLib();
-            let r = null;
+            let r = null, mends = 0;
             for (let t = 1; t <= 2; t++) {
-              r = await crossOnce(ctx, g, { release, t, p: { ...p, minHealth }, node: lib });
+              // THE KEEPER IS MENDING THIS BODY: wait it out while the hour allows, at the back of the line when anybody
+              // is behind it, instead of starting an approach the keeper refuses at once (t12, 02:05Z and 04:05Z).
+              const fit = await waitOutRecovery(ctx, g, { requeue, cycleMs, keeperState });
+              if (!fit.ok) return fit;
+              r = await crossOnce(ctx, g, { release, t, p: { ...p, minHealth }, node: lib, keeperState });
               if (r.ok) return r;
+              // A refusal for the keeper's own recovery BEFORE any speech spent nothing: not an attempt, wait again.
+              if (KEEPER_RECOVERY_REASONS.includes(r.why) && !r.spoke && ++mends <= MAX_RECOVERY_REFUSALS &&
+                  g.now() + RECOVERY_POLL_MS + cycleMs <= (g.data.lastSpeechAt ?? Infinity)) {
+                receipt(g.key, { agent: ctx.agent, kind: 'recovery-refusal', why: r.why, n: mends });
+                await g.sleep(RECOVERY_POLL_MS); t--; continue;
+              }
               // One retry, on a spare relic and only while there is time and the body never left the plateau.
               const spare = Object.values(g.data.relics).reduce((x, y) => x + y, 0) > g.live().filter(a => !g.has('C', a) && a !== ctx.agent).length;
               const pos = await readPosition(ctx.call, ctx.agent);
@@ -471,6 +593,10 @@ async function returnFromBox(ctx, lib) {
 
 export const script = {
   name: 'ukgoth-group-node',
+  // ONE BUSY BODY DOES NOT REFUSE THE GROUP: held by another live job, piloted, or overridden, it is left out by name
+  // and the rest go (2026-12-05 03:10Z: t2 held by come-home refused all five). The plan's own fitness check names the
+  // rest (health, survival, no position).
+  partialStart: { min: 1 },
   describe: 'Muster outside Castle Victoria, cross into Ukgoth single file, cross the relic floor one body per speech BEFORE hour 0, meld together at H0+5s, return home',
   recipe: { run: 'ukgoth-group-node agents=<a,b,...> [home=38] [window=next|<ISO>] [cycleMs=25000] [spares=2] [expectedGame=host:port] [dry=true]',
     needs: ['one relic of Qor per body (a body without one is spoken for by a carrier on the plateau), plus spares for a retry',

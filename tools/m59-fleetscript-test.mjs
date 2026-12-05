@@ -3372,6 +3372,30 @@ console.log('\nliveStart: who holds the body, and where it stands, read live (20
        c.name === 'job_end' || c.name === 'travel'));
   }
   {
+    // b'. A PARTIAL START (2026-12-05 03:10Z: t2 held by come-home refused the whole Ukgoth group). Declared, the held
+    // body is left out by name and the rest run; the caller's agents array is narrowed in place.
+    const sent = fakeBroker({ rooms: { a1: 39, a2: 39 }, jobs: [row()] });
+    const agents = ['a1', 'a2'], logs = [], stepped = [];
+    const r = await fleetScript({ name: 'group-of-two', fleet: 'testfleet', agents, partialStart: { min: 1 },
+      steps: (agent, state) => { if (state && state.startRoom !== undefined) stepped.push(agent); return [verify(async () => true)]; },
+      onLog: (...a) => logs.push(a.join(' ')) });
+    ok('partialStart: a body held by a LIVE job is left out and the rest run', r.ok === true && !r.refused &&
+       r.results?.a2?.ok === true && !r.results?.a1, JSON.stringify(r));
+    ok('partialStart: the left-out body is named with its own reason (the job)', r.start_dropped?.length === 1 &&
+       r.start_dropped[0].agent === 'a1' && /jx/.test(r.start_dropped[0].why), JSON.stringify(r.start_dropped));
+    ok('partialStart: the caller\'s agents array is narrowed in place', agents.length === 1 && agents[0] === 'a2', JSON.stringify(agents));
+    ok('partialStart: the held body is never stepped, marked busy or cancelled', !stepped.includes('a1') &&
+       !sent.some(c => (isBusy(c) || c.name === 'cancel_movement') && c.agent === 'a1'), JSON.stringify(stepped));
+    ok('partialStart: the log says who was left out and why', logs.some(l => /a1/.test(l) && /left out/.test(l) && /jx/.test(l)));
+  }
+  {
+    const sent = fakeBroker({ rooms: { a1: 39, a2: 39 }, jobs: [row()] });
+    const r = await fleetScript({ name: 'group-needs-two', fleet: 'testfleet', agents: ['a1', 'a2'], partialStart: { min: 2 },
+      steps: [verify(async () => true)], onLog: quiet });
+    ok('partialStart: fewer than min left -> the run is still refused, nothing driven', r.refused === true &&
+       !sent.some(c => isBusy(c)), r.why);
+  }
+  {
     // A PID WINDOWS HANDED TO SOMEBODY ELSE: alive, wrong start time -> taken over, never refused.
     const sent = fakeBroker({ rooms: { a1: 39 }, jobs: [row({ owner_start: liveStart - 3_600_000 })] });
     const r = await fleetScript({ name: 'after-reuse', fleet: 'testfleet', agents: ['a1'],
