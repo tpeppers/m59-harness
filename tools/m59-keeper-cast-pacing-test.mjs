@@ -104,3 +104,9 @@ test('a native veto releases its hold and preserves an earlier tick freeze', asy
   assert.equal(pacer.holdStatus().active, false);
   assert.equal(loop._frozen, true);
 });
+
+test('a refused cast ends the concentration hold at once (classifyCast), not after the full 15 s', () => {
+  const body = source.slice(start, end);
+  assert.match(body, /classifyCast\(\[String\(e\.text \?\? ''\)\]\) != null/, 'the cast wait stops on any classified failure line');
+  assert.match(source, /import \{ classifyCast \} from '\.\/m59-castoutcomes\.mjs';/);
+});

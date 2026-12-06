@@ -1,6 +1,7 @@
 import {cooperativeReconnectRefusal,cooperativeWaitActive} from './m59-cooperative-logoff.mjs';
 import{executeDeliveryCacheDrop}from'./m59-delivery-cache.mjs';
-import{receiveDeliveryNotice,deliveryNoticesOf}from'./m59-delivery-notices.mjs';
+import{receiveDeliveryNotice,deliveryNoticesOf}from'./m59-delivery-notices.mjs';
+import { classifyCast } from './m59-castoutcomes.mjs';
 import { isVaultmanName, vaultsSaid, isBankerLine } from './m59-vaults.mjs';
 import {holdStationaryTrade,releaseStationaryTrade,requireStationaryTrade} from './m59-stationary-trade.mjs';
 // m59-keeper-process.mjs — One process per character. Runs the GOAP loop
@@ -5227,7 +5228,10 @@ const server = createServer(async (req, res) => {
                   const w = await c.waitFor({
                     since: sent.since, kinds: ['moved', 'message'], timeoutMs: hold,
                     match: e => e.kind === 'moved'
-                      || (e.kind === 'message' && /fizzles|unsuccessful in casting|is now dedicated|already/i.test(String(e.text ?? ''))),
+                      || (e.kind === 'message' && /fizzles|unsuccessful in casting|is now dedicated|already/i.test(String(e.text ?? '')))
+                      // A REFUSAL IS A DECISION TOO (2026-12-06: "too far away to hit with splash of acid", karma and
+                      // reagent refusals each held the keeper frozen -- no move, no fight -- for the full 15 s).
+                      || (e.kind === 'message' && classifyCast([String(e.text ?? '')]) != null),
                   });
                   const moved = (w.events ?? []).filter(e => e.kind === 'moved');
                   const said = (w.events ?? []).filter(e => e.kind === 'message').map(e => String(e.text));
