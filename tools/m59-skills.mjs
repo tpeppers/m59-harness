@@ -4410,13 +4410,19 @@ export async function depositInVault(s, { vaultman, items = [], keep = null, ids
     return (!d || d.action === 'vault') && (!allowItem || allowItem(o));
   });
   const kept = [];
+  // A STACK BIGGER THAN WHAT IS LEFT TO KEEP IS SPLIT: the excess is offered, the rest stays (one counted deposit, as the
+  // client's own deposit dialog sends it). Pepe 2026-12-06: keep {emerald: 862} against one stack of 1723 vaulted all 1723.
+  const splitKeep = new Map();                    // id -> units that stay in the pack
   for (const [name, n] of Object.entries(keep ?? {})) {
     let left = Math.max(0, Math.floor(Number(n) || 0));
     if (!left) continue;
     before = before.filter(o => {
       if (left <= 0 || !itemIsProtected(c.rsc.get(o.nameRsc) || '', [name])) return true;
       const amount = o.amount || 1;
-      if (amount > left) return true;            // a stack bigger than the keep is not split here
+      if (amount > left) {
+        if (o.amount > 0) { splitKeep.set(o.id, left); kept.push({ id: o.id, name: c.rsc.get(o.nameRsc) || name, amount: left }); left = 0; }
+        return true;
+      }
       left -= amount; kept.push({ id: o.id, name: c.rsc.get(o.nameRsc) || name, amount });
       return false;
     });
@@ -4428,7 +4434,7 @@ export async function depositInVault(s, { vaultman, items = [], keep = null, ids
   const names = new Map(before.map(o => [o.id, c.rsc.get(o.nameRsc) || 'unknown item']));
   // Wire amount:0 denotes a singleton. Sending it as a zero-sized stack is not
   // a request to deposit that object.
-  const specs = before.map(o => o.amount > 0 ? { id: o.id, amount: o.amount } : o.id);
+  const specs = before.map(o => o.amount > 0 ? { id: o.id, amount: o.amount - (splitKeep.get(o.id) ?? 0) } : o.id);
   const since = c.evSeq;
   await s.pacer.submit('trade', () => {
     if (before.some(o => { const d = s.lootDisposition?.(o); return (d && d.action !== 'vault') || (allowItem && !allowItem(o)); }))
@@ -4447,7 +4453,7 @@ export async function depositInVault(s, { vaultman, items = [], keep = null, ids
     const left = remaining ? remaining.amount || 1 : 0;
     const amount = Math.max(0, (quantities.get(o.id) || 0) - left);
     if (amount) deposited.push({ name: names.get(o.id), amount });
-    if (left) refused.push(names.get(o.id));
+    if (left > (splitKeep.get(o.id) ?? 0)) refused.push(names.get(o.id));
   }
   return {
     deposited,

@@ -79,6 +79,17 @@ client.inventory = [71, 72].map(id => ({ id, nameRsc: 4, amount: 0 }));
 client.depositItems = () => assert.fail('nothing to deposit when everything is kept');
 const allKept = await depositInVault(session, { vaultman: 9001, items: ['wand'], keep: { wand: 2 } });
 assert.deepEqual(allKept.deposited, []); assert.equal(allKept.kept.length, 2);
+// A STACK IS SPLIT BY THE KEEP (Pepe 2026-12-06: keep {emerald: 862} vaulted the whole stack of 1723).
+names.set(5, 'emerald');
+client.inventory = [{ id: 81, nameRsc: 5, amount: 1723 }];
+client.depositItems = function (_vaultman, specs) {
+  assert.deepEqual(specs, [{ id: 81, amount: 861 }], 'only the excess over the keep is offered');
+  this.inventory = [{ id: 81, nameRsc: 5, amount: 862 }];
+};
+const half = await depositInVault(session, { vaultman: 9001, items: ['emerald'], keep: { emerald: 862 } });
+assert.deepEqual(half.deposited, [{ name: 'emerald', amount: 861 }]);
+assert.deepEqual(half.refused, [], 'the kept part of the stack is not a refusal');
+assert.equal(half.verified, true);
 client.inventory = [{ id: 72, nameRsc: 2, amount: 0 }];
 client.depositItems = () => {};
 const refused = await depositInVault(session, { vaultman: 9001, items: ['dark angel feather'] });
