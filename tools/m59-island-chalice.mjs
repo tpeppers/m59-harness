@@ -195,12 +195,47 @@ export async function rescueReady(ctx,{legs=RESCUE_LEGS}={}){
 export async function rideMode(ctx,mode='auto'){
   if(mode==='cup'){await fullCup(ctx);return 'cup';}
   if(mode==='rescue'){const r=await rescueReady(ctx);if(!r.ok)throw Error('rescue_not_ready: '+r.why);return 'rescue';}
-  const cups=(await pack(ctx)).filter(i=>/chalice of the rain/i.test(i.name));
-  if(cups.length===1){await fullCup(ctx);return 'cup';}
-  if(cups.length>1)throw Error('requires_exactly_one_chalice');
+  if(mode==='potion'){const n=potionsIn(await pack(ctx));if(n<RESCUE_LEGS)throw Error(`potion_not_ready: ${n} potion(s) of deliverance for ${RESCUE_LEGS} legs`);return 'potion';}
+  const items=await pack(ctx),cups=items.filter(i=>/chalice of the rain/i.test(i.name));
+  if(mode!=='any'){
+    if(cups.length===1){await fullCup(ctx);return 'cup';}
+    if(cups.length>1)throw Error('requires_exactly_one_chalice');
+  }
   const r=await rescueReady(ctx);
-  if(r.ok)return 'rescue';
-  throw Error('requires_exactly_one_chalice_or_rescue: no chalice, and rescue is not available ('+r.why+')');
+  if(r.ok&&mode!=='any')return 'rescue';
+  if(mode!=='any'&&!cups.length&&potionsIn(items)>=RESCUE_LEGS)return 'potion';
+  // ANY SOURCE, LEG BY LEG (operator 2026-12-05: "chalice/rescue-potion/rescue-spell are basically interchangeable"):
+  // a sip, a cast and a potion all run SID_RESCUE and land in the same room, so two legs may be paid two different ways.
+  const one=await rescueReady(ctx,{legs:1}),legs=Math.min(1,cups.length)*RESCUE_LEGS+potionsIn(items)+(one.ok?Math.min(RESCUE_LEGS,one.emeralds):0);
+  if(legs>=RESCUE_LEGS)return 'any';
+  throw Error('requires_exactly_one_chalice_or_rescue: no chalice, rescue is not available ('+r.why+') and '+potionsIn(items)+' potion(s) of deliverance');
+}
+// THE POTION OF DELIVERANCE (rescuep.kod: viSpellEffect = SID_RESCUE) is the third way to pay a leg: quaffing it is the
+// same Rescue a sip or a cast is, so it lands where they land. A cloudy ("bad") potion may simply fail; the landing watch says.
+export const RESCUE_POTION_RX=/^potions? of deliverance$/i;
+export const potionsIn=items=>units(items,RESCUE_POTION_RX);
+async function potionTo(ctx,to,record,save){
+  await ctx.call('rest',{agent:ctx.agent,stand:true});
+  const potion=(await pack(ctx)).find(i=>RESCUE_POTION_RX.test(String(i.name??'')));
+  if(!potion)throw Error('no_potion_of_deliverance');
+  const before=location(await ctx.call('look',{agent:ctx.agent}));
+  if(!Number.isFinite(before.hp?.value)||!Number.isFinite(before.hp?.max)||before.hp.max<=0)throw Error('traveller_health_unreadable');
+  if(before.room===1||before.hp.value<=0)throw Error('traveller_died');
+  if(before.hp.max<(ctx.fragileBelow??20))throw Error('traveller_below_max_health_floor');
+  const leg={from:before,to,started_at:new Date().toISOString(),by:'potion'};record.sips.push(leg);save();
+  leg.reply=await ctx.call('act',{agent:ctx.agent,verb:'use',target:potion.id});save();
+  if((leg.reply.messages??[]).some(m=>RESCUE_LOCKOUT.test(String(m))))throw Error('pvp_teleport_lockout');
+  const until=Date.now()+90000;
+  for(;;){
+    const l=location(await ctx.call('look',{agent:ctx.agent}));
+    if(!Number.isFinite(l.hp?.value)||!Number.isFinite(l.hp?.max)||l.hp.max<=0)throw Error('traveller_health_unreadable');
+    if(l.room===1||l.hp?.value<=0)throw Error('traveller_died');
+    if(l.hp.max<before.hp.max)throw Error('traveller_lost_max_health');
+    if(l.room===to){leg.landed=l;save();return;}
+    if(l.room!==before.room)throw Error('unexpected_rescue_landing_'+l.room);
+    if(Date.now()>until)throw Error('rescue_landing_not_observed');
+    await pause(750);
+  }
 }
 async function castTo(ctx,to,record,save,{tries=6}={}){
   const agent=ctx.agent;
@@ -246,7 +281,19 @@ async function castTo(ctx,to,record,save,{tries=6}={}){
   }
 }
 /** One leg of the ride: a sip of the cup, or a cast of rescue, landing in the same room either way. */
-const legTo=(ctx,to,record,save)=>record.mode==='rescue'?castTo(ctx,to,record,save,{tries:ctx.rescueTries??6}):sipTo(ctx,to,record,save);
+// 'any' pays each leg with what is in hand at that moment: the spell first (it costs an emerald, not an item), then a
+// potion, then the cup.
+async function anyLeg(ctx,to,record,save){
+  if((await rescueReady(ctx,{legs:1})).ok)return castTo(ctx,to,record,save,{tries:ctx.rescueTries??6});
+  const items=await pack(ctx);
+  if(potionsIn(items)>0)return potionTo(ctx,to,record,save);
+  if(items.some(i=>/chalice of the rain/i.test(i.name))){record.cup_used=true;save();return sipTo(ctx,to,record,save);}
+  throw Error('no_rescue_left_for_leg_to_'+to);
+}
+const legTo=(ctx,to,record,save)=>record.mode==='rescue'?castTo(ctx,to,record,save,{tries:ctx.rescueTries??6})
+  :record.mode==='potion'?potionTo(ctx,to,record,save):record.mode==='any'?anyLeg(ctx,to,record,save):sipTo(ctx,to,record,save);
+// Only a ride that drank from a cup has a cup to refill.
+const usedCup=record=>record.mode==='cup'||record.cup_used===true;
 
 // THE POOL OF VIGOR (operator, 2026-10-23: "make sure it uses the pool of vigor to get 200 vigor by drinking it
 // ... it's free max vigor on the way because it takes a while to rescue anyway"). The first sip lands in 2510, "A
@@ -471,7 +518,7 @@ export async function recoverIslandRefill(ctx,{record,save}){
 // deferRefill: true ends the ride at the second landing (2001, the Aerie Guest House) and never walks the jungle to refill:
 // an escape, or an island so full of enemies that the operator does the town trips by hand. The cup is left as it is (a
 // refill is a later errand); the receipt says refill_deferred.
-export async function rideIslandCup(ctx,{evidenceDir='substrate/island-chalice',keepItems=true,queueBudgetMs=ISLAND_CONVOY_WAIT_MS,rideMode:asked='auto',deferRefill=false}={}){
+export async function rideIslandCup(ctx,{evidenceDir='substrate/island-chalice',keepItems=true,queueBudgetMs=ISLAND_CONVOY_WAIT_MS,rideMode:asked='auto',deferRefill=false,pool=true}={}){
   if(!Number.isSafeInteger(queueBudgetMs)||queueBudgetMs<=0)throw Error('invalid_refill_queue_budget');
   const {agent,call,state}=ctx;
   await call('autopilot',{agent,action:'town_trip',op:'drop',hold_ms:0});
@@ -485,13 +532,13 @@ export async function rideIslandCup(ctx,{evidenceDir='substrate/island-chalice',
       const recovery=islandRideRecovery(previous,room);
       if(recovery==='second_sip'){
         previous.sips[0].landed??=location(await call('look',{agent}));save();
-        if(!previous.pool)await drinkPoolOfVigor(ctx,previous,save);
+        if(!previous.pool&&pool!==false)await drinkPoolOfVigor(ctx,previous,save);
         await legTo(ctx,2001,previous,save);
       }
       // Island arrival proves both completed teleports without consuming more water.
       if(recovery==='refill'||recovery==='second_sip'){
         previous.sips[1].landed??=location(await call('look',{agent}));
-        if(previous.mode!=='rescue'&&!deferRefill)await refillIslandCup(ctx,{record:previous,save,keepItems,queueBudgetMs});
+        if(usedCup(previous)&&!deferRefill)await refillIslandCup(ctx,{record:previous,save,keepItems,queueBudgetMs});
         else if(deferRefill)previous.refill_deferred=true;
         previous.end=location(await call('look',{agent}));previous.complete=true;delete previous.failure;save();
         return {ok:true,evidence:file,recovered:true};
@@ -511,12 +558,12 @@ export async function rideIslandCup(ctx,{evidenceDir='substrate/island-chalice',
     if(room===27)await hop(ctx,2500,record);
     await prepareIslandSip(ctx,record,save);
     await legTo(ctx,2510,record,save);
-    // Free vigor while we are standing at the spring anyway (operator, 2026-10-23).
-    await drinkPoolOfVigor(ctx,record,save);
+    // Free vigor while we are standing at the spring anyway (operator, 2026-10-23); `pool: false` skips it.
+    if(pool!==false)await drinkPoolOfVigor(ctx,record,save);else record.pool={skipped:'pool=false'};
     // A second sip (or cast) starts only after the first Rescue has landed.
     await legTo(ctx,2001,record,save);
     // A rescuer carries no cup, so there is nothing to refill.
-    if(mode!=='rescue'&&!deferRefill)await refillIslandCup(ctx,{record,save,keepItems,queueBudgetMs});
+    if(usedCup(record)&&!deferRefill)await refillIslandCup(ctx,{record,save,keepItems,queueBudgetMs});
     else if(deferRefill)record.refill_deferred=true;
     record.end=location(await call('look',{agent}));record.complete=true;save();
     writeFileSync(file.replace('-pending','-'+Date.now()),JSON.stringify(record,null,2));

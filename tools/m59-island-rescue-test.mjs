@@ -22,9 +22,10 @@ const ok = (label, cond, detail = '') => {
 };
 const I = await import('./m59-island-chalice.mjs');
 
-function fakeBroker({ knows = true, karma = 40, emeralds = 5, cup = false, rolls = ['fail', 'start'], spells = 'list', karmaRefuse = false } = {}) {
+function fakeBroker({ knows = true, karma = 40, emeralds = 5, cup = false, rolls = ['fail', 'start'], spells = 'list', karmaRefuse = false, potions = 0 } = {}) {
   const st = { room: 2500, row: 10, col: 10, hp: 30, max: 30, casts: 0, rolls: [...rolls], log: [], pendingTo: null, landAt: 0 };
-  const items = [{ id: 11, name: 'emerald', amount: emeralds }, ...(cup ? [{ id: 12, name: 'chalice of the rain' }] : [])];
+  const items = [{ id: 11, name: 'emerald', amount: emeralds }, ...(cup ? [{ id: 12, name: 'chalice of the rain' }] : []),
+    ...(potions ? [{ id: 13, name: 'potion of deliverance', amount: potions }] : [])];
   const call = async (name, a = {}) => {
     st.log.push(name === 'cast' ? `cast ${a.spell}` : name);
     if (name === 'abilities') return spells === 'unreadable' ? { spells: null, spells_unreadable: 'not yet' }
@@ -51,6 +52,11 @@ function fakeBroker({ knows = true, karma = 40, emeralds = 5, cup = false, rolls
     if (name === 'safe_spots') return { room: { num: st.room }, standing_at: { row: st.row, col: st.col },
       spots: [{ row: st.row, col: st.col, can_reach_you: 0, rim: false, distance: 0 }] };
     if (name === 'autopilot') return { ok: true };
+    if (name === 'act' && a.verb === 'use' && a.target === 13) {
+      const p = items.find(i => i.id === 13); st.log.push('quaff'); p.amount--; if (!p.amount) items.splice(items.indexOf(p), 1);
+      st.pendingTo = st.room === 2500 ? 2510 : st.room === 2510 ? 2001 : null; st.landAt = Date.now() + 50;
+      return { ok: true, messages: ['You drink the potion.'] };
+    }
     throw new Error(`fake broker: ${name} not modelled`);
   };
   return { st, ctx: { agent: 't2', call, state: {}, rescueTries: 4 } };
@@ -94,6 +100,29 @@ console.log('the ride, by rescue');
   const dir = mkdtempSync(join(tmpdir(), 'm59-island-rescue-'));
   const r = await I.rideIslandCup(f.ctx, { evidenceDir: dir }).catch(e => ({ error: e.message }));
   ok('a PvP teleport lockout stops it too', /pvp_teleport_lockout/.test(r?.error ?? ''), r?.error);
+}
+
+console.log('the potion of deliverance, and any source leg by leg');
+ok('no cup, no spell, 2 potions: auto rides potions', await I.rideMode(fakeBroker({ knows: false, potions: 2 }).ctx) === 'potion');
+ok('the spell with 1 emerald and 1 potion: auto rides "any"', await I.rideMode(fakeBroker({ emeralds: 1, potions: 1 }).ctx) === 'any');
+why = null; try { await I.rideMode(fakeBroker({ knows: false, potions: 1 }).ctx, 'potion'); } catch (e) { why = e.message; }
+ok('mode potion with one potion: refused', /potion_not_ready: 1 potion/.test(why ?? ''), why);
+const noPool = f => async (n, a) => n === 'walk_to' ? (f.st.log.push('POOL WALK'), { ok: true }) : n === 'act' && a.verb === 'go' ? (f.st.log.push('POOL GO'), { messages: [] }) : f.ctx.call(n, a);
+{
+  const f = fakeBroker({ knows: false, potions: 3 });
+  const r = await I.rideIslandCup({ ...f.ctx, call: noPool(f) }, { evidenceDir: mkdtempSync(join(tmpdir(), 'm59-island-potion-')), pool: false })
+    .catch(e => ({ error: e.message }));
+  ok('a ride by potions lands in 2001 having quaffed two', r?.ok === true && f.st.room === 2001 && f.st.log.filter(x => x === 'quaff').length === 2, JSON.stringify(r).slice(0, 160));
+  ok('pool=false: no step toward the pool, no drink', !f.st.log.includes('POOL WALK') && !f.st.log.includes('POOL GO'), f.st.log.join(','));
+}
+{
+  const f = fakeBroker({ emeralds: 1, potions: 1, rolls: ['start'] });
+  const r = await I.rideIslandCup({ ...f.ctx, call: async (n, a) => {
+    if (n === 'cast') { const out = await f.ctx.call(n, a); const its = (await f.ctx.call('inventory')).items, k = its.findIndex(x => x.id === 11); if (k >= 0) its.splice(k, 1); return out; }
+    return n === 'walk_to' || (n === 'act' && a.verb === 'go') ? { messages: [] } : f.ctx.call(n, a); } },
+    { evidenceDir: mkdtempSync(join(tmpdir(), 'm59-island-any-')) }).catch(e => ({ error: e.message }));
+  ok('"any": the first leg by the spell, the second by the potion', r?.ok === true && f.st.room === 2001 && f.st.casts === 1 && f.st.log.includes('quaff'),
+     JSON.stringify(r).slice(0, 160) + ' ' + f.st.log.join(','));
 }
 
 {
