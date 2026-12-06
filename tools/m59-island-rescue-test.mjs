@@ -125,6 +125,11 @@ const noPool = f => async (n, a) => n === 'walk_to' ? (f.st.log.push('POOL WALK'
      JSON.stringify(r).slice(0, 160) + ' ' + f.st.log.join(','));
 }
 
+console.log('a stale cup-less receipt');
+ok('a rescue ride that never landed, body back in 2500: starts again', I.islandRideRecovery({ mode: 'rescue', sips: [{ from: { room: 2500 } }] }, 2500) === 'not_started');
+ok('a CUP ride in the same state still needs an observed landing', I.islandRideRecovery({ mode: 'cup', sips: [{ from: { room: 2500 } }] }, 2500) === 'unobserved');
+ok('a rescue ride that DID land somewhere is not discarded', I.islandRideRecovery({ mode: 'rescue', sips: [{ landed: { room: 2510 } }] }, 2500) === 'unobserved');
+
 {
   // THE SWALLOWED CAST (prod 2026-10-27, wave 2): sent, no line, no mana. Re-read the spells and try again.
   const f = fakeBroker({ rolls: ['swallowed', 'start', 'start'] });

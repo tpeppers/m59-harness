@@ -432,6 +432,10 @@ export async function withStashLease(ctx,record,fn,options={}){
 }
 export function islandRideRecovery(record,room){
   if(!record.sips?.length&&!record.stash)return 'not_started';
+  // A CUP-LESS RIDE THAT NEVER LANDED, WITH THE BODY BACK AT THE START, HOLDS NOTHING TO RECOVER: no cup was spent and nothing
+  // lies on a floor, so it is archived and the ride starts again (Pepe 2026-12-06: a 2026-10-27 rescue receipt refused his ride).
+  if(['rescue','potion','any'].includes(record.mode)&&!record.stash&&!record.cup_used&&!record.sips?.some(s=>s.landed)
+     &&(room===27||(room>=2500&&room<=2509)))return 'not_started';
   if(record.sips?.length===1&&room===2510)return 'second_sip';
   if(record.sips?.length===2&&[2000,2001,2008,2013,2115].includes(room))return 'refill';
   return 'unobserved';
