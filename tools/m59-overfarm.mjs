@@ -58,6 +58,14 @@ export const OVERFARM_DEFAULTS = Object.freeze({
   // Stop the lap once this much of capacity has been SIFTED. 100 disables overfarming
   // proper and leaves only the selective phase; 150 is the operator's default.
   overfarm_percent: 150,
+  // A CLOCK INSTEAD OF A SIFT TARGET (operator 2026-12-07: "try not to do town trips more than hourly unless it's
+  // blocking ... translating 'make town trips hourly / daily / every X minutes' directly into a farming strategy").
+  // Minutes since the lap began -- the last time the pack was emptied into a merchant, vault or chest -- before a
+  // FULL PACK may send the character to town. Until then a full pack keeps killing and trades up, exactly as the
+  // sift phase does. null (the default) keeps the sift target. When set, it REPLACES overfarm_percent as the hold:
+  // 60 means "town trips at most hourly", whatever the room's drop rate. It holds only the load and stack-ceiling
+  // triggers, like the sift target: unweighable, supply and an unarmed body with no room still leave at once.
+  overfarm_minutes: null,
   // Names ranked up and down. Matched on the resolved item name, so `orc teeth` and
   // `orc tooth` are the same entry.
   prefer: Object.freeze([]),
@@ -84,6 +92,7 @@ export const OVERFARM_DEFAULTS = Object.freeze({
 const RANGES = Object.freeze({
   selective_at: { min: 0, max: 100 },
   overfarm_percent: { min: 100, max: 400 },
+  overfarm_minutes: { min: 1, max: 7 * 24 * 60 },
   prefer_multiplier: { min: 1, max: 20 },
   avoid_multiplier: { min: 0.01, max: 1 },
   swap_margin: { min: 1, max: 10 },
@@ -113,6 +122,7 @@ export function normalizeOverfarm(policy = null) {
       continue;
     }
     if (key === 'merchant') { out.merchant = String(value || 'normal'); continue; }
+    if (key === 'overfarm_minutes' && value === null) { out.overfarm_minutes = null; continue; }
     const n = Number(value);
     const range = RANGES[key];
     if (!Number.isFinite(n)) { rejected.push(`${key} must be a number`); continue; }
@@ -129,6 +139,22 @@ export function normalizeOverfarm(policy = null) {
   if (out.overfarm_percent < 100)
     rejected.push(`overfarm_percent ${out.overfarm_percent} is below 100, so the lap ends before the pack fills`);
   return { ...out, unknown, rejected };
+}
+
+/**
+ * THE CLOCK HOLD (overfarm_minutes): is the lap younger than its minimum? Pure, so the keeper's hold and the test ask
+ * the same question. `startedAt` is the lap's own start (ms); a lap with no start (one that predates the field) is
+ * counted from `now`, which holds it once more rather than releasing a lap nobody timed.
+ * -> { held: true, minutes, elapsed_minutes, remaining_minutes } | null (no clock, or the clock has run).
+ */
+export function overfarmClockHold({ minutes = null, startedAt = null, now = Date.now() } = {}) {
+  const m = Number(minutes);
+  if (minutes == null || !Number.isFinite(m) || m <= 0) return null;
+  const start = Number.isFinite(Number(startedAt)) && startedAt != null ? Number(startedAt) : now;
+  const elapsed = Math.max(0, (now - start) / 60_000);
+  if (elapsed >= m) return null;
+  return { held: true, minutes: m, elapsed_minutes: Math.round(elapsed * 10) / 10,
+           remaining_minutes: Math.round((m - elapsed) * 10) / 10 };
 }
 
 // `resolveItemName` THROWS on a name it does not know, and the test found that by asking

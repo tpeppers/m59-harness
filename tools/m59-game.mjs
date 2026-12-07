@@ -5335,7 +5335,7 @@ class Session {
     // given up at all; this says how much of it must stay, which is what makes a surplus
     // droppable instead of the whole stack being untouchable.
     this._overfarmFloors = floors && typeof floors === 'object' ? floors : null;
-    if (policy?.enabled) this._overfarm ??= { sifted: 0, stream: [], taken: 0, dropped: 0, left: 0 };
+    if (policy?.enabled) this._overfarm ??= { sifted: 0, stream: [], taken: 0, dropped: 0, left: 0, started_at: Date.now() };
   }
 
   /**
@@ -5377,7 +5377,7 @@ class Session {
   endOverfarmLap() {
     const lap = this._overfarm ?? null;
     this._overfarm = this._overfarmPolicy?.enabled
-      ? { sifted: 0, stream: [], taken: 0, dropped: 0, left: 0 } : null;
+      ? { sifted: 0, stream: [], taken: 0, dropped: 0, left: 0, started_at: Date.now() } : null;
     return lap;
   }
 
@@ -5767,7 +5767,7 @@ class Session {
       // it already had, so it stands down and loots normally instead.
       if (cap?.known && cap.load?.exact) {
         const named = o => c.rsc.get(o.nameRsc) || '';
-        this._overfarm ??= { sifted: 0, stream: [], taken: 0, dropped: 0, left: 0 };
+        this._overfarm ??= { sifted: 0, stream: [], taken: 0, dropped: 0, left: 0, started_at: Date.now() };
         // NEVER TRADE AWAY A DEDICATED WEAPON OR ANYTHING WORN. Both are kept by ID: the name of a
         // dedicated hammer is "hammer" (m59-weapon-magic.mjs keepIds has the 2026-10-19 count).
         let keepIds = new Set();

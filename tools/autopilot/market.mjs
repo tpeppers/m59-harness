@@ -304,7 +304,9 @@ export class MarketPart {
     if (hold && !hold.courier && !hold.autobalance && (fullness >= at || stacks >= (this.policy.maxCarry ?? 14)))
       this.note('overfarming - holding the town trip', { ...hold,
         why: 'the pack is full, which is when overfarming starts: keep killing and trade up ' +
-             'until ' + hold.target_percent + '% of capacity has been sifted' });
+             (hold.minutes != null
+               ? 'until the lap is ' + hold.minutes + ' minutes old (' + hold.remaining_minutes + ' to go)'
+               : 'until ' + hold.target_percent + '% of capacity has been sifted') });
     // A SELL TRIP HAS TO BE WORTH THE ROAD (operator, 2026-09-27: "$10k+ if their purpose is for
     // selling"). Below the value, a full-enough pack keeps farming until it is worth more or has
     // no room left at all (SELL_REGARDLESS_AT). The estimate is a floor — most items are unpriced

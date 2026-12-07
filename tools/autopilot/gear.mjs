@@ -17,6 +17,7 @@ import { clearConjureHoard } from '../m59-conjure-cleanup.mjs';
 import { idsCurrent } from '../m59-idgen.mjs';
 import { saleBlocked } from '../m59-inventory-intent.mjs';
 import { weighItem } from '../m59-items.mjs';
+import { overfarmClockHold } from '../m59-overfarm.mjs';
 import { recordEvent } from '../m59-ledger.mjs';
 import { keepTest, wantsOf } from '../m59-loadout.mjs';
 import * as skills from '../m59-skills.mjs';
@@ -94,6 +95,14 @@ export class GearPart {
     const eq = this.s?.client?.equipment?.();
     if (eq?.known && this.wieldedWeaponId(this.s.client) == null && Number.isFinite(bulkFree)
         && bulkFree < CONJURED_WEAPON_BULK) return null;
+    // THE CLOCK, WHEN ONE IS SET, REPLACES THE SIFT TARGET (overfarm_minutes; operator 2026-12-07: "town trips no
+    // more than hourly unless it's blocking"). The lap began at the last delivery (the session ends a lap where the goods do), so this is "minutes
+    // since the goods last went home". Every release above still applies, and the blocking triggers were never held.
+    if (o.overfarm_minutes != null) {
+      const clock = overfarmClockHold({ minutes: o.overfarm_minutes, startedAt: lap.started_at });
+      if (!clock) return null;
+      return { ...clock, sifted: lap.sifted, sifted_percent: Math.round((lap.sifted / cap.weight_max) * 100) };
+    }
     const target = Math.round(this.overfarmScale() * cap.weight_max);
     if (!(lap.sifted < target)) return null;
     return { held: true, sifted: lap.sifted, target,

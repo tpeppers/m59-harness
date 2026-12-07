@@ -184,10 +184,13 @@ export class StatusPart {
         enabled: true,
         selective_at: this.policy.overfarm.selective_at,
         overfarm_percent: this.policy.overfarm.overfarm_percent,
+        overfarm_minutes: this.policy.overfarm.overfarm_minutes ?? null,
         prefer: this.policy.overfarm.prefer, avoid: this.policy.overfarm.avoid,
         lap: this.s?._overfarm ? {
           sifted: this.s._overfarm.sifted, taken: this.s._overfarm.taken,
           dropped: this.s._overfarm.dropped, left_behind: this.s._overfarm.left,
+          started_at: this.s._overfarm.started_at ?? null,
+          age_minutes: this.s._overfarm.started_at ? Math.round((Date.now() - this.s._overfarm.started_at) / 6000) / 10 : null,
         } : null,
       } : { enabled: false },
       coordination: {

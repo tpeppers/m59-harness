@@ -12802,6 +12802,8 @@ const TOOLS = [
         selective_at: { type: 'number', description: 'pack % at which pickup stops taking everything. Default 85.' },
         overfarm_percent: { type: 'number',
           description: 'keep farming until this much of PACK CAPACITY has been sifted, counting what was later dropped. Default 150.' },
+        overfarm_minutes: { type: ['number', 'null'],
+          description: 'A CLOCK INSTEAD OF A SIFT TARGET: minutes since the last delivery (pack emptied into a merchant, vault or chest) before a FULL pack may go to town; until then it keeps killing and trades up. 60 = town trips at most hourly, 1440 = daily. Replaces overfarm_percent as the hold when set; supply, unweighable and unarmed-with-no-room trips still leave at once. null (default): the sift target.' },
         prefer: { type: 'array', items: { type: 'string' }, description: 'item names ranked up' },
         unbuyable: { type: 'array', items: { type: 'string' },
           description: 'names NO merchant will sell back. Evicted LAST whatever they are worth, because sell value is what a merchant PAYS and says nothing about the cost of losing something that cannot be replaced at any price. Named explicitly rather than derived from the merchant catalogue, which indexes standard shop inventories only and misses every say-the-word LIBACT_CONDITIONAL entry — orc teeth read as unsellable there and are 4 for 350 from Marion Elder' },

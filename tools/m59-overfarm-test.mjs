@@ -11,7 +11,7 @@ import { readToolSource } from './autopilot/source.mjs';
 // No socket, no roster, no broker. `node tools/m59-overfarm-test.mjs`.
 import { readFileSync } from 'node:fs';
 import { OVERFARM_DEFAULTS, normalizeOverfarm, unitCost, unitWorth, scoreItem,
-         overfarmPhase, planPickup, siftValue, mixtureOf } from './m59-overfarm.mjs';
+         overfarmPhase, planPickup, siftValue, mixtureOf, overfarmClockHold } from './m59-overfarm.mjs';
 
 let pass = 0, fail = 0;
 const ok = (cond, what) => { if (cond) { pass++; } else { fail++; console.log(`  FAIL: ${what}`); } };
@@ -402,6 +402,41 @@ section('un-buyable is evicted LAST, whatever it is worth');
     pack: [{ name: 'orc tooth', amount: 40 }], floors: { 'orc tooth': 0 },
     policy: { ...ON }, capacity: 50, sifted: 400 });
   ok(Array.isArray(bare.swaps), 'no un-buyable list means ordinary ranking, not blanket protection');
+}
+
+// ---------------------------------------------------------------------------------------
+section('overfarm_minutes: "town trips at most hourly" is a clock on the lap, not a sift target');
+{
+  // Operator 2026-12-07: "try not to do town trips more than hourly unless it's blocking", and "translate 'make town
+  // trips hourly / daily / every X minutes' directly into a farming strategy". The lap starts at the last delivery.
+  const n = normalizeOverfarm({ enabled: true, overfarm_minutes: 60 });
+  eq(n.overfarm_minutes, 60, 'the clock is read');
+  eq(n.unknown.length + n.rejected.length, 0, 'and is a recognised, in-range key');
+  eq(normalizeOverfarm({ enabled: true }).overfarm_minutes, null, 'silence keeps the sift target (no clock)');
+  eq(normalizeOverfarm({ enabled: true, overfarm_minutes: null }).overfarm_minutes, null, 'null is an explicit "no clock"');
+  const bad = normalizeOverfarm({ enabled: true, overfarm_minutes: 0 });
+  ok(bad.rejected.some(r => /overfarm_minutes/.test(r)) && bad.overfarm_minutes === null,
+     'zero is refused, reported, and keeps no clock');
+  eq(normalizeOverfarm({ enabled: true, overfarm_minutes: 1440 }).overfarm_minutes, 1440, 'daily is allowed');
+
+  const now = 10_000_000;
+  const held = overfarmClockHold({ minutes: 60, startedAt: now - 20 * 60_000, now });
+  ok(held?.held === true, 'twenty minutes into an hourly lap, a full pack is held');
+  eq(held?.remaining_minutes, 40, 'with forty minutes to go');
+  eq(overfarmClockHold({ minutes: 60, startedAt: now - 61 * 60_000, now }), null, 'past the hour the hold releases');
+  eq(overfarmClockHold({ minutes: 60, startedAt: now - 60 * 60_000, now }), null, 'and at exactly the hour');
+  eq(overfarmClockHold({ minutes: null, startedAt: now - 1, now }), null, 'no clock, no clock hold');
+  ok(overfarmClockHold({ minutes: 60, startedAt: null, now })?.held === true,
+     'an untimed lap is counted from now, never released early');
+
+  const autopilot = readToolSource(new URL('./m59-autopilot.mjs', import.meta.url), 'utf8');
+  const holdFn = autopilot.slice(autopilot.indexOf('  overfarmHoldsTrip() {'), autopilot.indexOf('  supplyShortfall() {'));
+  ok(/overfarmClockHold\(\{ minutes: o\.overfarm_minutes, startedAt: lap\.started_at \}\)/.test(holdFn),
+     'the keeper hold asks the clock');
+  ok(holdFn.indexOf('o.overfarm_minutes != null') > holdFn.indexOf('bulkFree < CONJURED_WEAPON_BULK'),
+     'AFTER every release: an unreadable pack or an unarmed body with no room still goes to town');
+  const game = readFileSync(new URL('./m59-game.mjs', import.meta.url), 'utf8');
+  eq((game.match(/left: 0, started_at: Date\.now\(\) \}/g) ?? []).length, 3, 'every new lap is stamped with its start');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

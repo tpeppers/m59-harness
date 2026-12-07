@@ -546,6 +546,16 @@ policy is absent:
   and the declared stockpile floors — so the things this fleet already refuses to SELL are
   also the things it refuses to trade away on the floor of a monster room.
 
+- **`overfarm_minutes` IS A CLOCK INSTEAD OF A SIFT TARGET** (operator 2026-12-07: *"try not to do town trips
+  more than hourly unless it's blocking"*). Set it and a full pack may not send the character to town until the lap
+  is that many minutes old; until then it keeps killing and trades up, exactly as the sift phase does. So "town trips
+  hourly / daily / every 20 minutes" is `overfarm: { enabled: true, overfarm_minutes: 60 | 1440 | 20 }`. It REPLACES
+  `overfarm_percent` as the hold when set (the percent still scales how much is bought for the lap). Like the sift
+  target it defers only the load and stack-ceiling triggers: `supply`, `unweighable` and an unarmed body with no
+  room to conjure still leave at once, and a room that drops little simply goes home full at the hour. The lap's
+  clock starts where a lap starts (the delivery below) and is stamped `started_at`; a keeper restart starts a new
+  lap, so it can hold up to one more interval. `autopilot action=status` shows `overfarm.lap.age_minutes`.
+
 - **A LAP ENDS WHERE THE GOODS DO.** The sift counter resets when the pack is emptied into a
   merchant, a vault or a chest, and only then: measured from a clock or a room change, a
   character that never delivers would farm for ever.
