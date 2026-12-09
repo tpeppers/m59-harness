@@ -34,7 +34,8 @@ universal, and the one checkout everybody *also* edits is the one that has to st
 
 **Corollary: land before you go idle.** A branch that only exists on this disk is not work that
 has landed. It is work nobody else can see, build on, or rescue. Landing means merging it into
-`main` *locally* and pushing `main` — never pushing the feature branch itself (rule 9).
+`main` *locally* and pushing `main` — never pushing the feature branch itself (rule 9). And landing
+is not the last step: removing the worktree is (rule 10).
 
 ---
 
@@ -328,3 +329,48 @@ git push origin HEAD:main                                  # the ONLY push: main
 
 What it replaced: PR #68 (2026-10-01) was opened publicly, then the merge was blocked waiting on
 a review nobody had asked for, with the fleet waiting on the fix.
+
+---
+
+## 10. Done means landed and cleaned up
+
+**Operator, 2026-12-08: cleanup is part of doing the work. Claude — or any agent — cleans up after
+itself, and checking work in includes deleting the worktree it was done in.** A task is done when
+its work has landed on `main` (rule 9) **and** the worktree and branch it used are gone:
+
+```bash
+git push origin HEAD:main                                  # rule 9: landed
+cd <anywhere outside the worktree>
+node tools/m59-worktrees.mjs --done <path-of-your-worktree>    # done: worktree and merged branch removed
+```
+
+`--done` removes only what nothing else holds. It refuses — and says why — when the worktree has a
+file whose exact content is nowhere in `main`'s history (somebody's work, however small), a merge
+conflict, commits on no branch, a running process or live `substrate/*.pid`, the only copy of a
+roster, or **any gitignored file that is not byte-identical to the same path in prod or the main
+checkout** (`node_modules` aside). That last one matters most, because nothing else shows it: `git
+status` never lists ignored files, and `git worktree remove` deletes them. A refusal is the to-do
+list: land what is worth keeping, delete what was scratch, move data where it belongs, run it
+again. It deletes the branch only if it is already on `origin/main`. To keep a worktree on purpose,
+`git worktree lock` it.
+
+Two backstops, because the rule is only as good as the agent that forgets it:
+
+* **A Claude Code hook** (`.claude/settings.json`, PostToolUse on Bash/PowerShell) notices a push to
+  `main` from a worktree and tells the session what is left of it, with the `--done` line to run.
+* **Every deploy sweeps.** `m59-deploy.mjs --cut --apply` ends with `m59-worktrees.mjs --clean`,
+  which removes every worktree that is safe to remove *and* idle for 7 days. Codex reads none of the
+  Claude files; the sweep is what catches its worktrees. `node tools/m59-worktrees.mjs` (no flag)
+  is the audit: every worktree, and the reason each one stays.
+
+**What it cost.** On 2026-12-08 this machine had **465 worktrees of this repository**. 57 no longer
+existed on disk, 222 were clean and idle for over a week, 45 were replay builds holding nothing that
+was not already in `main`'s history — and they hid the ~110 that held somebody's unlanded work and
+the handful holding the only copy of a roster. Rule 1 asked for a worktree per task and nothing
+said whose job it was to remove one, so nobody did. One sweep by hand took an afternoon; the tool
+encodes the rules that sweep used — and corrects the one it got wrong. That sweep counted only
+`history/`, `recordings/`, `savelog/` and `*.jsonl` as data, so the 268 worktrees it removed took
+every *other* gitignored file with them, unmeasured (the 126 that were left held 17 GB of such
+files: replays, trails, survival decisions, session evidence). The rest went to one locked
+`C:/code/m59-lab/leftovers` worktree (`leftovers/README.md` there indexes it), and the sources were
+removed: the operator judged little of it was work anybody would finish.

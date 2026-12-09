@@ -12,6 +12,19 @@ files under `docs/` (`m59-routing.md`, `m59-combat.md`, `m59-keeper.md`,
 
 This repository lets an agent play Meridian 59 as a real player character.
 
+## Done means landed and cleaned up
+
+Work in a worktree of your own, land it on `main` (`git push origin HEAD:main`, never a feature
+branch), and then remove the worktree and its branch — that last step is part of the task, not
+an extra:
+
+```bash
+node tools/m59-worktrees.mjs --done <path-of-your-worktree>   # refuses, and says why, if anything there is not on main
+```
+
+Every deploy sweeps worktrees that are safe to remove and idle for 7 days; do not rely on it.
+[`docs/m59-git-process.md`](docs/m59-git-process.md) rules 1, 9 and 10.
+
 ## Asked to install the game and make a fleet?
 
 ```bash

@@ -589,6 +589,20 @@ if (mode === '--cut') {
       } catch (e) { console.error('FAILED: the orders pin was not recorded — the code is deployed and the orders are not');
         console.error((e.stderr || e.stdout || e.message || '').toString().trim()); process.exit(1); }
     }
+    // CLEANING UP IS PART OF DONE (operator, 2026-12-08; docs/m59-git-process.md rule 10). Every
+    // cut sweeps the worktrees whose work has landed and that nobody has touched for a week —
+    // whatever an agent forgot to remove. Never fatal: the deploy has already happened.
+    const sweep = join(PROD, 'tools', 'm59-worktrees.mjs');
+    if (existsSync(sweep)) {
+      console.log(`\n-> sweep landed worktrees (m59-worktrees.mjs --clean; the audit is the same tool with no flag)`);
+      try {
+        const out = execFileSync(process.execPath, [sweep, '--clean', '--quiet'],
+                                 { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 900e3 });
+        if (out.trim()) console.log(out.trim().split('\n').map(l => '  ' + l).join('\n'));
+      } catch (e) {
+        console.error(`  sweep did not finish (the deploy is done): ${(e.stdout || e.stderr || e.message || '').toString().trim().split('\n').pop()}`);
+      }
+    }
     // KEEPERS ARE HANDED OFF, NOT LOGGED OFF. Keeper code loads through `restart-keepers`
     // (the broker's war_restart, memory-gated in m59-keeper-restart.mjs): nobody leaves the
     // world. A broker restart stops every keeper and logs the whole fleet off, so it is the

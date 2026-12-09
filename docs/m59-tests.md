@@ -15,6 +15,14 @@ and rail-book hashes. It opens no game connection. Exit1 indicates a failed
 positive/negative control or changed inputs; exit2 indicates explicitly
 unresolved/controller-only scope, rather than silently counting it as success.
 
+`m59-worktrees-test.mjs` (62) pins what `tools/m59-worktrees.mjs` may delete. It builds a throwaway repository
+with one worktree per rule and runs the real `--audit`, `--clean`, `--done` and `--hook` against it: a clean
+worktree, a file put back to a version main once had, and an uncommitted deletion go; a new file nobody else has,
+a detached commit on no ref, the only copy of a gitignored roster, 2 MB of run data, ONE small gitignored file
+nobody else has, a live pid file and prod stay; a gitignored file identical to prod's, node_modules and an old
+checkout detached at a deploy tag go; a removed worktree's branch is deleted only if it is on `origin/main`; `--done` refuses unlanded
+work and says why; the push hook speaks only after a push that landed. (docs/m59-git-process.md rule 10.)
+
 `m59-claudemd-test.mjs` (25) pins the budget on the root `CLAUDE.md` and the scoping of `.claude/rules/`
 (`tools/m59-claudemd.mjs`, run by the pre-commit hook and by a Claude Code PostToolUse hook). It refuses a root
 over 200 lines or 16 KiB, a routing row over 200 characters, a link or #anchor that does not resolve from the

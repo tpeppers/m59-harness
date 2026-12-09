@@ -66,6 +66,10 @@ operator's maps. Detail: [combat mode](docs/m59-combat-mode.md).
   worktree detached at a `deploy-YYYY-MM-DD` tag. Work lands on `main`; `node tools/m59-deploy.mjs
   --cut` tags it, `--verify` exits 1 on drift. **Never check a branch out, or commit, in the prod
   worktree** (the pre-commit hook refuses the commit). Process: [`docs/m59-git-process.md`](docs/m59-git-process.md).
+- **DONE MEANS LANDED AND CLEANED UP.** Work in a worktree of your own; when it has landed on `main`,
+  remove that worktree and its branch: `node tools/m59-worktrees.mjs --done <path>` (refuses if anything
+  in it, gitignored files included, exists nowhere else). A hook says so after each push to main; every deploy sweeps
+  what an agent forgot (`--clean`, idle 7 days). [Rule 10](docs/m59-git-process.md#10-done-means-landed-and-cleaned-up).
 - **The private server is on `127.0.0.1:15959`, not 5959** (admin 19998), a native `blakserv.exe`,
   so `docker ps` shows nothing. Check the listening port before concluding anything is down.
 - **`[Channel] Flush` defaults to `No`**, and with it off every server log stays at 0 bytes — which
