@@ -285,11 +285,20 @@ export function estimatePower(state, { flagCount = FLAG_COUNT } = {}) {
 // 150% at most); flat = what a NON-intriguing member gets instead (PFLAG_INTRIGUING needs the
 // PK switch on AND 40 base max health or a level-5 spell, player.kod PlayerIsIntriguing);
 // fixed = not power-scaled at all. `applies` says which factions get the kind and on what.
+//
+// REBELS GET NO SPELL POWER IN ANY SCHOOL. GetFactionSpellPowerBonus returns 0 for FACTION_REBEL
+// before it looks at the school; this table said 'every school' until 2026-12-09, which made the
+// /faction page credit every Jonas member with a spell bonus the server never pays.
+// LEARN CHANCE is not the teacher's purchase roll: it is added to GetInitialChance (skill.kod /
+// spell.kod), the gate ImproveAbility rolls on EVERY use before the improvement roll itself, so it
+// speeds practice. Rebels get it on every ability that is not a Spell (iSchool = $): weapon
+// proficiencies, slash/thrust, punch, brawling, parry, second wind, archery. Duke and Princess
+// get it only on their three schools' spells, never on a skill.
 export const BENEFITS = Object.freeze([
   { kind: 'spell', label: 'spell power', unit: '', base: 10, flat: 3,
-    applies: { duke: 'Qor, Riija, Kraanan spells', princess: "Shal'ille, Faren, Jala spells", rebel: 'every school', neutral: 'every school' } },
+    applies: { duke: 'Qor, Riija, Kraanan spells', princess: "Shal'ille, Faren, Jala spells", neutral: 'every school' } },
   { kind: 'learn', label: 'learn chance', unit: '', base: 10, flat: 2,
-    applies: { duke: 'Qor, Riija, Kraanan spells', princess: "Shal'ille, Faren, Jala spells", rebel: 'weapon skills, not spells', neutral: 'everything' } },
+    applies: { duke: 'Qor, Riija, Kraanan spells', princess: "Shal'ille, Faren, Jala spells", rebel: 'every skill (weapons, fists, parry, archery), no spell', neutral: 'everything' } },
   { kind: 'hit', label: 'to-hit', unit: '', base: 100, flat: 50,
     applies: { rebel: 'every attack', neutral: 'every attack' } },
   { kind: 'defense', label: 'defense', unit: '', base: 200, flat: 50,

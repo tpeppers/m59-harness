@@ -80,6 +80,11 @@ ok('benefits follow the Effects Part', () => {
   assert.deepEqual(benefitValue(by('defense'), 'neutral', { contribution: -10 }), { value: 0, max: 75 });   // never negative
   assert.deepEqual(benefitValue(by('spell'), 'duke', { intriguing: false }), { value: 3, max: 3, flat: true });
   assert.equal(benefitValue(by('damage'), 'rebel').value, 2);
+  // parlia.kod GetFactionSpellPowerBonus returns 0 for FACTION_REBEL in every school (2026-12-09: this table said
+  // 'every school'); the learn bonus is theirs on skills, so it stays.
+  assert.equal(benefitValue(by('spell'), 'rebel'), null);
+  assert.equal(benefitValue(by('spell'), 'rebel', { intriguing: false }), null);   // not even the flat 3
+  assert.deepEqual(benefitValue(by('learn'), 'rebel', { contribution: 100 }), { value: 10, max: 15 });
 });
 
 const dir = mkdtempSync(join(tmpdir(), 'faction-intel-'));
