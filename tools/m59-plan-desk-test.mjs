@@ -46,7 +46,7 @@ export const script = { name: 'zheng-he-lap', describe: 'test lap', params: { ag
 // ------------------------------------------------------------------ 1. protocol
 {
   const now = Date.now();
-  const text = [`M59PLANREQ\t1\t${now}\t4242\t${enc('76.214.42.186:5959')}\t${enc('t1')}\t${enc('Kermit')}\t99\t1`,
+  const text = [`M59PLANREQ\t1\t${now}\t4242\t${enc('203.0.113.59:5959')}\t${enc('t1')}\t${enc('Kermit')}\t99\t1`,
     `I\t11\t${enc('diamond')}\t40`, `I\t12\t${enc('red mushroom')}\t7`,
     `R\t5\tcourier.request\t${enc('item=elderberry&count=30&for=t1')}`, 'END', ''].join('\n');
   const r = parsePlanRequest(text, now);

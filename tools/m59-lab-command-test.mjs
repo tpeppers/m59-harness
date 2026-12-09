@@ -13,5 +13,5 @@ for(const bad of [[],['--fleet','prod','--game-port','18959','--admin-port','189
  [...args,'--','tools/m59-service.mjs','--fleet','prod']])assert.throws(()=>parseLabCommand(bad));
 const row=(host,port)=>({credentials:{host,port}});
 assert.equal(validateLabRoster({a:row('127.0.0.1',18959),b:row('localhost',18959)},18959),2);
-for(const roster of [{},[],{a:row('76.214.42.186',5959)},{a:row('127.0.0.1',18959),b:row('127.0.0.1',17959)}, {a:{}}])assert.throws(()=>validateLabRoster(roster,18959));
+for(const roster of [{},[],{a:row('203.0.113.59',5959)},{a:row('127.0.0.1',18959),b:row('127.0.0.1',17959)}, {a:{}}])assert.throws(()=>validateLabRoster(roster,18959));
 console.log('17 lab command checks passed');

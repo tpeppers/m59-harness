@@ -435,7 +435,7 @@ console.log(`\npatient keeper on ${kport.port} (pid ${kport.pid}, ${kport.charac
 const health = await (await fetch(`${BROKER}health`)).json();
 const owner = `shalille-train:${process.pid}`;
 // WHO AND WHERE, FROM THE BROKER THAT HOLDS THEM. This used to name the patient 'Beaker' and
-// the server 76.214.42.186:5959 outright, so it could lease exactly one character on exactly
+// the server <prod-server>:5959 outright, so it could lease exactly one character on exactly
 // one fleet — the one it was written for. The lease is pinned to the exact roster character
 // and game endpoint, so both have to be the broker's own answer for this agent, never a guess.
 const CHARACTER = health.session_characters?.[PATIENT] ?? kport.character ?? null;

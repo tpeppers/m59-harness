@@ -126,13 +126,13 @@ check(!/hunter2|password/i.test(text), 'PASSWORD-SHAPED DATA REACHED THE OUTPUT'
 const prodLocal = mkdtempSync(join(tmpdir(), 'm59-fleets-prod-'));
 mkdirSync(join(prodLocal, 'fleets'));
 const prodPath = join(prodLocal, 'fleets', 'production.json');
-writeFileSync(prodPath, JSON.stringify(roster('76.214.42.186', 5959, ['p1'])));
+writeFileSync(prodPath, JSON.stringify(roster('203.0.113.59', 5959, ['p1'])));
 
 const prodBroker = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({
     ok: true, pid: 909, root: '/somewhere/else/m59-harness', fleet: 'production',
-    state: prodPath, sessions: ['p1'], game_server: { host: '76.214.42.186', port: 5959 },
+    state: prodPath, sessions: ['p1'], game_server: { host: '203.0.113.59', port: 5959 },
   }));
 });
 await new Promise(done => prodBroker.listen(0, '127.0.0.1', done));

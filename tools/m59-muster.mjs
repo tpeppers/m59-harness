@@ -19,7 +19,7 @@
 //
 //   AMBIGUOUS NAME. A hero name is unique only by accident — two rosters on this machine can
 //   each hold a "Kermit", on different servers, and they are different bodies. Refused, with
-//   the qualified forms printed (prod:Kermit, or 76.214.42.186:5959/Kermit).
+//   the qualified forms printed (prod:Kermit, or <prod-server>:5959/Kermit).
 //
 //   TWO FLEETS AT ONCE. One errand cannot drive two rosters; the broker matches on the state
 //   path rather than the fleet label for precisely this reason.

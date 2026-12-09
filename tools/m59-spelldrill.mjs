@@ -229,7 +229,7 @@ const leaseCall = (action, extra = {}) => call('commander_lease', {
 // caller side that refusal reads only as a bare refusal. The sentence it actually
 // returns is: commander request requires an exact game server host and port. The broker
 // states both under /health.game_server, so they are read here rather than hard-coded —
-// m59-shalille-train.mjs carries a literal 76.214.42.186 and would lease against the wrong
+// m59-shalille-train.mjs carries a literal <prod-server> and would lease against the wrong
 // server the day this fleet moves.
 // AND IT WANTS THE CHARACTER NAME AS WELL AS THE AGENT: `each commander agent needs an exact
 // agent and character`. Both refusals arrive as prose, and the caller sees only that no lease

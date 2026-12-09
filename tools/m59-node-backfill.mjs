@@ -2,7 +2,7 @@
 // Import recorded melds from old receipts into node memory. DRY BY DEFAULT; --write applies.
 //
 //   node tools/m59-node-backfill.mjs                       what it WOULD add, changes nothing
-//   node tools/m59-node-backfill.mjs --server 76.214.42.186:5959 --write
+//   node tools/m59-node-backfill.mjs --server <prod-server>:5959 --write
 //   node tools/m59-node-backfill.mjs --as t4=Waldorf       name a character for agent-only receipts
 //
 // Sources, under --substrate (default this checkout's substrate/):

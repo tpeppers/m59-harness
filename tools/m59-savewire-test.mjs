@@ -16,7 +16,7 @@
 // logged-in player: AdminSaveGame sends SYSEVENT_SAVE, SendBlakodBeginSystemEvent relays every
 // system event as GARBAGE_MSG (commcli.c:242), and the system object's GarbageCollecting()
 // sends each user BP_WAIT (user.kod:2154). But the prod fleet plays on a REMOTE server
-// (76.214.42.186), and the checkpoint went to a local one the fleet is not connected to. It
+// (<prod-server>), and the checkpoint went to a local one the fleet is not connected to. It
 // produced files, reported success, and could not possibly have produced a marker. So prod's
 // boundary can only be waited for, and this is the only check that can be run on demand.
 //

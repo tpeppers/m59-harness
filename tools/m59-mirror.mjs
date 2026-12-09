@@ -51,7 +51,7 @@
 // broker's characters are actually connected to, read back from that broker — and the
 // second is the one that matters, because a broker on 127.0.0.1:8901 is EXACTLY what prod
 // looks like from this machine. The broker is local; the server is not. Every one of the
-// fleet's connections is outbound to 76.214.42.186. A check that only looked at the URL
+// fleet's connections is outbound to <prod-server>. A check that only looked at the URL
 // would pass on the single configuration this exists to prevent.
 import fs from 'node:fs';
 import path from 'node:path';

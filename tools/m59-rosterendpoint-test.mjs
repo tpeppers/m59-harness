@@ -54,14 +54,14 @@ check(got && got.host === '127.0.0.1' && got.port === 15959,
   `a loopback test roster did not report its own port (got ${JSON.stringify(got)})`);
 
 // A remote fleet is reported as itself, not normalised to loopback.
-const prod = write({ t1: slot('t1', '76.214.42.186', 5959), t2: slot('t2', '76.214.42.186', 5959) });
+const prod = write({ t1: slot('t1', '203.0.113.59', 5959), t2: slot('t2', '203.0.113.59', 5959) });
 const prodGot = rosterGameEndpoint(prod);
-check(prodGot && prodGot.host === '76.214.42.186' && prodGot.port === 5959,
+check(prodGot && prodGot.host === '203.0.113.59' && prodGot.port === 5959,
   'a remote roster did not report its own endpoint');
 
 // THE ONE THAT MATTERS MOST. A roster naming two servers describes a fleet that does not
 // exist; picking either one would put a confident wrong endpoint on the banner.
-const mixed = write({ a: slot('a', '127.0.0.1', 15959), b: slot('b', '76.214.42.186', 5959) });
+const mixed = write({ a: slot('a', '127.0.0.1', 15959), b: slot('b', '203.0.113.59', 5959) });
 check(rosterGameEndpoint(mixed) === null, 'a roster mixing two game servers picked one of them');
 
 // Same host, different ports, is still two servers.

@@ -144,12 +144,12 @@ eq(dm.relocateCmd(7125, 267, 13, 16),
 //
 // The maintenance port is unauthenticated and IP-restricted, and that is the entire
 // security model, so pointing this at somebody else's server is not a configuration
-// choice. prod is 76.214.42.186.
+// choice. prod is <prod-server>.
 ok(dm.isLoopbackHost('127.0.0.1') && dm.isLoopbackHost('localhost') && dm.isLoopbackHost('::1'));
-ok(!dm.isLoopbackHost('76.214.42.186'), 'prod is not this machine');
+ok(!dm.isLoopbackHost('203.0.113.59'), 'prod is not this machine');
 ok(!dm.isLoopbackHost(''), 'an empty host is not quietly treated as local');
 ok(!dm.isLoopbackHost(undefined));
-await assert.rejects(() => dm.dm(['show status'], { env: { M59_ADMIN_HOST: '76.214.42.186' } }),
+await assert.rejects(() => dm.dm(['show status'], { env: { M59_ADMIN_HOST: '203.0.113.59' } }),
                      /refusing to open a DM socket/,
                      'a remote host is refused before the connect, not after');
 n++;
@@ -318,7 +318,7 @@ ok(validate({ ...SPEC, characters: [], squads: [{ ...SPEC.squads[0], names: ['Al
      .some(p => /names lists 2 but count is 5/.test(p)));
 
 // prod has no maintenance socket and is not ours to create accounts on.
-ok(validate({ ...SPEC, server: { host: '76.214.42.186', port: 5959 } })
+ok(validate({ ...SPEC, server: { host: '203.0.113.59', port: 5959 } })
      .some(p => /only ever runs against a server on this machine/.test(p)));
 
 eq(validate({ ...SPEC, characters: [], squads: [] }),
@@ -359,7 +359,7 @@ eq(arenaCall({ ...IN_ARENA, text: '' }), null);
 eq(arenaCall({ ...IN_ARENA, text: '   ' }), null);
 
 // THE TWO GUARDS THAT MAKE THIS SAFE TO DEFAULT ON.
-eq(arenaCall({ ...IN_ARENA, host: '76.214.42.186', text: 'Alpha' }), null,
+eq(arenaCall({ ...IN_ARENA, host: '203.0.113.59', text: 'Alpha' }), null,
    'on prod the room contains real people and this must never fire');
 eq(arenaCall({ ...IN_ARENA, host: null, text: 'Alpha' }), null,
    'an unknown server is not assumed to be this one');

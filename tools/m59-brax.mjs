@@ -334,7 +334,7 @@ export async function runBrax(ctx,{expectedAgents=null,gatherMs=60000,timeoutMs=
   const follow=async(file,label)=>{
     const invokedAt=Date.now();
     // A REMOTE GAME SERVER NEEDS ITS EXACT ENDPOINT NAMED (railIdentityProblem: remote_requires_exact_expected_game).
-    // Without it every cliff climb on prod (76.214.42.186:5959) refused before moving -- 2026-10-23 party 1, eleven of
+    // Without it every cliff climb on prod (<prod-server>:5959) refused before moving -- 2026-10-23 party 1, eleven of
     // twelve farmers stopped at the Ancient Place with "Brax cliffs rail follower stopped". The broker's own /health
     // names the endpoint the session is on, so the check still refuses a wrong-fleet or wrong-server run.
     // Best effort: an unreadable /health leaves the flag off, which is exactly the old behaviour (and still refuses remote).

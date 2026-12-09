@@ -190,7 +190,7 @@ export function matchSmallTalk(text) {
 //  * THE SERVER MUST BE ON THIS MACHINE. `challenge` is a word spoken out loud to the
 //    room, and on `prod` the room contains real people — a fleet that shouts a game
 //    command at strangers because somebody said its name is a fleet that has to be
-//    turned off. prod is 76.214.42.186, so this cannot fire there by construction rather
+//    turned off. prod is <prod-server>, so this cannot fire there by construction rather
 //    than by remembering to configure it.
 //  * IT MUST BE STANDING IN AN ARENA. Outside one the word means nothing to anybody and
 //    is just noise in the room.

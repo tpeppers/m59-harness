@@ -96,7 +96,7 @@ export function indexRosters({ dirs = rosterDirs(), read = readFileSync, list = 
  *
  * A BARE NAME IS ALLOWED ONLY WHERE IT IS UNIQUE. "Kermit" resolves when exactly one roster
  * on this machine holds a Kermit. Where two do, it is REFUSED and the caller is told how to
- * disambiguate — `prod:Kermit`, or `76.214.42.186:5959/Kermit`. Picking one would be a
+ * disambiguate — `prod:Kermit`, or `<prod-server>:5959/Kermit`. Picking one would be a
  * coin-flip that moves somebody else's character, silently, which is the failure this whole
  * module exists to make impossible.
  *

@@ -13,7 +13,7 @@
 //
 // m59-shutdown.mjs copies the server's savegame directory aside before stopping. That
 // works for the local containerised server and does nothing at all for `prod`, which
-// lives on 76.214.42.186 — every one of the fleet's connections is OUTBOUND and nothing
+// lives on <prod-server> — every one of the fleet's connections is OUTBOUND and nothing
 // is listening locally. Running it against prod copies a stale save from an unrelated
 // local install and reports success, which is worse than reporting nothing.
 //

@@ -133,7 +133,7 @@ console.log('proxyFor prefers a gate-capable proxy');
 {
   const pdir = mkdtempSync(join(tmpdir(), 'm59-proxies-'));
   try {
-    const srv = { host: '76.214.42.186', port: 5959 };
+    const srv = { host: '203.0.113.59', port: 5959 };
     writeFileSync(join(pdir, '5961.json'), JSON.stringify({ listen: 5961, server: srv, pid: 1, at: 1 }));
     const find = () => proxyFor(srv.host, srv.port, { dir: pdir, isLive: () => true, startedAt: () => null });
     ok(find()?.listen === 5961, 'with only the swarm shim up, the client uses it');
@@ -156,10 +156,10 @@ console.log('proxyFor');
     // The advert that caused it, as it was on disk: written 2026-09-09, pid 59560.
     const at = 1789004300612;
     writeFileSync(join(pdir, '5960.json'),
-      JSON.stringify({ listen: 5960, server: { host: '76.214.42.186', port: 5959 }, pid: 59560, at }));
+      JSON.stringify({ listen: 5960, server: { host: '203.0.113.59', port: 5959 }, pid: 59560, at }));
     const live = () => true;
     let asked = 0;
-    const find = (startedAt, isLive = live, h = '76.214.42.186', p = 5959) =>
+    const find = (startedAt, isLive = live, h = '203.0.113.59', p = 5959) =>
       proxyFor(h, p, { dir: pdir, isLive, startedAt: () => { asked++; return startedAt; } });
 
     // 21:18 on 2026-09-24, when that pid was a prod keeper.
@@ -170,7 +170,7 @@ console.log('proxyFor');
     ok(find(null)?.listen === 5960, 'a start time that cannot be read keeps the old answer');
     asked = 0;
     ok(find(at - 1500, () => false) === null && asked === 0, 'a dead pid: no match, and no start-time lookup');
-    ok(find(at - 1500, live, '76.214.42.186', 15959) === null && asked === 0,
+    ok(find(at - 1500, live, '203.0.113.59', 15959) === null && asked === 0,
        'a proxy for another server is not asked about at all');
   } finally {
     rmSync(pdir, { recursive: true, force: true });

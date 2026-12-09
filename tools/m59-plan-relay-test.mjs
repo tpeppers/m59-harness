@@ -29,7 +29,7 @@ mkdirSync(join(vecna, 'plan'), { recursive: true });
 writeFileSync(join(vecna, 'plan', 'desk.json'), JSON.stringify({ pid: process.pid, at: Date.now(), since: Date.now(), fleet: 'prod', dir: vecna }));
 
 const request = ({ pid = 123, at = Date.now(), rows = [] } = {}) =>
-  ['M59PLANREQ\t2\t' + at + '\t' + pid + '\t' + enc('76.214.42.186:5959') + '\tacct9\tPepe\t777\t1', ...rows, 'END', ''].join('\n');
+  ['M59PLANREQ\t2\t' + at + '\t' + pid + '\t' + enc('203.0.113.59:5959') + '\tacct9\tPepe\t777\t1', ...rows, 'END', ''].join('\n');
 
 // ---- pure parts
 const slot = slotFor('steamdeck');

@@ -19,7 +19,7 @@ function keeper(said) {
     vitals: () => ({ health: { value: 30, max: 37 } }),
     say: t => spoken.push(t), tell: (id, t) => spoken.push(`tell ${id}: ${t}`) };
   const k = Object.create(Autopilot.prototype);
-  k.s = { need: () => c, client: c, view: () => ({ room: { num: 38 } }), credentials: { host: '76.214.42.186' },
+  k.s = { need: () => c, client: c, view: () => ({ room: { num: 38 } }), credentials: { host: '203.0.113.59' },
     pacer: { submit: async (kind, fn) => fn() }, name: null };
   k.policy = { hunt: ['skeleton'] };
   k.note = () => {};

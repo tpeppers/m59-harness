@@ -34,10 +34,10 @@ console.log('\nreading a client command line');
 {
   // The real one, verbatim from a Steam launch on the machine this was written for.
   const steam = '"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Meridian 59\\Meridian.exe" ' +
-                '/H:76.214.42.186 /P:5959 /U:t5 /W:t5 /Q /S';
+                '/H:203.0.113.59 /P:5959 /U:t5 /W:t5 /Q /S';
   const p = parseClientCommand(steam);
   ok('the account comes off /U:', p.account === 't5', JSON.stringify(p));
-  ok('the host comes off /H:', p.host === '76.214.42.186');
+  ok('the host comes off /H:', p.host === '203.0.113.59');
   ok('the port comes off /P: as a number', p.port === 5959);
 
   // The exe path contains spaces and is quoted; that must not confuse the flag scan.
@@ -61,11 +61,11 @@ console.log('\nreading a client command line');
 console.log('\nmatching a client to a character');
 {
   const known = (a) => ['t1', 't5', 't21'].includes(a);
-  const one = [{ pid: 31296, account: 't5', host: '76.214.42.186', port: 5959 }];
+  const one = [{ pid: 31296, account: 't5', host: '203.0.113.59', port: 5959 }];
 
   const hit = soleClientAgent(one, known);
   ok('a single recognised client is claimed', hit.agent === 't5' && hit.pid === 31296);
-  ok('and it carries the host through for the caller to check', hit.host === '76.214.42.186');
+  ok('and it carries the host through for the caller to check', hit.host === '203.0.113.59');
 
   ok('no client at all is refused', soleClientAgent([], known).agent === null);
   ok('and says so plainly', /no Meridian client/.test(soleClientAgent([], known).why));
@@ -187,11 +187,11 @@ console.log('\ndeciding whether to look for a client at all');
 // the world, and there is nothing cautious about doing that to both of them.
 {
   console.log('\nwhich roster characters a person is already holding');
-  const roster = { t1: '76.214.42.186', t5: '76.214.42.186', t9: null };
+  const roster = { t1: '203.0.113.59', t5: '203.0.113.59', t9: null };
   const host = (a) => (a in roster ? roster[a] : undefined);
 
-  const two = clientsHoldingRoster([{ pid: 10, account: 't1', host: '76.214.42.186' },
-                                    { pid: 11, account: 't5', host: '76.214.42.186' }], host);
+  const two = clientsHoldingRoster([{ pid: 10, account: 't1', host: '203.0.113.59' },
+                                    { pid: 11, account: 't5', host: '203.0.113.59' }], host);
   eq('two clients are BOTH stood down for', two.held.map(h => h.agent), ['t1', 't5']);
   eq('and nothing is left unexplained', two.unknown.length, 0);
 
@@ -200,7 +200,7 @@ console.log('\ndeciding whether to look for a client at all');
   ok('and the reason says which server it is on',
      /pointed at 127\.0\.0\.1/.test(foreign.unknown[0]?.why || ''), foreign.unknown[0]?.why);
 
-  const stranger = clientsHoldingRoster([{ pid: 13, account: 'somebodyelse', host: '76.214.42.186' }], host);
+  const stranger = clientsHoldingRoster([{ pid: 13, account: 'somebodyelse', host: '203.0.113.59' }], host);
   eq('an account outside this roster is left alone', stranger.held.length, 0);
   ok('and named as not ours', /not in this roster/.test(stranger.unknown[0]?.why || ''));
 
@@ -210,7 +210,7 @@ console.log('\ndeciding whether to look for a client at all');
      nameless.unknown[0]?.pid === 14);
 
   // A roster entry with no host recorded must not become a reason to log a person out.
-  const hostless = clientsHoldingRoster([{ pid: 15, account: 't9', host: '76.214.42.186' }], host);
+  const hostless = clientsHoldingRoster([{ pid: 15, account: 't9', host: '203.0.113.59' }], host);
   eq('an entry with no host on record is trusted, not refused', hostless.held.map(h => h.agent), ['t9']);
 
   // A hand-typed launch gives no /H: at all, and that is the commonest way in after a

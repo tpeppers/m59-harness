@@ -736,10 +736,10 @@ const gateCreds = (row) => ({ creds: { account: row.agent, password: 'm59-gate',
 // THE SERVER'S ADDRESS AS THIS MACHINE MUST DIAL IT. The roster records the address the
 // world uses, which for a server behind the same NAT as this machine is our own public IP --
 // and a home router asked to loop that back inside (hairpin NAT) may half-do it: the Deck's
-// client got the server's first 243 bytes from 76.214.42.186 and then nothing, sitting at
+// client got the server's first 243 bytes from <prod-server> and then nothing, sitting at
 // "connecting" for ever. So a machine on the server's LAN says where the server really is:
 //
-//   M59_HOST_ALIAS=76.214.42.186=192.168.1.242     (comma-separate several)
+//   M59_HOST_ALIAS=<prod-server>=192.168.1.242     (comma-separate several)
 //
 // Only the launch is rewritten. The roster keeps the public address, which is the right
 // one for the broker and keepers on every machine outside that LAN.

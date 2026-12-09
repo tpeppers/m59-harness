@@ -111,7 +111,7 @@ const base = { fleet: 'shadow', gameHost: '127.0.0.1', gamePort: 15959, adminHos
 ok(refusals(base).length === 0, 'the lab shadow fleet is allowed');
 ok(refusals({ ...base, fleet: 'prod' }).length > 0, 'prod is refused');
 ok(refusals({ ...base, roster: 'C:/x/substrate/fleets/prod.json' }).length > 0, 'a non-shadow roster is refused');
-ok(refusals({ ...base, gameHost: '76.214.42.186' }).length > 0, 'a remote game server is refused');
+ok(refusals({ ...base, gameHost: '203.0.113.59' }).length > 0, 'a remote game server is refused');
 ok(refusals({ ...base, gamePort: 5959 }).length > 0, 'port 5959 is refused');
 ok(refusals({ ...base, httpPort: 8901 }).length > 0, 'the production broker port is refused');
 

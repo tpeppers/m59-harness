@@ -11,7 +11,7 @@
 //
 // The command line carries the answer. m59-shortcuts.mjs writes, and Steam launches:
 //
-//   Meridian.exe /H:76.214.42.186 /P:5959 /U:t5 /W:<password> /Q /S
+//   Meridian.exe /H:<prod-server> /P:5959 /U:t5 /W:<password> /Q /S
 //
 // so /U: IS the agent name. Read it rather than guessing.
 //

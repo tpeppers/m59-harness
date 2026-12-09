@@ -22,7 +22,7 @@
 //  * IT WILL NOT POINT AT A SERVER THAT IS NOT ON THIS MACHINE. Every step here is
 //    either the unauthenticated maintenance socket or account creation, and neither is
 //    something you have the right to do to somebody else's server. `prod` lives on
-//    76.214.42.186 and this refuses it by address, not by convention.
+//    <prod-server> and this refuses it by address, not by convention.
 //  * IT WILL NOT RE-ROLL A CHARACTER THAT ALREADY HAS THE RIGHT NAME. A re-roll is a
 //    suicide followed by a replacement and there is no undo, so `up` is idempotent by
 //    checking first: run it twice and the second run kits and places the characters the
