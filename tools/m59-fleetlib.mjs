@@ -339,6 +339,10 @@ export async function runNamed(name, params, { scripts, fleetScript, onLog = con
     // refusing the group. fleetScript narrows `agents` IN PLACE -- the same array the steps closure above hands the
     // script -- so the script's own group is the bodies that started.
     partialStart: script.partialStart ?? null,
+    // HOW LONG A DEATH MAY TAKE TO WALK BACK. The runtime default (5 min) suits an ordinary exit; an
+    // errand whose deaths are the point -- the Underworld node walk, measured 5.5 min solo on the
+    // shadow fleet 2026-12-08 -- sets its own, or every death reads as "did not recover".
+    reviveMs: Number(script.reviveMs) > 0 ? Number(script.reviveMs) : undefined,
   });
   // Initialization scripts may hand standing work to a managed service only
   // AFTER the runner has cancelled its journeys and released every body/lock.

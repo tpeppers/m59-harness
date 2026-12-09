@@ -3258,7 +3258,12 @@ async function recoverFromDeath(ctx, agent, budgetMs) {
     while (Date.now() < until) {
       await sleep(ctx.pollMs);
       const now = await observe(agent);
-      if (!now.ok || now.dead) continue;
+      // ON ITS FEET NEEDS A ROOM. A status with no room in it is not evidence of life: `dead` is
+      // read off the room NAME, so a keeper that stalled mid-answer (3-7 s event-loop blocks in its
+      // Underworld node solve, shadow fleet 2026-12-08) read as revived, "back on its feet in room
+      // null". Re-taking the body then cancelled the keeper's walk -- the node solve itself -- and
+      // spent one of the character's two lifetime node attempts.
+      if (!now.ok || now.dead || now.room == null || Number(now.room) === 1) continue;
       const inv = await call('inventory', { agent }, 40_000).catch(() => ({ items: [] }));
       const purse = purseOf(inv.items || []);
       ctx.log(agent, `back on its feet in ${now.roomName || 'room ' + now.room} at ${now.hpText}` +

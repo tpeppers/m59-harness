@@ -2641,7 +2641,7 @@ which never name the town, still count, and the "already been chosen" refusal re
 the plan declares its one room and passes the trap check; that it refuses without `confirm=true`; and
 that a character already living in the target town walks nowhere and says nothing.
 
-**`m59-assassin-node-test.mjs` (10 groups) — joining the Assassin game, and walking a match to a
+**`m59-assassin-node-test.mjs` (12 groups) — joining the Assassin game, and walking a match to a
 chosen winner.** `tools/fleetscripts/assassin-join.mjs` says "blade" to Roq (Barloque, 110);
 `tools/fleetscripts/assassin-node-run.mjs` gathers the combatants in the Cibilo Creek Inn (153) and
 has the winner kill the rest with its black dagger, so each victim's keeper takes the Underworld node
@@ -2649,9 +2649,13 @@ on a free death. Read from `M59_ROOT` when present, Roq's four replies and the d
 be the kod's own text. It pins the kill order around the ring (assgame.kod: each combatant may hit
 only its neighbours): a closed ring is walked forward, a stranger forward switches to the backward
 side, strangers both ways leave the far side reported as unreachable, a member that never read its
-blade blocks like a stranger, and a two-player ring kills the one opponent once. And that both plans
-compile: the join walks to Roq and only goes home when asked; the run sends everyone to the inn and
-gives only the winner the killing step.
+blade blocks like a stranger, and a two-player ring kills the one opponent once. That a ghost counts
+as back only on positive evidence, a known room that is not the Underworld: on the shadow fleet
+(2026-12-08) a stalled keeper answered with no room, read as alive, and two more victims were killed
+into a node solve already under way. That the errand posture lifts `confine_rooms` and town trips
+(prod's characters are confined, and a confined keeper refuses the walk outright) and puts back
+exactly what it found, always. And that both plans compile: the join walks to Roq and only goes home
+when asked; the run sends everyone to the inn and gives only the winner the killing step.
 
 **`m59-faction-intel-test.mjs` (8 groups) — what the fleet overhears about the struggle, and the
 `/faction` board.** The server never reports faction power; `tools/m59-faction-intel.mjs` catches

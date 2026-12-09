@@ -8,8 +8,8 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { roqVerdict, script as join_, ROQ_ROOM } from './fleetscripts/assassin-join.mjs';
-import { parseDaggerTarget, planKills, script as run, INN_ROOM } from './fleetscripts/assassin-node-run.mjs';
+import { roqVerdict, errandPosture, script as join_, ROQ_ROOM } from './fleetscripts/assassin-join.mjs';
+import { parseDaggerTarget, planKills, isBack, isGhost, settleWait, script as run, INN_ROOM } from './fleetscripts/assassin-node-run.mjs';
 
 let n = 0;
 const ok = async (name, fn) => { try { await fn(); n++; } catch (e) { console.error(`FAIL ${name}`); throw e; } };
@@ -85,24 +85,64 @@ await ok('two-player ring: the one opponent is both primary and secondary, kille
   assert.equal(p.closed, true);
 });
 
-await ok('the join plan walks to Roq, says blade, verifies, and only goes home when asked', async () => {
+await ok('a ghost is back only on positive evidence: a known room that is not the Underworld', () => {
+  // 2026-12-08: a stalled keeper answered status with no room; read as "alive", two victims were
+  // killed into a solve already under way.
+  assert.equal(isBack({ ok: true, room: null, dead: false }), false);
+  assert.equal(isBack({ ok: true, room: 1, dead: false }), false);
+  assert.equal(isBack({ ok: false }), false);
+  assert.equal(isBack({ ok: true, room: 153, dead: false }), true);
+  assert.equal(isGhost({ ok: true, room: 1, dead: false }), true);
+  assert.equal(isGhost({ ok: true, room: null, dead: true }), true);
+  assert.equal(isGhost({ ok: true, room: null, dead: false }), false);
+});
+
+await ok('the next kill waits out the last node window, measured from the ghost return', () => {
+  // 2026-12-08: Cccc killed 43 s into Jjjj's 60 s window found the node gone 31 s later.
+  assert.equal(settleWait(null, 65, 1_000), 0);
+  assert.equal(settleWait(1_000, 65, 1_000), 65_000);
+  assert.equal(settleWait(1_000, 65, 50_000), 16_000);
+  assert.equal(settleWait(1_000, 65, 70_000), 0);
+});
+
+await ok('the join plan lifts confinement, walks to Roq, says blade, verifies, and always restores the orders', async () => {
   const plain = await join_.steps({ agent: 'a', agents: ['a'] });
-  assert.equal(plain[0].to, ROQ_ROOM);
+  assert.equal(plain[0].do, 'verify');                 // the posture: a confined keeper refuses the walk
+  assert.equal(plain[1].to, ROQ_ROOM);
   assert.ok(plain.some(s => s.do === 'say' && s.text === 'blade'));
-  assert.ok(plain.some(s => s.do === 'verify'));
-  assert.ok(!plain.some(s => s.always));
+  assert.deepEqual(plain.filter(s => s.always).length, 1);
+  assert.equal(plain.at(-1).always, true);             // the orders go back even when the join fails
   const home = await join_.steps({ agent: 'a', agents: ['a'], home: 52 });
-  assert.equal(home.at(-1).to, 52);
+  assert.equal(home.at(-2).to, 52);
+  assert.equal(home.at(-2).always, true);
   assert.equal(home.at(-1).always, true);
+});
+
+await ok('the posture lifts confine_rooms and town trips, then puts back exactly what it found', async () => {
+  const sent = [];
+  const call = async (tool, args) => {
+    sent.push(args);
+    return args.action === 'status' ? { mode: 'farm', policy: { assignedRoom: 153, confineRooms: [153], townTrips: true } } : { ok: true };
+  };
+  const { set, restore } = errandPosture({ room: 110, label: 't' });
+  const state = {};
+  assert.equal((await set.fn({ agent: 'a', call, state })).ok, true);
+  assert.deepEqual([sent[1].mode, sent[1].confine_rooms, sent[1].town_trips, sent[1].assigned_room], ['survive', [], false, 110]);
+  assert.equal((await restore.fn({ agent: 'a', call, state })).ok, true);
+  assert.deepEqual([sent[2].mode, sent[2].confine_rooms, sent[2].town_trips, sent[2].assigned_room], ['farm', [153], true, 153]);
+  // nothing changed, nothing restored
+  sent.length = 0;
+  assert.equal((await restore.fn({ agent: 'a', call, state: {} })).ok, true);
+  assert.equal(sent.length, 0);
 });
 
 await ok('the run plan: everyone gathers in the inn; only the winner has the killing step', async () => {
   const agents = ['w', 'a', 'b'];
-  const p = { agents, winner: 'w', batch: 1, ghostWaitMin: 8, killBudgetSec: 120, gatherMin: 20, maxWaitMin: 360 };
+  const p = { agents, winner: 'w', batch: 1, ghostWaitMin: 8, nodeWindowSec: 65, killBudgetSec: 120, gatherMin: 20, maxWaitMin: 360 };
   const w = await run.steps({ ...p, agent: 'w' }), a = await run.steps({ ...p, agent: 'a' });
-  for (const plan of [w, a]) assert.equal(plan[0].to, INN_ROOM);
+  for (const plan of [w, a]) { assert.equal(plan[1].to, INN_ROOM); assert.equal(plan.at(-1).always, true); }
   assert.equal(w.length, a.length);
-  assert.equal(w.filter(s => s.do === 'verify').length, 2);
+  assert.equal(w.filter(s => s.do === 'verify' && !s.always).length, 3);
   assert.ok(!w.some(s => s.do === 'walk' && s.to !== INN_ROOM));
   await assert.rejects(run.resolveAgents({ agents: ['a', 'b'], winner: 'w' }), /winner w must be one of agents/);
 });

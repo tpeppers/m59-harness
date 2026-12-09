@@ -58,6 +58,45 @@ export function roqVerdict(lines = []) {
   return { joined: null, why: text ? `Roq said: ${text.slice(0, 200)}` : 'no reply was heard from Roq' };
 }
 
+// THE KEEPER'S ORDERS MUST LET IT WALK, AND MUST BE PUT BACK. A keeper confined to its room refuses
+// every journey elsewhere before it starts (m59-fleetscript.mjs, confinement_refused_travel), and
+// prod's characters are confined: measured on the shadow fleet 2026-12-08, all five of the first
+// trial refused the walk to 110 within a second ("the keeper is confined to 153"). The errand
+// lifts confine_rooms, stops town trips (a shopping walk mid-match takes the body out of reach), and
+// points assigned_room at the errand's room so a survival rung that hands the body back mid-errand
+// steers it here, not home. `restore` puts the original orders back, always -- the same contract as
+// group-walk.mjs. Returns two steps; `set` goes first, `restore` last.
+export function errandPosture({ room = null, label = 'assassin' } = {}) {
+  const set = verify(async ({ agent, call, state }) => {
+    const st = await call('autopilot', { action: 'status', agent }, 30_000).catch(() => null);
+    const pol = st?.policy ?? {};
+    state.errandPosture = {
+      mode: st?.mode ?? 'survive', assigned_room: pol.assignedRoom ?? null,
+      confine_rooms: Array.isArray(pol.confineRooms) ? pol.confineRooms : [],
+      town_trips: pol.townTrips ?? null,
+    };
+    const during = { mode: 'survive', confine_rooms: [], town_trips: false, ...(room != null ? { assigned_room: room } : {}) };
+    const r = await call('autopilot', { action: 'start', agent, ...during, why: `${label}: lifting confinement for the errand` }, 60_000)
+      .catch(e => ({ error: e.message }));
+    if (r?.error) return { ok: false, why: `could not lift the keeper's confinement: ${r.error}` };
+    state.errandPostureSet = true;
+    return { ok: true, was: state.errandPosture };
+  }, 'lift the keeper confinement for the errand');
+  const restore = {
+    ...verify(async ({ agent, call, state }) => {
+      if (!state.errandPostureSet) return { ok: true, why: 'nothing was changed' };
+      const o = state.errandPosture;
+      const back = { mode: o.mode, assigned_room: o.assigned_room, confine_rooms: o.confine_rooms };
+      if (o.town_trips != null) back.town_trips = o.town_trips;
+      const r = await call('autopilot', { action: 'start', agent, ...back, why: `${label}: orders restored` }, 60_000)
+        .catch(e => ({ error: e.message }));
+      return r?.error ? { ok: false, why: `orders NOT restored (${r.error}); wanted ${JSON.stringify(back)}` } : { ok: true, back };
+    }, 'restore the keeper orders'),
+    always: true,
+  };
+  return { set, restore };
+}
+
 export const script = {
   name: 'assassin-join',
   describe: 'Walk to Roq (Barloque, room 110), say "blade" to join the next Assassin match, and verify the black dagger arrived.',
@@ -84,7 +123,9 @@ export const script = {
     minHealth: { type: 'number', default: 1, describe: 'fraction of health required to set out' },
   },
   async steps({ home }) {
+    const posture = errandPosture({ room: ROQ_ROOM, label: 'assassin-join' });
     return [
+      posture.set,
       walk(ROQ_ROOM, { why: 'Roq, the assassin game master' }),
       walkTo(ROQ_SQUARE.col - 2, ROQ_SQUARE.row, { within: 2, room: ROQ_ROOM, why: 'into earshot of Roq' }),
       say('blade', { to: 'Roq', expect: /blade|marked|not ready|in session|not accepting/i, retries: 1 }),
@@ -105,6 +146,7 @@ export const script = {
         return { ok: false, joined: false, why: verdict.why };
       }, 'no black dagger in the pack after saying "blade" to Roq'),
       ...(home != null ? [{ ...walk(Number(home)), always: true }] : []),
+      posture.restore,
     ];
   },
 };

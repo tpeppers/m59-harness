@@ -34,7 +34,14 @@
 // which spends one of its two lifetime attempts and sends it out the ordinary way. The 5x5 box
 // around the rip holds plenty of bodies; what is missing is a mode where the extra ghosts WAIT in
 // the box for one solver, and that is a keeper change, not a script one. Measured solo runs took
-// 200-250 s, so batch=1 costs about four minutes a victim. Raise `batch` only knowing that.
+// 200-250 s earlier and 5.5 min on the shadow fleet (2026-12-08), and the next kill then waits for the
+// last node window to close (`nodeWindowSec`, see below), so batch=1 costs six or seven minutes a
+// victim. Raise `batch` only knowing that.
+// MEASURED, shadow fleet 2026-12-08, when a bug let three ghosts overlap: Jjjj solved; Eeee, killed
+// three minutes in, arrived inside the window and bonded in under a minute; Jjjj, the solver, was then
+// blocked short of the node ("central-rip-approach waypoint object_blocked") and missed it; Oooo,
+// a minute later, found "central_corpse_node_not_present". One solve did serve a second ghost --
+// batching CAN work -- but only for whoever is already standing at the node when it opens.
 //
 // WHILE A VICTIM WAITS IT STAYS HELD, ON PURPOSE. The lease keeps its keeper from walking it out of
 // the inn before its turn. Dying while held is handled by fleetScript itself (release, then wait
@@ -47,6 +54,7 @@
 // both ways from the winner until it meets one, kills only fleet characters, and reports the match
 // as unfinished.
 import { walk, walkTo, act, verify, pack, observe, knownCharacters } from '../m59-fleetscript.mjs';
+import { errandPosture } from './assassin-join.mjs';
 
 export const INN_ROOM = 153;                       // Cibilo Creek Inn, Cor Noth (corinn.kod)
 export const HUDDLE = Object.freeze({ row: 5, col: 6 }); // beside the inn's teleport square (5,5)
@@ -56,6 +64,21 @@ const SHATTER_RE = /black blade shatters/i;        // BlackDagger_impact: expell
 const SLAIN_RE = /You have slain/i;                // BlackDagger_dies_killer
 const DAGGER_SWING_RE = /black dagger/i;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+export const UNDERWORLD_ROOM = 1;
+
+/**
+ * BACK FROM THE DEAD NEEDS POSITIVE EVIDENCE: a known room that is not the Underworld. `observe`
+ * calls a body dead only when the room NAME says Underworld, so a status with no room in it read as
+ * alive. Measured on the shadow fleet 2026-12-08: Jjjj's keeper stalled 3-7 s at a time inside its
+ * node solve, a status came back without a room, the winner counted the ghost as returned, and two
+ * more victims were killed into a puzzle that was already being solved -- one bonded on Jjjj's
+ * solve, Jjjj (blocked at the node by that body) and the third missed the 60 s window.
+ */
+export const isBack = o => Boolean(o?.ok) && o.room != null && Number(o.room) !== UNDERWORLD_ROOM && !o.dead;
+/** Milliseconds still to wait, after the last ghost came back, for its node window to have closed. */
+export const settleWait = (lastBackAt, windowSec = 65, now = Date.now()) =>
+  lastBackAt ? Math.max(0, lastBackAt + windowSec * 1000 - now) : 0;
+export const isGhost = o => Boolean(o?.ok) && (o.dead || Number(o.room) === UNDERWORLD_ROOM);
 
 /**
  * Read a black dagger's description. In session it ends with
@@ -139,6 +162,8 @@ export const script = {
   name: 'assassin-node-run',
   describe: 'Gather Assassin-match participants in the Cibilo Creek Inn; the chosen winner kills the rest one by one with its black dagger, and each victim\'s keeper takes the Underworld node on the free death.',
   partialStart: { min: 2 },
+  // A victim's death is a node walk (5.5 min measured solo) plus the exit, not the 5-min ordinary exit.
+  reviveMs: 12 * 60_000,
   recipe: {
     effect: 'Ends the current Assassin match with `winner` as sole survivor (when every combatant is ' +
             'in this run), and gives every other participant a free death -- which their keepers use ' +
@@ -148,7 +173,7 @@ export const script = {
             'every participant logged in and present: a body that logs off with a dagger gem out is ' +
               'expelled (bkdagger.kod UserLogoff), and the winner\'s target must be in the room',
             'keeper policy underworld_node on (the default) for the victims'],
-    cost: { money: 'none', time: '~4-5 min per victim at batch=1 (the node walk), plus the walk to Cor Noth',
+    cost: { money: 'none', time: '~6-7 min per victim at batch=1 (the node walk, then a 65 s settle), plus the walk to Cor Noth',
             risk: 'the road to Cor Noth; nothing in the inn. A miss-click on a non-opponent costs dagger ' +
                   'charges, so the script swings only at the name on the dagger' },
     notes: ['dry=true reads every dagger and prints the kill order without moving anyone',
@@ -166,6 +191,7 @@ export const script = {
     winner: { type: 'string', required: true, describe: 'the agent that survives (and does not get the node)' },
     batch: { type: 'number', default: 1, describe: 'victims allowed in the Underworld at once (see the header before raising)' },
     ghostWaitMin: { type: 'number', default: 8, describe: 'longest wait for a ghost to come back before the next kill' },
+    nodeWindowSec: { type: 'number', default: 65, describe: 'after a ghost is back, wait this long for its node window (60 s) to close before the next kill' },
     killBudgetSec: { type: 'number', default: 120, describe: 'give up on one victim after this long swinging' },
     gatherMin: { type: 'number', default: 20, describe: 'how long the winner waits for everyone to arrive and read their dagger' },
     maxWaitMin: { type: 'number', default: 360, describe: 'how long a victim waits for its turn' },
@@ -199,7 +225,10 @@ export const script = {
 
   async steps(p) {
     const run = runFor(p), me = p.agent, isWinner = me === p.winner;
+    // Confinement lifted, town trips off, home pointed at the inn for the run; put back at the end.
+    const posture = errandPosture({ room: INN_ROOM, label: 'assassin-node-run' });
     const gather = [
+      posture.set,
       walk(INN_ROOM, { why: 'the Cibilo Creek Inn, where the match is walked through' }),
       walkTo(HUDDLE.col, HUDDLE.row, { within: 1, room: INN_ROOM, why: 'within dagger reach of the winner' }),
       act('rest', { stand: true }),
@@ -226,16 +255,17 @@ export const script = {
           if (!p.agents.includes(p.winner) || run.failed.has(p.winner))
             return { ok: false, why: `the winner ${p.winner} is not running (${run.failed.get(p.winner) ?? 'left out'})` };
           const o = await look(agent).catch(() => null);
-          if (o?.ok && o.dead) {
+          if (isGhost(o)) {
             run.ghosts.add(agent); run.killed.add(agent);
             return { ok: false, dead: true, why: 'assassinated: free death, the keeper takes the Underworld node' };
           }
-          if (run.killed.has(agent) && o?.ok && !o.dead) return { ok: true, assassinated: true };
+          if (run.killed.has(agent) && isBack(o)) return { ok: true, assassinated: true };
           if (run.done) return { ok: false, why: `the winner finished without reaching this character: ${run.why ?? '?'}` };
           await sleep(1500);
         }
         return { ok: false, why: `not assassinated within ${p.maxWaitMin} min` };
-      }, 'waiting to be assassinated')];
+      }, 'waiting to be assassinated'),
+      posture.restore];
 
     return [...gather,
       verify(async ({ call, agent, fleet }) => {
@@ -268,12 +298,19 @@ export const script = {
           for (;;) {
             for (const g of [...run.ghosts]) {
               const o = await observe(g).catch(() => null);
-              if (o?.ok && !o.dead) run.ghosts.delete(g);
+              if (isBack(o)) { run.ghosts.delete(g); run.lastBackAt = Date.now(); }
             }
             if (run.ghosts.size < Math.max(1, Number(p.batch))) break;
             if (Date.now() > ghostUntil) { log(`ghosts still out after ${p.ghostWaitMin} min: ${[...run.ghosts].join(', ')} -- going on`); break; }
             await sleep(5000);
           }
+          // LET THE LAST NODE WINDOW CLOSE. A solve opens the node for 60 s (uworld.kod DELETE_PORTAL_DELAY)
+          // and refuses a re-solve until it closes, and a ghost that bonds is back out well inside it. A
+          // victim killed then arrives to a node already open, does not solve, and loses the race to its
+          // disappearance: Cccc, shadow fleet 2026-12-08, killed 43 s into Jjjj's window, "central corpse
+          // node not present" 31 s later -- its last lifetime attempt.
+          const settle = settleWait(run.lastBackAt, Number(p.nodeWindowSec));
+          if (settle > 0) { log(`waiting ${Math.ceil(settle / 1000)}s for the last node window to close`); await sleep(settle); }
           // LEGALITY, READ FRESH. Forward: my dagger names the victim. Backward: the victim's names me.
           const want = String(charOf(victim)).toLowerCase(), meName = String(charOf(agent)).toLowerCase();
           const legal = via === 'primary'
@@ -301,7 +338,7 @@ export const script = {
             if (lines.some(l => DAGGER_SWING_RE.test(l))) sawDagger = true;
             if (lines.some(l => SLAIN_RE.test(l))) dead = true;
             const o = await observe(victim).catch(() => null);
-            if (o?.ok && o.dead) dead = true;
+            if (isGhost(o)) dead = true;
             if (!dead && !sawDagger && Date.now() - swingFrom > 15_000)
               return finish(false, `no black-dagger swing was reported in 15 s (${r?.error ?? (lines.slice(0, 2).join(' | ') || 'silence')}) -- is it wielded, and in reach?`);
           }
@@ -317,6 +354,7 @@ export const script = {
         return finish(true, won ? `the match is over and ${agent} won` : 'the match is still open (strangers, or a victim survived)',
                       { won, closed: plan.closed, outside: plan.outside });
       }, 'the walk-through did not finish'),
+      posture.restore,
       // The winner re-arms with its real weapon once the dagger is gone: the keeper's arming pass does it.
     ];
   },
