@@ -46,9 +46,18 @@ This is enforced now rather than asked for: `tools/hooks/pre-commit` refuses a c
 worktree whose HEAD is detached at a `deploy-*` tag. Install it once per clone —
 
 ```bash
-# from the trunk checkout, and ABSOLUTE — see below
-git config core.hooksPath "$(git rev-parse --show-toplevel)/tools/hooks"
+# ABSOLUTE, and at the PROD worktree — see both paragraphs below
+git config core.hooksPath "C:/code/m59-lab/prod-deploy/tools/hooks"
 ```
+
+**Point it at `prod-deploy`, not at a working checkout (since 2026-12-08).** One file at that path
+is the hook for EVERY worktree, and it is whatever that checkout currently holds. It used to point
+at the trunk checkout, which on 2026-12-08 was parked 682 commits behind `main` (Oct 16) under
+another agent's uncommitted work — so a hook change merged to `main` would never have run anywhere.
+`prod-deploy` is moved forward by every `m59-deploy.mjs --cut` and is never edited, so the hook in
+force is the last deployed one, and a hook change goes live at the next deploy. (The CLAUDE.md
+budget check it calls is read from the COMMITTING worktree, so that half is current at once.)
+Check it with `git config --show-origin core.hooksPath`; test it with `git hook run pre-commit`.
 
 **The path must be absolute, and this is not a style preference.** `core.hooksPath` is resolved
 against *each worktree's own files*, so a relative `tools/hooks` makes the deploy look for a hook

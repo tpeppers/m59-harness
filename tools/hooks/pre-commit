@@ -1,7 +1,7 @@
 #!/bin/sh
 # A DEPLOY IS NOT A PLACE TO COMMIT.
 #
-#   git config core.hooksPath tools/hooks      # once per clone; hooks are shared by every worktree
+#   git config core.hooksPath C:/code/m59-lab/prod-deploy/tools/hooks   # absolute; docs/m59-git-process.md rule 2 says why
 #
 # WHAT THIS REFUSES: a commit made in a worktree whose HEAD is detached at a `deploy-*` tag.
 # That is what a production checkout looks like, and committing there is how a deploy ends up
