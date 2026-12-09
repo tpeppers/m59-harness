@@ -6,7 +6,7 @@
     "fleet": "prod",
     "commit": "e1c26da8277619f7aecf3a58b4db83a0aed5cacb",
     "server": {
-      "host": "76.214.42.186",
+      "host": "<prod-server>",
       "port": 5959
     },
     "keepers": [

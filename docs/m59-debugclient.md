@@ -273,7 +273,7 @@ Found while reading for this page (2026-10-21), none fixed yet:
 - **5962 is one per machine.** If it fronts a different server, `ensurePlanProxy` still reports "proxy up" (`H/tools/m59-tui.mjs:616,694`).
   The client then quietly goes direct or through 5961 (`:699`), with no lock and no Full Auto.
 - **`m59-devclient.mjs --proxy <port>` swaps only the port** (`H/tools/m59-devclient.mjs:370`): the roster's host stays, so on prod it
-  writes `76.214.42.186:5961`, finds no proxy for that address, and the client sits at a dead login screen.
+  writes `<prod-server>:5961`, finds no proxy for that address, and the client sits at a dead login screen.
 - **The swarm comment contradicts the code.** `H/tools/m59-tui.mjs:934` says S "DOES NOT START A PROXY"; `:949-952` launches with
   `viaProxy:true`, which starts the 5961 shim.
 - **Stale comments:** `H/tools/m59-annotate.mjs:25-27,37-39` say the halo needs a client change (it shipped in `14f193e6`);

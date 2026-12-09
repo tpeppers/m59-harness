@@ -181,7 +181,7 @@ For the lock you also need a proxy that serves the gate. Either start one yourse
 set `M59_PROXY_GATE_CONTROL=8931` before the fleet terminal starts its swarm proxy:
 
 ```
-node tools/m59-proxy.mjs --observe --gate-control 8931 --listen 5961 --server 76.214.42.186:5959
+node tools/m59-proxy.mjs --observe --gate-control 8931 --listen 5961 --server <prod-server>:5959
 ```
 
 `dev.bat` finds the proxy by itself (`m59-devclient.mjs --endpoint`).

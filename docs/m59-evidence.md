@@ -156,7 +156,7 @@ So the savelog records flow and nothing else.
 
 **But read the pairing claim carefully, because it is only half true for prod.** On a server we
 run, the checkpoint for that same instant is ours and the two halves genuinely compose. **The
-prod fleet does not play on a server we run** — its roster points at `76.214.42.186:5959`, a
+prod fleet does not play on a server we run** — its roster points at `<prod-server>:5959`, a
 shared test server, and we hold no save of it and cannot make it save. Corrected 2026-09-17: a
 `--checkpoint` taken to verify this chain end to end produced files, reported success, and could
 not possibly have produced a marker, because it saved a *local* server the fleet is not connected

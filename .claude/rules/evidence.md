@@ -30,7 +30,7 @@ cannot give back. So this records flow and nothing else, and **aligns to the ser
 save**.
 
 On a server we run, the checkpoint for that same instant then supplies the stock. **On prod it
-does not** — that fleet plays on `76.214.42.186:5959`, which is not ours, and we can neither
+does not** — that fleet plays on `<prod-server>:5959`, which is not ours, and we can neither
 hold nor trigger its saves. What the alignment buys there is that our windows begin and end
 where the world committed its state, so two of them are comparable and neither straddles a
 save. Do not write a plan that assumes a prod checkpoint exists.

@@ -15,8 +15,8 @@ Administrative setup is confined to the separate
 Run one character at a time, starting in room 2, through the fleet REPL:
 
 ```text
-get-all-nodes agents=hk3 expectedGame=76.214.42.186:5959
-get-all-nodes agents=hk3 expectedGame=76.214.42.186:5959 getAll=true
+get-all-nodes agents=hk3 expectedGame=<prod-server>:5959
+get-all-nodes agents=hk3 expectedGame=<prod-server>:5959 getAll=true
 ```
 
 The default reads the character's disk cache at the verified game endpoint. A

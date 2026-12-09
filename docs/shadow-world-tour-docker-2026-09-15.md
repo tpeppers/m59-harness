@@ -48,7 +48,7 @@ Navigation throughput remains a separate concern: in the forward window Jasperâ†
 |---|---|---|---|
 | Entire 21-character shadow fleet | `m59-tour-lab` | `127.0.0.1:18959` / `18998` | `8981` / `8982` |
 | Individual saved-scene experiments | `m59-replay-lab` | `127.0.0.1:17959` / `17998` | Dedicated replay worker; no tour broker |
-| Production, unchanged by this experiment | Remote production server | `76.214.42.186:5959` | Existing `8901` / `8902` |
+| Production, unchanged by this experiment | Remote production server | `<prod-server>:5959` | Existing `8901` / `8902` |
 
 Both lab servers run in Docker. They use the same pinned scene-capable image, but different native world volumes, account rosters, ports, keeper ownership claims and writable telemetry/learning directories. Reloading the replay world therefore does not reload the tour world. The tour server has a 2-CPU / 2-GiB container limit; the broker and its 21 child keepers run on the host. This is operational isolation, not dedicated physical CPU hardware.
 

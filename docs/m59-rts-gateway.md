@@ -351,10 +351,10 @@ lease check; commander travel remains unavailable until an audited
 Commander request bodies are exact:
 
 ```json
-{"order_id":"lease-acquire-0001","generation":"<timestamp>-<broker-pid>","fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"agents":[{"agent":"t1","character":"Kermit"}],"owner":"boswars-native","lease_ms":20000}
-{"order_id":"lease-heartbeat-01","fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"agents":[{"agent":"t1","character":"Kermit"}],"lease_token":"<acquire result token>","lease_ms":20000}
-{"order_id":"lease-release-0001","fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"agents":[{"agent":"t1","character":"Kermit"}],"lease_token":"<acquire result token>"}
-{"order_id":"lease-status-00001","fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"lease_token":"<optional exact lease token>"}
+{"order_id":"lease-acquire-0001","generation":"<timestamp>-<broker-pid>","fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"agents":[{"agent":"t1","character":"Kermit"}],"owner":"boswars-native","lease_ms":20000}
+{"order_id":"lease-heartbeat-01","fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"agents":[{"agent":"t1","character":"Kermit"}],"lease_token":"<acquire result token>","lease_ms":20000}
+{"order_id":"lease-release-0001","fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"agents":[{"agent":"t1","character":"Kermit"}],"lease_token":"<acquire result token>"}
+{"order_id":"lease-status-00001","fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"lease_token":"<optional exact lease token>"}
 ```
 
 Acquire alone requires a fresh generation and may grant a subset; heartbeat and
@@ -368,10 +368,10 @@ Commerce bodies share `order_id`, exact `agent`, `character`, `room`, `fleet`,
 and commit additionally require a fresh `generation`:
 
 ```json
-{"order_id":"commerce-status-01","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"lease_token":"<lease>"}
-{"order_id":"commerce-catalog1","generation":"<timestamp>-<broker-pid>","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"lease_token":"<lease>","merchant":{"id":910,"name":"Rook"}}
-{"order_id":"commerce-prepare1","generation":"<timestamp>-<broker-pid>","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"lease_token":"<lease>","kind":"buy","merchant":{"id":910,"name":"Rook"},"item":{"id":920,"name":"bread"},"quantity":2}
-{"order_id":"commerce-commit01","generation":"<timestamp>-<broker-pid>","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"76.214.42.186","server_port":5959,"lease_token":"<lease>","quote_token":"<prepare result token>"}
+{"order_id":"commerce-status-01","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"lease_token":"<lease>"}
+{"order_id":"commerce-catalog1","generation":"<timestamp>-<broker-pid>","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"lease_token":"<lease>","merchant":{"id":910,"name":"Rook"}}
+{"order_id":"commerce-prepare1","generation":"<timestamp>-<broker-pid>","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"lease_token":"<lease>","kind":"buy","merchant":{"id":910,"name":"Rook"},"item":{"id":920,"name":"bread"},"quantity":2}
+{"order_id":"commerce-commit01","generation":"<timestamp>-<broker-pid>","agent":"t1","character":"Kermit","room":200,"fleet":"prod","broker_pid":1234,"server_host":"<prod-server>","server_port":5959,"lease_token":"<lease>","quote_token":"<prepare result token>"}
 ```
 
 Prepare kinds are: `buy` (`merchant`, `item`, `quantity`), `sell`

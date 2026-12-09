@@ -198,7 +198,7 @@ movement at all:
    server-side moves. Its `monster_grid` is the room's STATIC per-square movement grid from
    the `.roo`, not occupancy. The server polices speed (`user.kod:2958`: running with vigor
    under `VIGOR_RUN_THRESHOLD` is snapped back) and logs teleport-like jumps; that is all.
-   **Unverified: whether the prod server (76.214.42.186) runs this kod.** It is not ours.
+   **Unverified: whether the prod server runs this kod.** It is not ours.
 2. *So monster occupancy enters through the CLIENT's rule, which the harness keeps
    voluntarily, and it is not "body radius 248".* `MoveObjectAllowed` (`move.c:617-716`)
    runs on every sub-step (up to 20 a frame, `:266`). For each `OF_MOVEON_NO` object it

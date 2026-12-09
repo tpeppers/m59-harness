@@ -239,7 +239,7 @@ is supported; the second is supported only for reading state, not for acting.
 
 ```
 local      4 slots   127.0.0.1:5959       <- Docker, this machine
-default    5 slots   76.214.42.186:5959   <- SOMEBODY ELSE'S MACHINE, and it is
+default    5 slots   <prod-server>:5959   <- SOMEBODY ELSE'S MACHINE, and it is
                                              what every tool picks with no --fleet
 ```
 

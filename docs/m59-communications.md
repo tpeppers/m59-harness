@@ -33,7 +33,7 @@ uses character selection to identify the receiver before the first room snapshot
 It only observes traffic and sends no packets of its own. From the deployed checkout:
 
 ```powershell
-node tools/m59-proxy.mjs --listen 5961 --bind 127.0.0.1 --server 76.214.42.186:5959 --observe --fleet-state C:/code/m59-lab/prod-deploy/substrate/fleets/prod.json
+node tools/m59-proxy.mjs --listen 5961 --bind 127.0.0.1 --server <prod-server>:5959 --observe --fleet-state C:/code/m59-lab/prod-deploy/substrate/fleets/prod.json
 node tools/m59-communications-report.mjs --fleet prod --date 2026-09-29 --channel dm
 ```
 
