@@ -30,6 +30,15 @@
 # that cannot be bypassed gets uninstalled by the first person it blocks at 02:00. What this
 # removes is committing there BY ACCIDENT, which is every one of the three incidents above.
 
+# CLAUDE.MD STAYS INSIDE ITS BUDGET (2026-12-08). This runs the COMMITTING worktree's own
+# checker, so a branch older than the checker is not judged by it, and it only does any work when
+# the commit touches CLAUDE.md or .claude/rules/ or deletes/renames a file a link could point at.
+# tools/m59-claudemd.mjs carries the argument. Same escape hatch as below: --no-verify.
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+if [ -n "$top" ] && [ -f "$top/tools/m59-claudemd.mjs" ] && command -v node >/dev/null 2>&1; then
+  node "$top/tools/m59-claudemd.mjs" --staged || exit 1
+fi
+
 head_ref=$(git symbolic-ref -q HEAD 2>/dev/null)
 if [ -n "$head_ref" ]; then
   exit 0        # on a branch: an ordinary working checkout, nothing to say

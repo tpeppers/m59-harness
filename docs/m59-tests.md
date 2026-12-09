@@ -15,6 +15,13 @@ and rail-book hashes. It opens no game connection. Exit1 indicates a failed
 positive/negative control or changed inputs; exit2 indicates explicitly
 unresolved/controller-only scope, rather than silently counting it as success.
 
+`m59-claudemd-test.mjs` (25) pins the budget on the root `CLAUDE.md` and the scoping of `.claude/rules/`
+(`tools/m59-claudemd.mjs`, run by the pre-commit hook and by a Claude Code PostToolUse hook). It refuses a root
+over 200 lines or 16 KiB, a routing row over 200 characters, a link or #anchor that does not resolve from the
+file it is in, a rule with no parseable `paths:` (Claude Code would load it on every turn), a rule whose globs
+match no tracked file (it could never load), and a rule over 30,000 bytes. The last case runs the checker on
+this repository as it stands.
+
 `m59-groupwalk-test.mjs` (50) pins the group walk ([docs/m59-group-walk.md](m59-group-walk.md)). It checks the
 following. The game clock reads the 06:06:39Z receipt as hour 0, and hour 0 next begins at :05:40.6. The backward
 schedule is monotone, a late start is refused, and `maxBodiesFor` names the group that still fits. Stand squares

@@ -1,7 +1,9 @@
 # m59-harness — instructions for an agent working in this repository
 
 Read this if you are Codex, or any agent that does not read `CLAUDE.md`. The two
-files carry the same instructions; `CLAUDE.md` is the fuller version, the subject
+files carry the same instructions. Since 2026-12-08 `CLAUDE.md` is the short version and its
+detail lives in `.claude/rules/*.md`, one file per subsystem, each naming the code it is about
+in its `paths:` — read the one for the code you are about to touch. The subject
 files under `docs/` (`m59-routing.md`, `m59-combat.md`, `m59-keeper.md`,
 `m59-economy.md`, `m59-guilds.md`, `m59-protocol-traps.md`, `m59-boards.md`,
 `m59-operations.md`, `m59-policy.md`, `m59-boundary.md`, `m59-coordinates.md`,
