@@ -1665,6 +1665,71 @@ rule out.
 
 `node tools/m59-innerdoor-test.mjs` (34) pins the data, the plan and both refusals.
 
+### A move order is one order, however many floors the room is (`m59-navigate.mjs`)
+
+Everything above was in the tree, but **only combat's `bridgeToQuarry` asked it**. A plain
+`walk_to` from 38's hall to chamber E got a plan with collision switched off and walked into the
+wall: `movement_deviation` after 3 packets. The fine walker spent 570 packets and 289 s and
+ran out of steps. `travel` ignored its `at` square everywhere except a node's meld box.
+
+**The room connector graph** (`tools/m59-roomnav-bake.mjs` → `substrate/m59-roomnav.json`,
+runtime `tools/m59-roomnav.mjs`) records which part of a room's floor every square is in, and
+which connectors join the parts:
+
+- an **internal door**: a `go` exit back into the same room;
+- an **out-and-back bridge**: out to a neighbour and back by a door that lands on the other
+  side. 39 has one bridge for each half, through 38.
+
+The parts come from the baked **footing graph** (`m59-finenav`), not the step mask, because the
+step mask walks 38's chamber B→D and C→E through the wall. The footing graph matched an exact
+body-sized flood in 38 and 39. The book has 35 of 264 rooms and is 70 KiB. It is pinned to the
+geometry manifest and to a digest of every `go` exit. It loads in under 1 ms and answers in
+microseconds. A missing or stale book falls back to `sameRoomDoorPlan` /
+`sameRoomIslandBridgePlan`, and never answers "none" for want of a proof.
+
+**`Session.navigateTo({row, col[, x, y]})`** is the executor. Keeper `/action walk`, and
+therefore the broker's `walk_to`, now go through it:
+
+- **One-floor rooms are unchanged.** A room the book does not list (229 of 264) gets exactly
+  the `walkTo` it always got: one map lookup, then the walk.
+- **Split rooms go one connector at a time, then re-plan from the body.** A door lands within
+  two squares of the square the map names, so the next plan starts from where the body
+  actually is. Doors use `crossSameRoomDoor`. Bridges use `crossRoomBridge`: `leaveViaAny`
+  with `exact` both ways, and the room read back after each door.
+- **The last leg is the ordinary walker.** It is `walkTo`, or `walkFine` for a fine target.
+- **It refuses by name** in each of these cases:
+  - **`bridge_not_permitted`**: the confinement or `barredRooms` excludes the bridge's room.
+  - **`bridge_not_allowed`**: the caller passed `bridge:false`, or the walk is lease-checked
+    (`beforeMutation`). A lease-checked walk stays inside one room by contract.
+  - **`connectors_exhausted`**: every door the plan could use has refused. A refused door is
+    never tried twice in one order.
+- **The reply** names the connectors crossed in `via`, and `planner` says which source
+  answered: `walk`, `roomnav` or `fine-proof`.
+
+`travel` with `at`/`arriveAt` uses the square two ways:
+
+- **It picks the side.** The square is also `arriveNear`, so the hop into the destination
+  takes the door that lands on that side.
+- **It is the last leg.** Arrival in the room is still arrival, and `at.reached` reports
+  whether the square was reached.
+
+The side narrowing calls `leaveViaAny` with `exact`. Without that, the baked 38→39 anchor
+(r2c19, an EAST stair) was put back at the head of a list that had just narrowed it out. On prod
+up to 2026-12-10 there are 3,514 `room 38: injected 2,19 for 39` keeper log lines. Each one is an
+arrival on the wrong half. `m59-narrowed-doors-test.mjs` and `m59-anchor-live-test.mjs` cover
+this.
+
+**Switches:** `M59_ROOM_NAV=off` in a keeper's environment, or keeper policy `roomNav: false`
+for one character. On one order, `nav:false` gets the bare walker.
+
+**Rebake** after a map or exit change: `node tools/m59-roomnav-bake.mjs` (1 s). `--check`
+says whether the book still matches, and `--census` lists the 14 kept rooms whose entrances the
+graph does not join yet. Those are rooms joined by edge-exit bridges, jumps or lifts. They are
+missing-affordance candidates, not unreachable rooms.
+
+Tests: `m59-roomnav-test.mjs` (62) covers the planner and the artifact, and
+`m59-navigate-test.mjs` (27) covers the executor.
+
 ## Two rules of the road in a one-square pipe
 
 Both from the operator, 2026-09-01, after tour 6 of the shadow fleet timed out seven legs in

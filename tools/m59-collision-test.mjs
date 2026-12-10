@@ -50,7 +50,8 @@ import {rememberedDeparture,planRailDeparture} from './m59-pocket-rails.mjs';
 import { noteDoorPressRefused, doorPressPose } from './m59-door-refusal.mjs';
 import { World, boundedRegionEntry, boundedSilentGo, spreadEdges,
          distinctStagesFirst, deferNearRefusedStage,
-         anchorContradictedLive, provenDoorsBeforeExempt } from './m59-world.mjs';
+         anchorContradictedLive, provenDoorsBeforeExempt,
+         liveGoAnchorRow, absentAnchorRefusedLive } from './m59-world.mjs';
 
 let pass = 0, fail = 0, skipped = 0;
 const ok = (name, condition, detail = '') => {
@@ -1579,6 +1580,8 @@ const leaveViaAny = compileSessionMethod(brokerSource,
     // And the two that let the live verdict from where the body stands outrank the bake's
     // position-free anchor (2144 -> 2101, m59-peninsula-test). Real, for the same reason.
     anchorContradictedLive, provenDoorsBeforeExempt,
+    // And the pair that asks the room about an anchor the caller left out (m59-narrowed-doors-test).
+    liveGoAnchorRow, absentAnchorRefusedLive,
     // THE TWO INSTRUMENTS, AS THE REAL ONES. Both are ordinary exports of modules that
     // import without taking the fleet lock, and both are written to be unable to throw —
     // which is exactly the property worth exercising here rather than stubbing away. They

@@ -2051,6 +2051,29 @@ export function anchorContradictedLive(spread, to, anchor) {
   return at.length > 0 && at.every(liveRefused) && same.some(liveProven);
 }
 
+// AND WHEN THE CALLER HAD ALREADY LEFT THE ANCHOR OUT. The rule above only sees an anchor that
+// is IN the list. A caller that filtered to reachable exits first (pass-survival's `ways`) hands
+// over a list without it, and `leaveViaAny` then injected a copy of some OTHER candidate
+// re-pointed at the anchor square, inheriting that candidate's `reachable: true` -- so the one
+// door the body cannot walk to led the list. Upstairs Castle Victoria's west half left by r9c27,
+// the east stair (760 `room 39: injected 9,27 for 38` keeper log lines on prod to 2026-12-10); a
+// chamber of 38 by r8c32, a door in the other chamber pair (48).
+//
+// `liveGoAnchorRow` is the room's own row for that door, measured from where the body stands, so
+// an injected anchor carries ITS flags. `absentAnchorRefusedLive` is the same two-part bargain as
+// above: a POSITIVE `reachable === false` on the anchor and another door to that room proven from
+// here. A room whose only doors are pockets therefore keeps its anchor. `go` doors only, for the
+// reason given above; an edge anchor is injected exactly as it always was.
+export function liveGoAnchorRow(live, to, anchor) {
+  if (!Array.isArray(live) || to == null || !anchor) return null;
+  return live.find(e => goExit(e) && Number(e.to) === Number(to)
+    && e.stand_on.row === anchor.row && e.stand_on.col === anchor.col) ?? null;
+}
+export function absentAnchorRefusedLive(spread, liveRow) {
+  if (!Array.isArray(spread) || !goExit(liveRow) || liveRow.reachable !== false) return false;
+  return spread.some(e => Number(e.to) === Number(liveRow.to) && liveProven(e));
+}
+
 // Stable partition of `ordered[from..]`: for each destination with a door PROVEN from here,
 // its goal-exempt doors move behind every other candidate. Reordered, never dropped — the
 // bargain `distinctStagesFirst` makes — so a stale verdict degrades rather than strands.

@@ -108,6 +108,20 @@ const callerOrigin = (args, name = 'unattributed') =>
 // A walk ordered from outside is a move order, registered here where the cancels happen.
 const asWalkOrder = (args, to, fn) =>
   withMoveOrder(session, { kind: 'walk', to, origin: callerOrigin(args) }, fn);
+// A square walk ordered from outside goes through the room's own doors (Session.navigateTo,
+// m59-navigate.mjs). `nav: false` is the bare walker; `bridge: false` keeps the walk inside the
+// room number even when the other half is joined only through a neighbour.
+const walkOrNavigate = (s, args, options) => {
+  const col = Number(args.col), row = Number(args.row);
+  // `steps` is KeeperProxy.step: one square, never a door.
+  if (args.nav === false || args.steps != null || typeof s.navigateTo !== 'function') return s.walkTo(col, row, options);
+  return s.navigateTo({ row, col }, {
+    controlToken: options?.controlToken ?? args.control_token,
+    ...(typeof options?.beforeMutation === 'function' ? { beforeMutation: options.beforeMutation } : {}),
+    ...(args.bridge === false ? { allowBridge: false } : {}),
+    walkOptions: options,
+  });
+};
 
 // ---------------------------------------------------------------- args
 
@@ -2584,8 +2598,11 @@ const server = createServer(async (req, res) => {
           }
           case 'walk': {
             const options={...args,...(Array.isArray(args.avoidSquares)?{avoidSquares:new Set(args.avoidSquares)}:{})};
+            // THROUGH THE ROOM'S OWN DOORS (m59-navigate.mjs): in a room that is one floor this is
+            // `walkTo` exactly; in Castle Victoria and the other split rooms it crosses the internal
+            // door or the out-and-back bridge first. `nav: false` asks for the bare walker.
             const r = await asWalkOrder(args, `r${args.row}c${args.col}`,
-              () => session.walkTo(Number(args.col), Number(args.row), options));
+              () => walkOrNavigate(session, args, options));
             json(r ?? { ok: true });
             return;
           }
@@ -4971,7 +4988,7 @@ const server = createServer(async (req, res) => {
         switch (name) {
           case 'walk':
             result = await asWalkOrder(args, `r${args.row}c${args.col}`,
-              () => session.walkTo(args.col, args.row, args));
+              () => walkOrNavigate(session, args, args));
             break;
           case 'travel': {
             // EVERY NAME THE PROXY HAS USED, AND A LOUD REFUSAL WHEN THERE IS NONE.
