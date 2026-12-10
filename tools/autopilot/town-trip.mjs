@@ -15,6 +15,7 @@
 //   autobalanceLoop, autobalancePlan, autobalanceObserve, autobalanceTrigger, autobalanceLapEnd, autobalanceStatus
 import { balancesFor } from '../m59-bank.mjs';
 import { usesOceanCourier } from '../m59-farm-town.mjs';
+import { confinedRoadGap } from '../m59-confined-road.mjs';
 import { keeperOrigin } from '../m59-move-origin.mjs';
 import { siftValue } from '../m59-overfarm.mjs';
 import { buyLines } from '../m59-parse.mjs';
@@ -31,6 +32,9 @@ import * as autobalance from '../m59-reagent-autobalance.mjs';
 import { readReserve, reserveFile, resolveReserve } from '../m59-reagent-reserve.mjs';
 import { loadSpawns } from '../m59-spawns.mjs';
 import { SELL_AT_LOAD, SPAWN_FILE } from '../m59-autopilot.mjs';
+// How long a town trip the confinement cannot reach stays dropped. One refused plan per half hour instead of one every
+// five seconds; an operator who fixes the list mid-hold can lift it with the town-trip command's `allow` op.
+const CONFINED_ROAD_HOLD_MS = Number(process.env.M59_CONFINED_ROAD_HOLD_MS ?? 30 * 60_000);
 
 export class TownTripPart {
   // @part 1
@@ -471,6 +475,20 @@ export class TownTripPart {
         trip.chaliceDecided = true;
       }
       const alreadyThere = Number(this.s.world?.room?.num) === Number(trip.target.room);
+      // A CONFINEMENT THAT CANNOT REACH ITS OWN TOWN IS NOT A ROUTE FAILURE TO RETRY (m59-confined-road.mjs). Scooter,
+      // 2026-12-10: 544 -> 113 with 554 missing from the band, refused at the first hop every 5 s for 40 minutes, the
+      // trip holding the body the whole time. Decided from the room graph, so it is decided once: drop the trip with a
+      // hold, name the rooms the operator would have to add, and hand the pass back to the farm.
+      const gap = alreadyThere ? null
+        : confinedRoadGap(this.s.world?.map, this.s.world?.room?.num, trip.target.room, this.policy?.confineRooms);
+      if (gap) {
+        try { this.ledgerEvent('town_trip_confinement_gap', { to: gap.to, from: gap.from, outside: gap.outside,
+          road: gap.road, confined_to: (this.policy?.confineRooms ?? []).map(Number), purpose: trip.purpose,
+          hold_ms: CONFINED_ROAD_HOLD_MS }); } catch {}
+        this.dropTownTrip({ why: `${gap.why}: add ${gap.outside.join(', ') || 'a connecting room'} to the ` +
+          'confinement for this trip to run', holdMs: CONFINED_ROAD_HOLD_MS, by: 'confinement_gap' });
+        return false;
+      }
       const r = alreadyThere
         ? { arrived: true }
         : await this.travel(trip.target.room, { origin: keeperOrigin('town_trip'), maxHops: Math.max(12, trip.target.hops + 4) })

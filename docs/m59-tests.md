@@ -1506,6 +1506,11 @@ the records it describes.
   38→39 anchor `r2c19` can no longer be put back at the head of a list it was narrowed out of;
   an anchor the caller left out is injected with its own live reachability, not a copy of
   another door's) and
+  `node tools/m59-confined-road-test.mjs` (6 � **a confinement that cannot reach its own town**:
+  Scooter's ileria band, 544 -> 113 with 554 missing, names exactly 554 -- the fewest rooms to
+  add, not whichever equally short road the queue met first; with 554 added there is no gap;
+  every case the travel gate owns (no confinement, start or destination outside) is silent; and
+  the town trip asks before it walks and drops with a hold instead of retrying every 5 s) and
   `node tools/m59-travel-test.mjs` (71 — **one call is the whole journey**: that a refused
   doorway and an off-grid instant are re-settled and retried rather than returned, that a
   stumble is not a hop so re-settling cannot eat the room budget, that patience is bounded
