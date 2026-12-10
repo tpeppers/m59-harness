@@ -11,7 +11,7 @@
 // 14 methods: checkFreeze, playerThreatPresent, passCooperative, recordCooperativeKill, tryOceanCooperativeEscape,
 //   fleetLogoff, resumeCooperativeReturn, playDead, spentAndCornered, sessionSpotHere, logoffDeclined, playDeadObserved,
 //   askForHelp, restockReagents
-import { closeIfHealed, mayLogoff, mayOverrideLogoff, noteLogoff, readSession, SPENT_EXIT_RETRY_MS, spentLogoffReplacement } from '../m59-healing-session.mjs';
+import { closeIfHealed, mayLogoff, mayOverrideLogoff, noteLogoff, readSession, SPENT_EXIT_RETRY_MS, spentLogoffReplacement, spentWallVerdict } from '../m59-healing-session.mjs';
 import { abortPreparingCooperativeLogoff, configureCooperativeLogoff, cooperativeAssist, cooperativeReturnRefuge, oceanRockThreats, requestCooperativeLogoff } from '../m59-cooperative-logoff.mjs';
 import { isFood } from '../m59-items.mjs';
 import { keeperOrigin } from '../m59-move-origin.mjs';
@@ -284,6 +284,9 @@ export class CooperativePart {
             rule:'one play-dead logoff per healing session, until healed to full; keep the spot and heal'});}
         const active=currentSurvivalDecision(this.s);
         if(this.sessionSpotHere()){
+          // ...UNLESS THE ATTACKERS REACH THIS WALL (spentWallVerdict; Floyd, Ukgoth 599, 2026-12-10): then it is not a
+          // spot, and with the logoff spent the body leaves the room instead of resting where it is being hit.
+          if(this.leaveReachedWall(why,active))return false;
           if(active?.strategy!=='rest_safe')chooseSurvivalDecision(this.s,{strategy:'rest_safe',reason:why,
             reason_code:'one_logoff_per_session',status:'recovering',chosen_refuge:this.hold,
             mitigation:'already logged off once this healing session; heal here to full'},{because:'one logoff per healing session'});
@@ -466,6 +469,44 @@ export class CooperativePart {
   // moves the body (nearest refuge, then out by the exit). Poison does not condemn a square here: restUntil never records
   // poison as an attack, and the one path that can (a freeze broken by health loss, checkFreeze) already gives the hold
   // up itself -- so "shelter in place while poisoned" is unchanged.
+  // THE SPENT SESSION'S WALL, WHEN THE ATTACKERS REACH IT (m59-healing-session.mjs spentWallVerdict). The one place that
+  // answers it, asked by playDead on its spot and by restBroken when a rest there is broken by an attack: the evidence is
+  // live (something in melee reach, health lost in the last SPENT_WALL_HIT_MS, not poisoned), the square is condemned
+  // (noteFailedRestSpot, so sessionSpotHere and currentRecoveryWall stop naming it) and the hold given up, and the decision
+  // becomes leave_room -- the existing exit rung, with the confinement and the critical-health edge pass it already obeys.
+  // Returns true when it acted. `policy.leaveReachedWall: false` restores the old sit-still answer.
+  leaveReachedWall(why, active = currentSurvivalDecision(this.s), { onSpot = true, interruptedByAttack = false } = {}) {
+    if (this.policy?.leaveReachedWall === false) return false;
+    const s = this.s, c = s?.client, me = String(s?.name ?? ''), room = s?.world?.room?.num ?? null;
+    if (mayLogoff(me)) return false;
+    let inReach = 0;
+    try { inReach = (this.inReachOfUs?.() ?? []).length; } catch { inReach = 0; }
+    const hitAgoMs = interruptedByAttack ? 0 : (Number.isFinite(s?.damagedAt) ? Date.now() - s.damagedAt : null);
+    const tried = this._spentExitTried;
+    const v = spentWallVerdict({ spent: true, onSpot, inReach, hitAgoMs, poisoned: !!c?.poisoned?.(),
+      exitTriedRecently: !!tried && tried.room === room && Date.now() - tried.at < SPENT_EXIT_RETRY_MS });
+    if (!v) return false;
+    const h = this.hold;
+    if (h) {
+      this.noteFailedRestSpot?.(h.room ?? room, h.col, h.row);
+      this.releaseHold?.('attackers reach this wall and the session logoff is spent');
+    }
+    if (v.finish) {
+      if (active) finishSurvivalDecision(s, active.id, v.outcome, v.reason);
+      this.note('attackers reach this wall, the logoff is spent and the exit was just tried: the ordinary ladder decides',
+        { why, in_reach: inReach, reason: v.reason });
+      return true;
+    }
+    const { finish: _f, outcome: _o, ...decision } = v;
+    const d = chooseSurvivalDecision(s, { ...decision, reason: why, source: 'recovery' },
+      { because: 'one logoff per healing session, and attackers reach this wall', outcome: 'refused' });
+    this.note('attackers reach this wall and the session logoff is spent: leaving the room', {
+      why, strategy: d?.strategy ?? decision.strategy, in_reach: inReach, hit_ago_ms: hitAgoMs,
+      wall: h ? { room: h.room ?? room, row: h.row, col: h.col } : null,
+      rule: 'operator 2026-12-10: once the one logoff is spent and attackers can still reach the wall, leave the room' });
+    return true;
+  }
+
   sessionSpotHere() {
     const me=this.s?.client?.self,h=this.hold,room=this.s?.world?.room?.num;
     if (!this.recoveryRangedCoverAt(me)) return false;

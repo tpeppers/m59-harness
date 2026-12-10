@@ -56,6 +56,14 @@ export class MarketPart {
       ? this.inReachOfUs().length + oceanRockThreats(this, [...client.room.objects.values()], { outsideMelee: true }).length
       : 0;
     const attackers = liveAttackers || near.length;
+    // A WALL THE ATTACKERS REACH IS NOT THE SPOT (Floyd, Ukgoth 599, 2026-12-10: "hit while resting, staying put" three
+    // times at r65c12 with Guardians and trolls adjacent, until dead). With the logoff spent and something still in melee
+    // reach, the rest broken by it leaves the room (leaveReachedWall). The Ocean keeps its own ranged-wall answer below.
+    if (spent && hold && !oceanWallHit && this.leaveReachedWall?.('hit while resting at a wall the attackers reach',
+          undefined, { onSpot: true, interruptedByAttack })) {
+      this.progress('leaving a wall the attackers reach');
+      return;
+    }
     if (spent && !liveAttackers && staysPut(me, { holding: !!hold })) {
       this.note('hit while resting, staying put: this healing session already logged off once', {
         rule: 'one logoff per healing session, one spot, sit still until full' });

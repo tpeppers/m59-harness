@@ -794,6 +794,13 @@ through a nested shelter order.
   dispatcher will not take hands the pass to the ladder; cornered below the flee line (logoff spent, exit just tried
   from this room, no recovery wall) `passFightBack` swings one exchange in place instead of stepping aside, and does not
   in any of six other states; 40 square-by-decision combinations, zero reconnects.
+- `m59-reached-wall-test.mjs` (31): Floyd, Ukgoth 599, 2026-12-10 00:54Z, on the real 599 geometry and exits. A spent
+  healing session on a wall the geometry confirms (r65c12) with three attackers adjacent and a fresh hit: `playDead`
+  refuses the second logoff and chooses `leave_room` (not rest_safe), condemns the wall and gives the hold up, and the
+  dispatcher takes the exit to 589 in one hop -- `logoff_safe>leave_room`, zero reconnects; `restBroken` with the
+  attackers still in reach no longer "stays put". The 2026-10-27 rule is kept where the wall works: nothing in melee
+  reach, no hit within `SPENT_WALL_HIT_MS`, poisoned, or `policy.leaveReachedWall:false` all rest_safe on the spot with
+  nothing walking; the exit tried from here inside its retry window hands the pass to the ladder.
 - `m59-received-test.mjs` (24): a delivery is not a spare. Arrivals are counted by the pack, not the offer; the
   record is on disk and ages out; the field weapon cap leaves delivered copies and enchanted weapons alone; only a trade
   we received is recorded; one held-back set (enchanted or delivered) is honoured by gifts, ejection, sale and sell_all; weapon readings are carried to a new keeper,
