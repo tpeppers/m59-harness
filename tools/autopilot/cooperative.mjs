@@ -483,7 +483,9 @@ export class CooperativePart {
     try { inReach = (this.inReachOfUs?.() ?? []).length; } catch { inReach = 0; }
     const hitAgoMs = interruptedByAttack ? 0 : (Number.isFinite(s?.damagedAt) ? Date.now() - s.damagedAt : null);
     const tried = this._spentExitTried;
-    const v = spentWallVerdict({ spent: true, onSpot, inReach, hitAgoMs, poisoned: !!c?.poisoned?.(),
+    // How long the body has held this wall: a hit older than that was taken walking to it (Zheng He, 2026-12-10).
+    const heldMs = Number.isFinite(this.hold?.takenAt) ? Math.max(0, Date.now() - this.hold.takenAt) : null;
+    const v = spentWallVerdict({ spent: true, onSpot, inReach, hitAgoMs, poisoned: !!c?.poisoned?.(), heldMs,
       exitTriedRecently: !!tried && tried.room === room && Date.now() - tried.at < SPENT_EXIT_RETRY_MS });
     if (!v) return false;
     const h = this.hold;

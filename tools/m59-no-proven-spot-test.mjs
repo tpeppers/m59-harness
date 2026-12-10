@@ -106,7 +106,10 @@ console.log('walkBlockedVerdict: who may take the override');
 // walkBlockedOverrideReason, criticalEdgeExits and belowFleeLine; every verb that does I/O replaced by a recorder.
 const monster = (id, col, row) => ({ id, flags: OF.ATTACKABLE, col, row, nameRsc: 1 });
 function beaker({ name, health = 29, max = 143, vigor = 80, spotTakes = false, leaves = [false, true],
-                  policy = {}, spent = true, wallTriedAt = null } = {}) {
+                  policy = {}, spent = true, wallTriedAt = null,
+                  room = { num: 111, name: 'The Sewers of Barloque' },
+                  exits = [{ to: 112, to_name: 'The Sewers of Barloque', steps_away: 3 },
+                           { to: 108, to_name: 'The Sewers of Barloque', steps_away: 9 }] } = {}) {
   const notes = [], progressed = [], stalled = [], order = [];
   const self = { id: 1, col: 47, row: 35 };
   const objects = new Map();
@@ -155,9 +158,7 @@ function beaker({ name, health = 29, max = 143, vigor = 80, spotTakes = false, l
         order.push('exit');
         return left ? { left: true, to: cands[0].to } : { left: false, reason: 'object_blocked', tried: [1, 2, 3] };
       },
-      world: { room: { num: 111, name: 'The Sewers of Barloque' }, geometry: null,
-               exits: () => [{ to: 112, to_name: 'The Sewers of Barloque', steps_away: 3 },
-                             { to: 108, to_name: 'The Sewers of Barloque', steps_away: 9 }] },
+      world: { room, geometry: null, exits: () => exits },
       client: { selfId: 1, self, rsc: { get: () => 'giant rat' }, room: { objects }, ailments: () => [],
                 vitals: () => ({ health: { value: health, max }, vigor: { value: vigor, max: 200 } }) },
     },
@@ -238,6 +239,32 @@ console.log('(b) the Beaker shape: low health, the spot unreachable, the exit bl
   const s = H.readSession('beaker-4');
   ok('an unspent session spends its own logoff, not an override', k.calls.reconnect === 1 && s?.logoffs === 1 && !s?.overrides,
      JSON.stringify(s));
+}
+
+// ZHENG HE (hk2, 54 HP), Castle Victoria 38, prod 2026-12-10 22:49:23Z: at 15/54, ten undead in 38, confined [39, 38] by
+// newbie-cv-upstairs-mace. The edge pass opened 2 and 40; the rung's ways out were 39 (0.8 steps), 2 and 40, and
+// leaveViaAny -- which orders its candidates by anchor and distance -- walked him into 39, six undead, dead at 4/54.
+// Room 2 spawns nothing (substrate/m59-spawns.json): it is tried alone first, and the rest only if that walk fails.
+console.log('(c) Zheng He, CV 38: the way out to recover goes to the room that spawns nothing first');
+const CV38 = { room: { num: 38, name: 'Castle Victoria' }, policy: { confineRooms: [39, 38], hunt: 'battered skeleton' },
+  exits: [{ to: 39, to_name: 'Upstairs in Castle Victoria', steps_away: 0.8 },
+          { to: 2, to_name: 'Outside Castle Victoria', steps_away: 9 },
+          { to: 40, to_name: 'Castle Victoria', steps_away: 12 }], health: 15, max: 54 };
+{
+  const k = beaker({ name: 'zheng-1', ...CV38, leaves: [true] });
+  await k.passFleeAndRest(ctxFor(k));
+  ok('the first walk is for 2 alone, not the nearer 39', JSON.stringify(k.calls.leaveViaAny[0]?.to) === '[2]',
+     JSON.stringify(k.calls.leaveViaAny));
+  ok('...it got out, so 39 and 40 were never walked for', k.calls.leaveViaAny.length === 1);
+  ok('...and it said which rooms it passed over', k.notes.some(n => n.what === 'leaving for a room that spawns nothing first'
+     && JSON.stringify(n.detail?.passed_over) === '[39,40]'), JSON.stringify(k.notes.map(n => n.what)));
+  ok('...with the edge pass open while it walked', k.calls.leaveViaAny[0]?.edgePass?.rooms?.includes(2));
+}
+{
+  const k = beaker({ name: 'zheng-2', ...CV38, leaves: [false, true] });
+  await k.passFleeAndRest(ctxFor(k));
+  ok('the quiet walk refused: the rest are tried next, in the same pass', JSON.stringify(k.calls.leaveViaAny.slice(0, 2).map(c => c.to))
+     === '[[2],[39,40]]', JSON.stringify(k.calls.leaveViaAny));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
