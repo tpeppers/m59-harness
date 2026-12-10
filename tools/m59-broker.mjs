@@ -4128,8 +4128,12 @@ class KeeperProxy {
     const fine = opts.fine === true
       || Number.isFinite(opts.x) || Number.isFinite(opts.y);
     const options={...opts,...(opts.avoidSquares instanceof Set?{avoidSquares:[...opts.avoidSquares]}:{})};
+    // Every walk gets the five minutes now, not only a fine one: a square walk may cross an
+    // internal door or go out and back through a neighbour first (m59-navigate.mjs), and a caller
+    // that times out at sixty seconds re-issues a walk that is still going well.
+    void fine;
     return keeperAction(this.name, this._index, 'walk', { col, row, ...options },
-                        fine ? { timeoutMs: 5 * 60_000 } : undefined);
+                        { timeoutMs: 5 * 60_000 });
   }
   async step(col, row, opts = {}) {
     return keeperAction(this.name, this._index, 'walk', { col, row, steps: 1, ...opts });
@@ -9997,6 +10001,11 @@ const TOOLS = [
       '`look` unchanged; do not transpose them to match KOD/geometry positional `(row,col)` APIs. ' +
       'Replans if a step lands somewhere unexpected, and returns arrived:false with a reason if the ' +
       'geometry says the square cannot be reached at all, which is cheaper than finding out by walking.\n' +
+      'A ROOM THAT IS SEVERAL FLOORS IS STILL ONE ORDER: in Castle Victoria (38: a hall and four ' +
+      'chambers) and its upstairs (39: two halves joined through 38) the walk crosses the room\'s own ' +
+      'internal doors, or goes out to the neighbour and back by the stair that lands on the target\'s ' +
+      'side, then walks the last leg. The answer names them in `via`. `bridge:false` keeps it in the ' +
+      'room; a confinement that excludes the neighbour refuses with `bridge_not_permitted`.\n' +
       'If it answers "no route through the geometry" for somewhere you can SEE a way to — a ledge, a ' +
       'narrow shelf, a cliff path — that is the square grid being too coarse to hold it, not the ' +
       'route necessarily being closed. Set fine:true (or turn on `movement_mode`) to use the baked ' +
@@ -10023,6 +10032,7 @@ const TOOLS = [
       stride: { type: 'number', description: 'kod fine units to reach per step, default 48 of 64 units per square' },
       x: { type: 'number', description: 'fine x/column-axis destination in kod units, instead of a square; x/y take precedence' },
       y: { type: 'number', description: 'fine y/row-axis destination in kod units, instead of a square; x/y take precedence' },
+      bridge: { type: 'boolean', description: 'false: never leave the room to reach the other half of it (default true)' },
       origin: MOVE_ORIGIN_SCHEMA,
     }, required: ['agent'] },
     run: async function walkToRun(a) {
@@ -10062,10 +10072,17 @@ const TOOLS = [
         return r ?? { arrived: false, reason: 'the mover said nothing' };
       }
       const fine = a.fine ?? s.fine;
-      if (!fine) return s.walkTo(num(a.col), num(a.row), {
-        maxSteps: num(a.max_steps, 30), controlToken: a.control_token, origin,
-        ...(a.avoid_squares?{avoidSquares:new Set(a.avoid_squares.map(p=>p.row+','+p.col))}:{}),
-      });
+      if (!fine) {
+        const opts = { maxSteps: num(a.max_steps, 30), controlToken: a.control_token, origin,
+          ...(a.avoid_squares?{avoidSquares:new Set(a.avoid_squares.map(p=>p.row+','+p.col))}:{}),
+          ...(a.bridge === false ? { bridge: false } : {}) };
+        // A keeper-backed walk navigates in the keeper ('walk' -> Session.navigateTo); an
+        // in-process session navigates here. Either way the room's internal doors are used.
+        if (!(s instanceof KeeperProxy) && typeof s.navigateTo === 'function')
+          return s.navigateTo({ row: num(a.row), col: num(a.col) }, { controlToken: a.control_token,
+            ...(a.bridge === false ? { allowBridge: false } : {}), walkOptions: opts });
+        return s.walkTo(num(a.col), num(a.row), opts);
+      }
       const half = KOD_FINENESS >> 1;
       return s.walkFine(num(a.col) * KOD_FINENESS + half, num(a.row) * KOD_FINENESS + half,
                         { maxSteps: num(a.max_steps, 120), stride: num(a.stride, 48),

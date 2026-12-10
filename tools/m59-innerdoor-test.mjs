@@ -93,8 +93,14 @@ console.log('\nand the wall is DIRECTED, which is why one door is enough');
   const out = (map.rooms[38].goExits ?? []).filter(e => e.to === 39)
     .map(e => ({ row: e.row, col: e.col }));
   const home = sameRoomDoorPlan(map, 38, geo, { row: 3, col: 34 }, out);
-  ok('so the way home needs no door at all',
-     home?.doors?.length === 0 && home?.walkable === true, JSON.stringify(home));
+  // CORRECTED 2026-12-10. This read "so the way home needs no door at all", from the step mask
+  // before STEP_MASK_VERSION 7 (a slide that stops past a wall is not a landing). The plan has
+  // answered door r8c32 since then, and the footing graph agrees: chamber E and the hall are two
+  // components with no walk between them in either direction (m59-roomnav-bake --describe, and
+  // m59-roomnav-test). The coarse `walk()` above still says yes, which is the over-connection the
+  // connector graph exists to stop trusting.
+  ok('so the way home is the chamber\'s own door, r8c32',
+     home?.doors?.length === 1 && home.doors[0].row === 8 && home.doors[0].col === 32, JSON.stringify(home));
   ok('while the way in needs exactly one',
      sameRoomDoorPlan(map, 38, geo, STAIRS, [CRATE])?.doors?.length === 1);
 }

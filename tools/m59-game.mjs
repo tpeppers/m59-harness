@@ -103,6 +103,7 @@ import * as exitgap from './m59-exitgap.mjs';
 // there is no cycle here. Checked rather than assumed -- a cycle would leave this in the
 // temporal dead zone and throw only on the branch that calls it.
 import { autopilotIfAny } from './m59-autopilot.mjs';
+import { navigateTo as navigateInRoom } from './m59-navigate.mjs';
 import { lapsedWeapon, dedicatedWeapon, alreadyDedicated } from './m59-weapon-magic.mjs';
 import { planLootOnly, newLootOnlyMemory, isBodyArmor, floorAllowList, lootFloorRule, itemAllowed } from './m59-loot-filter.mjs';
 import { WEAPON_SPARES_KEPT, reservePickup, spareLeftWhy, unwieldableLeftWhy } from './m59-weapon-reserve.mjs';
@@ -6139,6 +6140,17 @@ class Session {
   // says: re-settling in the same room must not eat the budget for crossing rooms, or a
   // long trip through one sticky doorway would run out of journey before it ran out of
   // patience.
+  // A MOVE ORDER TO A SQUARE IN THIS ROOM, THROUGH THE ROOM'S OWN DOORS WHEN IT HAS THEM. See
+  // m59-navigate.mjs: in a room that is one floor it is `walkTo` (or `walkFine` for a fine target)
+  // and nothing else; in Castle Victoria and the other split rooms it crosses the internal doors or
+  // the out-and-back bridge the room connector graph names, then walks the last leg.
+  // COORDINATE CONTRACT: `target` is `{ row, col }`, plus `{ x, y }` in KOD units for a fine arrival.
+  navigateTo(target, options = {}) {
+    let policy = null;
+    try { policy = autopilotIfAny(this.name)?.policy ?? null; } catch { policy = null; }
+    return navigateInRoom(this, target, { policy, ...options });
+  }
+
   async travel(toRoomNum, {
     allowRescue = true,
     origin = null,
@@ -6177,6 +6189,11 @@ class Session {
     // the room's checked node route walks the last part. Any other square changes nothing.
     arriveAt = null,
   } = {}) {
+    // A SQUARE IN THE DESTINATION IS ALSO WHICH SIDE OF IT TO ARRIVE ON. 38 -> 39 has a stair into
+    // each half of 39 and nothing between the halves; without this the journey took the baked
+    // anchor's stair and the last leg had to go back down and up the other one.
+    if (arriveAt && !arriveNear && Number.isFinite(Number(arriveAt.row)) && Number.isFinite(Number(arriveAt.col)))
+      arriveNear = { row: Number(arriveAt.row), col: Number(arriveAt.col) };
     this.edgePass = edgePass && Number.isFinite(Number(edgePass.to))
       ? { to: Number(edgePass.to), from: Number(this.world?.room?.num), generation: movementGeneration,
           ...(Array.isArray(edgePass.rooms) ? { rooms: edgePass.rooms.map(Number).filter(Number.isFinite) } : {}),
@@ -6549,6 +6566,25 @@ class Session {
                            via: last.id ?? null, reason: last.reason ?? null } };
           }
         }
+        // THE SQUARE ASKED FOR IS THE LAST LEG, THROUGH THE ROOM'S OWN DOORS. Arrival in the room is
+        // still arrival -- `at` says whether the square was reached -- so a caller that only wanted the
+        // room reads exactly what it always read. Before this the square was ignored everywhere but a
+        // node's meld box, and `travel 39 at the west half` stopped wherever the stair happened to land.
+        if (arriveAt && Number.isFinite(Number(arriveAt.row)) && Number.isFinite(Number(arriveAt.col))
+            && typeof this.navigateTo === 'function') {
+          const wanted = { row: Number(arriveAt.row), col: Number(arriveAt.col) };
+          const nav = await this.navigateTo(wanted, { movementGeneration, controlToken,
+            walkOptions: { maxSteps: 120 } })
+            .catch(e => ({ arrived: false, reason: e?.message ?? String(e) }));
+          if (this.movementWasCancelled(movementGeneration, controlToken)) return this.cancelledMovement({ log });
+          log.push({ arrive_at: wanted, reached: !!nav?.arrived, via: nav?.via ?? [], planner: nav?.planner ?? null,
+                     reason: nav?.arrived ? null : (nav?.reason ?? null) });
+          const now = this.world.room ?? here;
+          return { arrived: Number(now.num) === Number(toRoomNum), room: { num: now.num, name: now.name }, hops,
+                   stumbles: totalStumbles, log,
+                   at: { wanted, reached: !!nav?.arrived, via: nav?.via?.length ? nav.via : null,
+                         planner: nav?.planner ?? null, reason: nav?.arrived ? null : (nav?.reason ?? null) } };
+        }
         return { arrived: true, room: { num: here.num, name: here.name }, hops, stumbles: totalStumbles, log };
       }
       if (typeof handOffAt === 'function' && handOffAt(Number(here.num), Number(toRoomNum))) {
@@ -6786,6 +6822,8 @@ class Session {
       // by distance, which is how Blackstone stranded a fleet. See `doorsLandingOnward`.
       const onwardTo = route.hops[1]?.to ?? null;
       let wanted = null, doorChoice = null;
+      // The full door list, kept only when the side narrowing below REMOVED something (see the exit walk).
+      let narrowedFrom = null;
       if (wantLanding) {
         wanted = doorsLandingNear(this.world?.map, this.world?.room?.num,
                                   nextHop.to, wantLanding);
@@ -6813,6 +6851,7 @@ class Session {
         if (right.length) {
           log.push({ door_choice: doorChoice, to: nextHop.to, to_name: nextHop.to_name,
                      kept: right.length, of: candidates.length, wants_to_reach: wantsToReach });
+          if (right.length < candidates.length) narrowedFrom = candidates;
           candidates = right;
         } else if (wanted) {
           log.push({ door_choice: 'no door lands on the wanted side', to: nextHop.to,
@@ -7103,7 +7142,32 @@ class Session {
         if (await stumble(why)) continue;
         return arrivedIfHere({ arrived: false, log, reason: why, stumbles: totalStumbles });
       }
-      let r = await this.leaveViaAny(candidates, { movementGeneration, controlToken });
+      // DOORS NARROWED TO THE WANTED SIDE ARE THE WHOLE SET UNTIL THEY ARE SPENT. Without `exact`, leaveViaAny
+      // put the baked anchor back at the head of a list it had just been narrowed OUT of: 38 -> 39 wanting the west
+      // half crossed by r2c19 and landed in the east one (3,514 `room 38: injected 2,19 for 39` keeper log lines on
+      // prod to 2026-12-10; the prey-side book wants r8c6, west). Only when the narrowing removed a door: a hop whose
+      // doors all serve the wanted side keeps the anchor-first ordering. And a wrong side is recoverable where a
+      // refused boundary is not, so once the narrowed doors are exhausted (not cancelled, not a deviation, not a room
+      // change) the full list gets the ordinary walk, anchor and all, less the doors this hop was just refused at.
+      let r = await this.leaveViaAny(candidates, { movementGeneration, controlToken,
+                                                   ...(narrowedFrom ? { exact: true } : {}) });
+      if (narrowedFrom && !r.left && !r.cancelled && !r.room_changed && r.outcome === 'exit_candidates_exhausted'
+          && !this.movementWasCancelled(movementGeneration, controlToken)
+          && Number(this.world?.room?.num ?? NaN) === leavingRoom) {
+        const refusedAt = new Set((Array.isArray(r.tried) ? r.tried : []).map(t => t?.stand_on)
+          .filter(Boolean).map(p => `${p.col},${p.row}`));
+        const rest = narrowedFrom.filter(e => !(e.kind === 'go' && e.stand_on && refusedAt.has(`${e.stand_on.col},${e.stand_on.row}`)));
+        log.push({ door_choice: 'wanted-side doors exhausted', to: nextHop.to, to_name: nextHop.to_name,
+                   tried: r.attempts ?? null, falling_back_to: (rest.length ? rest : narrowedFrom).length,
+                   note: 'crossing by a door on the other side rather than not crossing' });
+        // The anchor is not put back a second time when it was one of the doors just refused.
+        let anchor = null;
+        try { anchor = anchorFor(activeRoutes(), leavingRoom, Number(nextHop.to)); } catch { anchor = null; }
+        const wider = await this.leaveViaAny(rest.length ? rest : narrowedFrom, { movementGeneration, controlToken,
+          ...(rest.length && anchor && refusedAt.has(`${anchor.col},${anchor.row}`) ? { exact: true } : {}) });
+        r = { ...wider, attempts: (r.attempts ?? 0) + (wider.attempts ?? 0),
+              ...(Array.isArray(r.tried) ? { tried: [...r.tried, ...(Array.isArray(wider.tried) ? wider.tried : [])] } : {}) };
+      }
       if(r.reason==='movement_deviation')return {arrived:false,refused:true,reason:r.reason,
         deviation:r.deviation,detour:r.detour,log,position:r.deviation?.position??null};
       if (!r.left && r.room_changed) {

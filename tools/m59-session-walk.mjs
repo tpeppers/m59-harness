@@ -75,7 +75,7 @@ import {claimPassageMove, releaseConfirmedPassage, passageExitNeedsConfirmation,
  * Every dependency is named rather than imported, so this file cannot reach back into
  * m59-game.mjs and there is no import cycle to reason about.
  */
-import { anchorContradictedLive, boundedRegionEntry, boundedSilentGo, deferNearRefusedStage, distinctStagesFirst, provenDoorsBeforeExempt, spreadEdges } from './m59-world.mjs';
+import { absentAnchorRefusedLive, anchorContradictedLive, liveGoAnchorRow, boundedRegionEntry, boundedSilentGo, deferNearRefusedStage, distinctStagesFirst, provenDoorsBeforeExempt, spreadEdges } from './m59-world.mjs';
 
 import { forgetInferredExit,edgeConditionAllows } from './m59-map.mjs';
 
@@ -8808,6 +8808,7 @@ export function sessionWalkPrototype(deps) {
       if (kept.length) { spread.length = 0; spread.push(...kept); }
     }
     const anchorTrace = [];
+    let liveExits;                       // read at most once, and only when an anchor is absent
     for (const e of (exact ? [] : (candidates || []))) {
       if (e?.to == null) { anchorTrace.push('candidate with no `to`'); continue; }
       let anchor = null, why = null;
@@ -8846,6 +8847,28 @@ export function sessionWalkPrototype(deps) {
         // existing crossing's fine coordinates instead of synthesizing another one.
         for (let i = 0; i < spread.length; i++)
           if (already.includes(spread[i])) spread[i] = { ...spread[i], from_anchor: true };
+        continue;
+      }
+      // THE CALLER LEFT THE ANCHOR OUT: ASK THE ROOM ABOUT THAT DOOR BEFORE PUTTING IT BACK. See
+      // `absentAnchorRefusedLive` (m59-world.mjs). The injected row used to be a copy of `e`, so it
+      // claimed `e`'s reachability; it is the room's own row now, and one the body cannot walk to
+      // while another door is proven stays out. `typeof`: this method is lifted into bare fakes.
+      if (liveExits === undefined) {
+        try { liveExits = typeof this.world?.exits === 'function' ? this.world.exits() : null; }
+        catch { liveExits = null; }
+      }
+      const liveAnchor = liveGoAnchorRow(liveExits, e.to, anchor);
+      if (liveAnchor) {
+        if (absentAnchorRefusedLive(spread, liveAnchor)) {
+          const note = `left anchor r${anchor.row}c${anchor.col} for ${e.to} out: the room reads it ` +
+                       'unreachable from here and another door to that room is proven';
+          if (!anchorTrace.includes(note)) anchorTrace.push(note);
+          continue;
+        }
+        spread.unshift({ ...liveAnchor, alternates: undefined });
+        // The same lead rule a present anchor gets: goal-exempt while another door is proven is offered, not led.
+        if (!anchorContradictedLive(spread, e.to, anchor)) spread[0] = { ...spread[0], from_anchor: true };
+        anchorTrace.push(`injected ${anchor.row},${anchor.col} for ${e.to} [row,col; r${anchor.row}c${anchor.col}]`);
         continue;
       }
       const me = this.client?.self;

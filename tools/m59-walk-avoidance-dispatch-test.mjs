@@ -32,12 +32,22 @@ for(const name of ['walkFine','walkTo']){
  await proxy[name](33,21,{avoidSquares:new Set(['1,41'])});
  assert.deepEqual(calls.at(-1).args.avoidSquares,['1,41'],'the JSON boundary must preserve the constraint');
 }
+// The walk case hands its square to the keeper's own walkOrNavigate (m59-navigate.mjs); lift that too, so the
+// constraint is checked through the helper the keeper actually runs, and once more through navigateTo.
+const helperFrom=keeper.indexOf('const walkOrNavigate = '),helperTo=keeper.indexOf('\n};',helperFrom)+3;
+assert(helperFrom>=0&&helperTo>helperFrom,'the keeper still defines walkOrNavigate');
+const walkOrNavigate=runInNewContext('('+keeper.slice(helperFrom,helperTo).replace(/^const walkOrNavigate = /,'').replace(/;$/,'')+')',{});
+{
+ let nav=null;await walkOrNavigate({navigateTo:async(t,o)=>{nav={t,o};return {};}},{col:33,row:21},{avoidSquares:new Set(['1,41'])});
+ assert(nav.o.walkOptions.avoidSquares.has('1,41'),'navigateTo carries the forbidden squares to its last walk');
+ assert.equal(JSON.stringify(nav.t),JSON.stringify({row:21,col:33}),'navigateTo gets a named square, not a transposed pair');
+}
 for(const kind of ['walk','walk_fine']){
  const from=keeper.indexOf("          case '"+kind+"': {"),to=keeper.indexOf('\n          }',from)+12;
  assert(from>=0&&to>from);
  let seen,reply,decision=null;const health={value:13,max:20};
  const execute=runInNewContext('(async function(args){switch('+JSON.stringify(kind)+'){'+keeper.slice(from,to)+'}})',{
-  Set,currentSurvivalDecision:()=>decision,isActiveRecoveryDecision,
+  Set,currentSurvivalDecision:()=>decision,isActiveRecoveryDecision,walkOrNavigate,
   session:{client:{vitals:()=>({health})},walkTo:async(_c,_r,options)=>{seen=options;return {};},walkFine:async(_x,_y,options)=>{seen=options;return {};}},
   asWalkOrder:(_args,_label,fn)=>fn(),json:value=>{reply=value;}
  });

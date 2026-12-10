@@ -1472,7 +1472,7 @@ the records it describes.
   that a named reagent is kept while an unnamed one goes, which is why the list names
   `inky` and not `mushroom`; and that the result is judged by what LEFT the pack, since a
   drop is fire-and-forget and a refusal is prose or silence) and
-  `node tools/m59-innerdoor-test.mjs` (38 — **a door that leads back into the room it is
+  `node tools/m59-innerdoor-test.mjs` (43 — **a door that leads back into the room it is
   in**: that Castle Victoria is one room with a wall down it, that its trapdoor to the
   Underbasement is in a different region from every entrance so `anchorReach` honestly
   reports no walk, and that the only join is four `go` exits pointing back at room 38
@@ -1485,6 +1485,27 @@ the records it describes.
   graph, which is why `travel(41)` reported no route to a basement people walk to — while a
   room with no internal door keeps the hard refusal the bake earned. Eleven rooms declare
   one, and that census is part of the test: it is a class, not Castle Victoria) and
+  `node tools/m59-roomnav-test.mjs` (62 — **which part of a room's floor a square is in, and
+  what joins the parts**: every ordered pair of 38's hall and four chambers plans the right
+  door first, and a chamber to a chamber takes two doors through the hall; it agrees with the fine
+  proof wherever both can answer; every self-door room's kept doors plan from trigger to
+  landing; 39's west→east bridge leaves by the west stair and comes back by the stair landing
+  east, and the reverse; a confinement without 38 and `allowBridge:false` refuse it by name;
+  a room the book does not list answers `walk` without touching geometry; a missing or stale
+  book falls back to the fine proofs; and the committed artifact equals a bake of 38, 39 and 154
+  now) and
+  `node tools/m59-navigate-test.mjs` (27 — **a move order is one order, however many floors**:
+  a one-floor room is exactly one `walkTo` with the caller's options; hall→chamber crosses
+  `r9c32` then walks; a refused door is tried once and the answer is a named refusal rather
+  than a walk into the wall; 39 west→east leaves and returns `exact` by the right stairs; a
+  confinement, a barred room, `allowBridge:false` and a lease-checked walk refuse the bridge
+  having sent nothing; a fine target ends in `walkFine`; both switches give the bare walker;
+  a cancel between legs stops) and
+  `node tools/m59-narrowed-doors-test.mjs` (5) with `node tools/m59-anchor-live-test.mjs` (8)
+  (**the wrong stair**: doors narrowed to the wanted side are walked `exact`, so the baked
+  38→39 anchor `r2c19` can no longer be put back at the head of a list it was narrowed out of;
+  an anchor the caller left out is injected with its own live reachability, not a copy of
+  another door's) and
   `node tools/m59-travel-test.mjs` (71 — **one call is the whole journey**: that a refused
   doorway and an off-grid instant are re-settled and retried rather than returned, that a
   stumble is not a hop so re-settling cannot eat the room budget, that patience is bounded
