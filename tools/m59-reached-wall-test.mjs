@@ -191,5 +191,57 @@ console.log('a logoff still available is not this rule\'s business');
   ok('leaveReachedWall does nothing while the session may still log off', k.leaveReachedWall('x') === false && k.hold?.row === 65);
 }
 
+// ZHENG HE (hk2, 54 HP), Castle Victoria 38, prod 2026-12-10 22:49:23Z. He took wall r2c17 (can_reach_you 0); 4 ms later
+// this rule gave it up (held_s 0) on a hit 370 ms old, taken walking to the wall, and the leave-to-recover rung took the
+// nearest door: 39, his farm station, six undead in it. He arrived at 4/54 and died. Room 2, which spawns nothing, was on
+// the list (the critical edge pass offered [2, 40]).
+console.log('Zheng He, CV 38: a hit taken walking to the wall is not the wall being reached');
+{
+  const V = H.spentWallVerdict, base = { spent: true, onSpot: true, inReach: 1, hitAgoMs: 370 };
+  ok('a hit older than the hold (370 ms old, held 4 ms): keep the wall', V({ ...base, heldMs: 4 }) === null);
+  ok('a hit after arriving (370 ms old, held 5 s): leave_room', V({ ...base, heldMs: 5_000 })?.strategy === 'leave_room');
+  ok('a rest broken by an attack (hitAgoMs 0) counts however briefly held', V({ ...base, hitAgoMs: 0, heldMs: 0 })?.strategy === 'leave_room');
+  ok('no hold time known (an adopted wall): the old ten-second window stands', V({ ...base })?.strategy === 'leave_room');
+  ok('held long, hit long ago: still outside the window', V({ ...base, hitAgoMs: H.SPENT_WALL_HIT_MS + 1, heldMs: 60_000 }) === null);
+}
+{
+  const { k } = floyd({ name: 'zheng-walked-in', hitAgoMs: 370 });
+  H.noteLogoff('zheng-walked-in', { why: 'logging off rather than dying', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 4 };
+  ok('the keeper keeps a wall it took 4 ms ago over a hit taken on the way', k.leaveReachedWall('x') === false && k.hold?.row === 65);
+  ok('and does not condemn it', k.restSpotRefused(HOLD) !== 'rest_failed');
+}
+{
+  const { k } = floyd({ name: 'zheng-hit-on-wall', hitAgoMs: 370 });
+  H.noteLogoff('zheng-hit-on-wall', { why: 'logging off rather than dying', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 5_000 };
+  ok('the same hit after five seconds on the wall: leave', k.leaveReachedWall('x') === true && k.hold == null);
+}
+
+console.log('Zheng He, CV 38: the way out to recover is the room that spawns nothing');
+{
+  const spawns = JSON.parse(readFileSync(new URL('../substrate/m59-spawns.json', import.meta.url), 'utf8'));
+  const spawnsIn = H.spawnsInFrom(spawns);
+  ok('the table says 38, 39 and 40 spawn and 2 does not',
+     spawnsIn(38) && spawnsIn(39) && spawnsIn(40) && spawnsIn(2) === false);
+  // His three ways out at 22:49:23, nearest first, as the rung saw them.
+  const exits = [{ to: 39, steps_away: 0.8 }, { to: 2, steps_away: 9 }, { to: 40, steps_away: 12 }];
+  const { quiet, loud } = H.quietExitsFirst(exits, spawnsIn);
+  ok('quiet: [2]; loud: [39, 40] in their order', JSON.stringify(quiet.map(e => e.to)) === '[2]'
+     && JSON.stringify(loud.map(e => e.to)) === '[39,40]');
+  ok('spentSessionExit with the edge pass takes 2, not the nearer 39',
+     H.spentSessionExit(exits, { here: 38, confine: [39, 38], edge: to => to === 2 || to === 40, spawnsIn })?.to === 2);
+  ok('without the edge pass only 39 is permitted, and it is still the answer',
+     H.spentSessionExit(exits, { here: 38, confine: [39, 38], spawnsIn })?.to === 39);
+  ok('no spawnsIn: unchanged, nearest first', H.spentSessionExit(exits, { here: 38 })?.to === 39);
+  ok('an unreadable table invents no safe room', H.spawnsInFrom(null) === null
+     && H.quietExitsFirst(exits, null).quiet.length === 0);
+  ok('a throwing spawnsIn counts the room as loud', H.quietExitsFirst(exits, () => { throw new Error('x'); }).quiet.length === 0);
+  // Floyd's own answer is untouched: from 599 every permitted door spawns, so the nearest (589) still wins.
+  const { k } = floyd({ name: 'floyd-quiet' });
+  ok('Floyd, 599: every permitted way out spawns, so 589 (nearest) is still the answer',
+     H.spentSessionExit(k.s.world.exits(), { here: 599, confine: CONFINE, spawnsIn })?.to === 589);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

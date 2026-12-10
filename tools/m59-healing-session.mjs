@@ -275,11 +275,18 @@ export function spentLogoffReplacement({ active = null, onSpot = false, hadHold 
 //   reached and hit, and the exit not just tried from here       -> leave_room
 //   ...and the exit was just tried from here                     -> finish: the ordinary ladder (fight back) decides
 // Never a logoff, in any branch.
+//
+// THE HIT HAS TO HAVE LANDED ON THE WALL (`heldMs`, how long the body has held it). Zheng He (hk2), Castle Victoria 38,
+// prod 2026-12-10 22:49:23Z: he took wall r2c17 (can_reach_you 0) and this verdict gave it up 4 ms later, held_s 0, on a
+// hit 370 ms old -- a blow taken WALKING to the wall, which says nothing about the wall. The leave that followed walked
+// him into 39 and he died. A hit older than the hold is the walk's, not the wall's; with `heldMs` unknown (no hold
+// object: an adopted wall) the old ten-second window stands.
 export const SPENT_WALL_HIT_MS = 10_000;
 export function spentWallVerdict({ spent = false, onSpot = false, inReach = 0, hitAgoMs = null, poisoned = false,
-                                   exitTriedRecently = false } = {}) {
+                                   exitTriedRecently = false, heldMs = null } = {}) {
   if (!spent || !onSpot || poisoned) return null;
-  const hitHere = Number.isFinite(hitAgoMs) && hitAgoMs >= 0 && hitAgoMs < SPENT_WALL_HIT_MS;
+  const sinceArrival = !Number.isFinite(heldMs) || (Number.isFinite(hitAgoMs) && hitAgoMs <= heldMs);
+  const hitHere = Number.isFinite(hitAgoMs) && hitAgoMs >= 0 && hitAgoMs < SPENT_WALL_HIT_MS && sinceArrival;
   if (!(inReach > 0) || !hitHere) return null;
   if (exitTriedRecently) return { finish: true, outcome: 'refused',
     reason: 'the wall is reached, the session logoff is spent, and the way out was just tried: the ordinary ladder decides' };
@@ -293,11 +300,40 @@ export function spentWallVerdict({ spent = false, onSpot = false, inReach = 0, h
 // null. `edge` is the one exception: a predicate over an out-of-confinement room, true when the probationary survival
 // edge pass (m59-survival-edge.mjs) lets a body at critical health out into it. The keeper passes one only below the
 // flee line (Autopilot.criticalEdgeExits); then such an exit competes on distance with the permitted ones.
-export function spentSessionExit(exits = [], { here = null, confine = null, edge = null } = {}) {
+// With `spawnsIn`, a way into a room that spawns nothing comes before a nearer one that does (quietExitsFirst).
+export function spentSessionExit(exits = [], { here = null, confine = null, edge = null, spawnsIn = null } = {}) {
   const allowed = Array.isArray(confine) && confine.length ? new Set(confine.map(Number)) : null;
   const passes = to => !allowed || allowed.has(to) || (typeof edge === 'function' && edge(to) === true);
   const usable = (Array.isArray(exits) ? exits : []).filter(e => e && e.to != null && e.reachable !== false
     && Number(e.to) !== Number(here) && Number(e.to) !== 1 && passes(Number(e.to)));
   usable.sort((a, b) => (a.steps_away ?? 999) - (b.steps_away ?? 999));
-  return usable[0] ?? null;
+  return quietExitsFirst(usable, spawnsIn).quiet[0] ?? usable[0] ?? null;
+}
+
+// A WAY OUT TO RECOVER IS A WAY INTO A ROOM THAT SPAWNS NOTHING, WHEN THERE IS ONE.
+// Zheng He (hk2, 54 HP), Castle Victoria 38, prod 2026-12-10 22:49Z: at 28% with ten undead in 38, the leave-to-recover
+// rung had three ways out -- 39 (0.8 steps; battered skeletons and zombies, his own farm station) and the critical edge
+// pass's 2 and 40 -- and took the nearest. Six undead stood in 39; he arrived at 4/54 and died there. Room 2 spawns
+// nothing (PREFERRED_QUIET_RETREATS says so for 38 and 39), and "recover health outside the monster room" -- the rung's
+// own stated purpose -- is a sentence only room 2 could satisfy. So the exits split into those whose destination spawns
+// no monster (`spawnsIn(room) === false`) and the rest, each keeping its order. The caller tries the quiet ones first
+// and falls back to the rest rather than re-sorting one list: Session.leaveViaAny orders its candidates itself (anchor,
+// then distance), so a ranking handed to it is undone. A room `spawnsIn` cannot answer for counts as loud, so a missing
+// table never invents a safe room; with no `spawnsIn` everything is loud and nothing changes.
+export function quietExitsFirst(exits = [], spawnsIn = null) {
+  const quiet = [], loud = [];
+  for (const e of Array.isArray(exits) ? exits : []) {
+    let spawns = true;
+    if (typeof spawnsIn === 'function') { try { spawns = spawnsIn(Number(e?.to)) !== false; } catch { spawns = true; } }
+    (spawns ? loud : quiet).push(e);
+  }
+  return { quiet, loud };
+}
+
+// A room's answer from m59-spawns.json (`loadSpawns(SPAWN_FILE)`, built from the KOD): false only when the table was
+// read and lists no creature for that room. Unreadable table: null, so quietExitsFirst changes nothing.
+export function spawnsInFrom(spawns) {
+  const rooms = spawns?.rooms;
+  if (!rooms || typeof rooms !== 'object') return null;
+  return room => Array.isArray(rooms[String(room)]) && rooms[String(room)].length > 0;
 }

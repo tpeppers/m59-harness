@@ -11,7 +11,7 @@
 // 2 methods: restOceanMedic, passFleeAndRest
 import { dedicatedOceanMedic } from './social.mjs';
 import { poisonedNow } from '../m59-poison.mjs';
-import { closeIfHealed, staysPut } from '../m59-healing-session.mjs';
+import { closeIfHealed, quietExitsFirst, spawnsInFrom, staysPut } from '../m59-healing-session.mjs';
 import { recordEvent } from '../m59-ledger.mjs';
 import { OF } from '../m59-parse.mjs';
 import { continuingProvenRefugeLeg } from '../m59-refuge-leg.mjs';
@@ -1025,7 +1025,22 @@ export class PassSurvivalPart {
           until: Date.now() + 120_000, why: 'survival exit at critical health (leave-to-recover)' } : null;
         if (pass) s.edgePass = pass;
         try {
-          return await s.leaveViaAny(cands).catch(e => ({ left: false, reason: e.message }));
+          // QUIET ROOMS FIRST (m59-healing-session.mjs quietExitsFirst; Zheng He, CV 38 -> 39, 2026-12-10): a way into a
+          // room that spawns nothing is tried before a nearer way into one that does, and the rest only if that fails.
+          // Two calls rather than one sorted list, because leaveViaAny orders its own candidates by anchor and distance.
+          let spawnsIn = null;
+          try { spawnsIn = spawnsInFrom(loadSpawns(SPAWN_FILE)); } catch { spawnsIn = null; }
+          const { quiet, loud } = quietExitsFirst(cands, spawnsIn);
+          if (quiet.length && loud.length) {
+            this.note('leaving for a room that spawns nothing first', {
+              quiet: quiet.map(e => e.to), passed_over: loud.map(e => e.to),
+              why: 'recovering outside the monster room means a room with no monsters in it; a nearer door into a ' +
+                   'spawn room is where Zheng He died at 4/54 (CV 39, 2026-12-10)' });
+            const r = await s.leaveViaAny(quiet).catch(e => ({ left: false, reason: e.message }));
+            if (r?.left) return r;
+          }
+          return await s.leaveViaAny(quiet.length && loud.length ? loud : cands)
+            .catch(e => ({ left: false, reason: e.message }));
         } finally {
           if (pass && s.edgePass === pass) s.edgePass = null;
         }
