@@ -238,6 +238,32 @@ export function spentLogoffReplacement({ active = null, onSpot = false, hadHold 
     reason: 'one logoff per healing session, no reachable safe spot, and the way out was just tried: the ordinary ladder decides' };
 }
 
+// A WALL THE ATTACKERS REACH IS NOT THIS SESSION'S SPOT, AND WITH THE LOGOFF SPENT THE BODY LEAVES THE ROOM.
+// Floyd (t16), Ukgoth 599, prod 2026-12-10 00:45-00:54Z: the session's one logoff was spent; his hold r65c12 was a wall
+// the geometry confirmed (wall_here.attackers 0), and three to five Guardians of Zjiria and trolls stood at r66c11-13 and
+// r64c13 hitting him there. Every doomed pass answered `rest_safe` (one_logoff_per_session) and every broken rest "hit
+// while resting, staying put", because the one piece of evidence that could give the spot up -- the Ocean's ranged-wall
+// check -- reads a damage stamp written only in 552. 148 -> 0 on a "proven" wall in nine minutes, never leaving the room.
+// Operator, 2026-12-10 ~19:30Z, asked whether a character should leave the room instead of resting at the wall once the
+// one logoff is spent and attackers can still reach that wall: yes.
+//   not spent, or not on its spot                               -> null: unchanged (the logoff; spentLogoffReplacement)
+//   nothing in melee reach, or no hit on this body lately        -> null: keep the spot and heal (the 2026-10-27 rule)
+//   poisoned                                                     -> null: poison shelters in place (poison-exit decides)
+//   reached and hit, and the exit not just tried from here       -> leave_room
+//   ...and the exit was just tried from here                     -> finish: the ordinary ladder (fight back) decides
+// Never a logoff, in any branch.
+export const SPENT_WALL_HIT_MS = 10_000;
+export function spentWallVerdict({ spent = false, onSpot = false, inReach = 0, hitAgoMs = null, poisoned = false,
+                                   exitTriedRecently = false } = {}) {
+  if (!spent || !onSpot || poisoned) return null;
+  const hitHere = Number.isFinite(hitAgoMs) && hitAgoMs >= 0 && hitAgoMs < SPENT_WALL_HIT_MS;
+  if (!(inReach > 0) || !hitHere) return null;
+  if (exitTriedRecently) return { finish: true, outcome: 'refused',
+    reason: 'the wall is reached, the session logoff is spent, and the way out was just tried: the ordinary ladder decides' };
+  return { strategy: 'leave_room', reason_code: 'one_logoff_spent_wall_reached', replan_count: 1,
+    mitigation: 'already logged off once this healing session and attackers reach this wall: leave by the nearest permitted exit' };
+}
+
 // WHICH WAY OUT. The nearest reachable exit into a room the confinement allows -- for a farm strategy that is its own
 // fall-back (kocatan-avar-warriors: 2115 -> 2013, the guard tower). A confinement is the operator's and is not waived here
 // by default (the leave-to-recover rung in passFleeAndRest refuses the same exits): with no permitted exit the answer is

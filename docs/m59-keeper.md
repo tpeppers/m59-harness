@@ -1033,6 +1033,19 @@ and healing occurs afterwards, not to flee through it and risk low-health travel
   flee line when `spentAndCornered` (logoff spent, exit just tried from this room, no recovery wall): one exchange in
   place per pass, with the exit asked again between. A working spot is still kept, and still one logoff per session.
   `m59-leaking-spot-test.mjs` (43).
+- **A WALL THE ATTACKERS REACH IS NOT THE SPOT, AND A SPENT SESSION LEAVES THE ROOM.** Floyd (t16), Ukgoth 599,
+  2026-12-10 00:45-00:54Z: the one logoff spent, hold r65c12 a wall the geometry confirmed (`wall_here.attackers` 0),
+  Guardians of Zjiria and trolls adjacent at r66c11-13 hitting him there. Three `rest_safe` (one_logoff_per_session)
+  and a "hit while resting, staying put" later he was dead on it, ten steps from the exit to 589. The only evidence
+  that could give a spent session's wall up was the Ocean's ranged-wall check, whose damage stamp (`lastFleetDamage`)
+  is written only in 552. Operator, 2026-12-10: once the logoff is spent and attackers can still reach the wall, leave
+  the room. `spentWallVerdict` (m59-healing-session.mjs) answers it from live evidence -- something in melee reach,
+  health lost within `SPENT_WALL_HIT_MS` (`s.damagedAt`, or the rest broken by an attack), not poisoned -- and
+  `leaveReachedWall` (cooperative.mjs) is the one place that acts on it, asked by `playDead` on its spot and by
+  `restBroken` before "staying put": the square is condemned (`noteFailedRestSpot`), the hold given up, and the decision
+  becomes `leave_room` (the existing exit rung, confinement and critical-health edge pass included); with the exit just
+  tried from here the ladder gets the pass. Nothing in reach, no fresh hit, or poisoned: rest_safe on the spot, as
+  before. `policy.leaveReachedWall: false` restores the old answer. Never a second logoff. `m59-reached-wall-test.mjs` (31).
 - **THREE PLACES END A REST, AND THE ONE THAT RUNS FIRST IS NOT THE ONE YOU WILL EDIT.** A body that took a recovery
   wall carries a survival decision in status `recovering`, and `continueSurvivalDecisionStep` -- at the top of
   `passOnce`, before the ladder -- keeps it there until FULL health and 80 vigor (or `farmVigorWorkReady`: full health,

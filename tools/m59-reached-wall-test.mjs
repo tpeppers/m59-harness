@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+// FLOYD, UKGOTH 599, 2026-12-10 00:54Z: A SPENT HEALING SESSION SAT AT A WALL THE ATTACKERS REACHED UNTIL IT DIED.
+//
+//   node tools/m59-reached-wall-test.mjs
+//
+// Offline: no socket, no roster; healing-session files go to a temp dir; the room is the real 599 geometry from
+// substrate/m59-map.json. The postmortem (substrate/postmortems/Floyd-2026-12-10T00-54-26-725Z.json, prod) read:
+//
+//   00:45  28/148, 4 adjacent: rest_safe, reason_code one_logoff_per_session, hold r65c12 "behind a wall the geometry
+//          confirms" (wall_here.attackers 0) -- the session's one logoff already spent
+//   00:49  26/148, 5 adjacent: rest_safe again on r65c12
+//   00:54  22/148, 3 adjacent (Guardians of Zjiria and trolls at r66c11, r66c12, r66c13): "cornered and cannot freeze
+//          again yet"; the rest was "attacked while resting -- in_safe_spot true, crowd 3"; then "hit while resting,
+//          staying put: this healing session already logged off once". Dead at r65c12. The exit to 589 was 10 steps away.
+//
+// Why: the only evidence that could give a spent session's wall up was the Ocean's ranged-wall check, and the damage
+// stamp it reads (lastFleetDamage) is written only in room 552. Operator, 2026-12-10 ~19:30Z: once the one logoff is
+// spent and attackers can still reach the wall, the character leaves the room instead of resting at it.
+//
+// What this pins:
+//   1. the verdict (spentWallVerdict): leave only when spent, on the spot, something in melee reach AND a fresh hit, not
+//      poisoned; the exit not re-walked inside its retry window;
+//   2. 00:54 replayed through the real playDead and the real dispatcher: leave_room on the first pass, out to 589 by one
+//      hop, the reached wall condemned and the hold given up -- and never a second logoff;
+//   3. the same through restBroken ("hit while resting, staying put" is gone when the attackers are still in reach);
+//   4. the operator's 2026-10-27 rule is unchanged where the wall works: nothing in reach, no fresh hit, or poisoned ->
+//      rest_safe on the spot; and policy.leaveReachedWall:false restores the old answer everywhere.
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+process.env.M59_HEALING_DIR = mkdtempSync(join(tmpdir(), 'm59-reached-wall-'));
+
+let pass = 0, fail = 0;
+const ok = (label, cond, detail = '') => {
+  if (cond) pass++; else fail++;
+  console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${label}${detail ? ' -- ' + detail : ''}`);
+};
+
+const H = await import('./m59-healing-session.mjs');
+const { Autopilot } = await import('./m59-autopilot.mjs');
+const { sharedRoomGeometry } = await import('./m59-roo.mjs');
+const { World } = await import('./m59-world.mjs');
+const { attachSurvivalDecisions, chooseSurvivalDecision, currentSurvivalDecision, survivalDecisionSnapshot } =
+  await import('./m59-survival-decision.mjs');
+
+const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url), 'utf8'));
+const ROOM = map.rooms['599'];
+const GEO = sharedRoomGeometry(ROOM);
+const CONFINE = [599, 589, 598];
+const MONSTER = 0x60009;
+const HOLD = { room: 599, row: 65, col: 12, proven: true };
+// The three bodies adjacent at 00:54 (survival_decisions.history, the last rest_safe row).
+const ADJACENT = [[13424, 66, 12, 'troll'], [18228, 66, 11, 'Guardian of Zjiria'], [18300, 66, 13, 'troll']];
+
+// A keeper standing where Floyd stood at 00:54: real geometry, real exits, real playDead, real dispatcher and exit code.
+// Faked: the wire (travel, reconnect), the refuge walk, and what is in reach (the bodies next to us).
+function floyd({ name, bodies = ADJACENT, hitAgoMs = 2_000, poisoned = false, policy = {}, travelAnswer = null } = {}) {
+  const calls = { reconnect: 0, travel: [], refugeWalks: 0, notes: [], progress: [], spots: 0 };
+  const health = { value: 22, max: 148 };
+  const objects = new Map();
+  for (const [id, row, col, n] of bodies) objects.set(id, { id, row, col, flags: MONSTER, name: n, nameRsc: n });
+  const self = { id: 1, row: 65, col: 12, x: 784, y: 4216 };
+  const c = { state: 'game', selfId: 1, self, room: { id: ROOM.objId, objects },
+              roomNameRsc: ROOM.nameRsc, roomRsc: ROOM.roomRsc,
+              vitals: () => ({ health, vigor: { value: 120, max: 200 } }), rsc: { get: x => x }, ailments: () => [],
+              poisoned: () => poisoned };
+  const world = new World(c, map);
+  const s = { name, client: c, live: true, movementGeneration: 3, combat: null,
+              damagedAt: hitAgoMs == null ? undefined : Date.now() - hitAgoMs,
+              world: { room: { num: 599, name: 'Ukgoth, Holy Land of Trolls', los: 0 }, geometry: GEO, exits: () => world.exits() },
+              cancelMovement: () => ({ cancelled: true }) };
+  const inReach = () => [...objects.values()].filter(o => Math.max(Math.abs(o.row - self.row), Math.abs(o.col - self.col)) <= 1);
+  const k = Object.assign(Object.create(Autopilot.prototype), {
+    s, hold: { ...HOLD }, policy: { confineRooms: CONFINE, restBelow: 0.8, fleeBelow: 0.25, ...policy }, passes: 6631, tally: {},
+    note: (w, d) => calls.notes.push({ w, d }), progress: w => calls.progress.push(w), noProgress() {},
+    operatorSurvivalStandDown: () => false, playerThreatPresent: () => false, facultyHeld: () => false,
+    checkFreeze: () => false, armedForSure: () => true, inReachOfUs: inReach,
+    blinkPastSurvivalJam: async () => false, escapeIfWedgedAndHurt: async () => false,
+    lureSparedBlocker: async () => false, tradeInPlaceIfWedged: async () => false,
+    rememberSurvivalJam: () => null, survivalJam: () => null, observeBlockerLure: () => {},
+    hitDamageTotal: () => 0, unreachableIn: () => null, safety: () => ({ fleeAt: 0.25, engageAt: 0.75 }),
+    reconnect: async () => { calls.reconnect++; return { ok: true }; },
+    suspendJourney: () => { throw new Error('playDead went past the one-logoff gate'); },
+    takeSafeSpotObserved: async () => { calls.refugeWalks++; return { took: false, why: 'object_blocked' }; },
+    takeRecoverySpot: async () => { calls.spots++; return { took: false }; },
+    travel: async (room, opts) => {
+      calls.travel.push({ room, origin: opts?.origin, maxHops: opts?.maxHops });
+      return travelAnswer?.(room, s) ?? { arrived: false, reason: 'object_blocked' };
+    } });
+  attachSurvivalDecisions(s, { onCancel: (why, d) => k.replacementSurvivalChoice(why, d), epoch: 'test' });
+  return { k, s, c, calls, health, objects };
+}
+const strategies = s => survivalDecisionSnapshot(s).history.map(h => h.strategy);
+const leaves = (room, s) => { s.world.room = { num: room, name: 'Under the shadow of the Sentinel' }; return { arrived: true }; };
+
+console.log('the room as it was: r65c12 is a wall by the geometry, and 589 is the nearest way out');
+{
+  const { k } = floyd({ name: 'room-check' });
+  ok('the geometry calls r65c12 a recovery wall although Floyd was hit there for nine minutes',
+     k.currentRecoveryWall()?.row === 65 && k.currentRecoveryWall()?.col === 12, JSON.stringify(k.wallHere()));
+  const out = H.spentSessionExit(k.s.world.exits(), { here: 599, confine: CONFINE });
+  ok('the nearest permitted exit is 589', out?.to === 589, JSON.stringify(out && { to: out.to, steps: out.steps_away }));
+}
+
+console.log('the verdict (spentWallVerdict)');
+{
+  const V = H.spentWallVerdict, base = { spent: true, onSpot: true, inReach: 3, hitAgoMs: 2_000 };
+  ok('spent, on the spot, reached and hit: leave_room', V(base)?.strategy === 'leave_room'
+     && V(base)?.reason_code === 'one_logoff_spent_wall_reached');
+  ok('a logoff still available: not this rule', V({ ...base, spent: false }) === null);
+  ok('off the spot: spentLogoffReplacement\'s case, not this one', V({ ...base, onSpot: false }) === null);
+  ok('nothing in melee reach: keep the spot', V({ ...base, inReach: 0 }) === null);
+  ok('no hit in the window: keep the spot', V({ ...base, hitAgoMs: H.SPENT_WALL_HIT_MS + 1 }) === null);
+  ok('no hit recorded at all: keep the spot', V({ ...base, hitAgoMs: null }) === null);
+  ok('poisoned: shelter in place (poison-exit decides)', V({ ...base, poisoned: true }) === null);
+  ok('the exit just tried from here: finish, the ladder decides', V({ ...base, exitTriedRecently: true })?.finish === true);
+  ok('never a logoff in any branch', [V(base), V({ ...base, exitTriedRecently: true })]
+     .every(v => !/logoff/.test(String(v?.strategy ?? ''))));
+}
+
+console.log('00:54 replayed through playDead and the dispatcher: out to 589 on the first pass');
+{
+  const { k, s, calls } = floyd({ name: 'floyd-0054', travelAnswer: leaves });
+  H.noteLogoff('floyd-0054', { why: 'logging off rather than dying', room: 599 });
+  chooseSurvivalDecision(s, { strategy: 'logoff_safe', status: 'pending', reason: 'at 22 health with 3 adjacent, behind a wall the geometry confirms',
+                              chosen_refuge: { ...HOLD } });
+  const did = await k.playDead('at 22 health with 3 adjacent, behind a wall the geometry confirms');
+  const d = currentSurvivalDecision(s);
+  ok('the second logoff is still refused', did === false && calls.reconnect === 0);
+  ok('and it is not rest_safe: leave_room, because the attackers reach this wall', d?.strategy === 'leave_room'
+     && d.reason_code === 'one_logoff_spent_wall_reached', JSON.stringify(d && { s: d.strategy, rc: d.reason_code }));
+  ok('the reached wall is condemned: neither reader will rest on it now', k.restSpotRefused(HOLD) === 'rest_failed'
+     && k.currentRecoveryWall() === null && k.sessionSpotHere() === false);
+  ok('and the hold is given up', k.hold == null);
+  await k.continueSurvivalDecision();
+  ok('the dispatcher walks the exit: 589, one hop, under the survival-exit origin', calls.travel.length === 1
+     && calls.travel[0].room === 589 && calls.travel[0].maxHops === 1 && calls.travel[0].origin?.source === 'keeper',
+     JSON.stringify(calls.travel));
+  ok('recorded as left_room', survivalDecisionSnapshot(s).history.at(-1)?.outcome === 'left_room',
+     strategies(s).join('>'));
+  ok('no rest_safe anywhere in it', !strategies(s).includes('rest_safe'), strategies(s).join('>'));
+  ok('and still no second logoff', calls.reconnect === 0);
+}
+
+console.log('the same through restBroken: a rest broken by the attackers no longer "stays put"');
+{
+  const { k, s, calls } = floyd({ name: 'floyd-rest', travelAnswer: leaves });
+  H.noteLogoff('floyd-rest', { why: 'logging off rather than dying', room: 599 });
+  await k.restBroken(s.world.room, k.inReachOfUs(), { interruptedByAttack: true });
+  ok('no "staying put"', !calls.notes.some(n => /staying put/.test(n.w)), calls.notes.map(n => n.w).join(' | '));
+  ok('leave_room is the decision', currentSurvivalDecision(s)?.strategy === 'leave_room');
+  ok('no reconnect and no hunt for another wall in the same room', calls.reconnect === 0 && calls.spots === 0);
+  await k.continueSurvivalDecision();
+  ok('and the dispatcher takes the exit to 589', calls.travel[0]?.room === 589, JSON.stringify(calls.travel));
+}
+
+console.log('the operator\'s 2026-10-27 rule is unchanged where the wall works');
+for (const [label, opts] of [
+  ['nothing in melee reach (the bodies two squares off)', { bodies: [[13424, 67, 12, 'troll'], [18228, 63, 14, 'troll']] }],
+  ['no hit in the last ten seconds', { hitAgoMs: 60_000 }],
+  ['poisoned: shelter in place', { poisoned: true }],
+  ['policy.leaveReachedWall:false', { policy: { leaveReachedWall: false } }],
+]) {
+  const name = 'keeps-' + label.replace(/\W+/g, '-').slice(0, 30);
+  const { k, s, calls } = floyd({ name, ...opts });
+  H.noteLogoff(name, { why: 'logging off rather than dying', room: 599 });
+  chooseSurvivalDecision(s, { strategy: 'logoff_safe', status: 'pending', reason: 'at 22/148 on a safe wall', chosen_refuge: { ...HOLD } });
+  const did = await k.playDead('at 22/148 on a safe wall');
+  const d = currentSurvivalDecision(s);
+  ok(`${label}: rest_safe on r65c12, the hold kept, nothing walks, no logoff`, did === false && d?.strategy === 'rest_safe'
+     && k.hold?.row === 65 && k.hold?.col === 12 && calls.travel.length === 0 && calls.reconnect === 0,
+     JSON.stringify({ d: d?.strategy, hold: k.hold && [k.hold.row, k.hold.col], travel: calls.travel.length }));
+}
+
+console.log('with the exit just tried from here, the ladder gets the pass and the exit is not re-walked');
+{
+  const { k, s, calls } = floyd({ name: 'floyd-tried' });
+  H.noteLogoff('floyd-tried', { why: 'logging off rather than dying', room: 599 });
+  k._spentExitTried = { room: 599, at: Date.now() - 5_000 };
+  chooseSurvivalDecision(s, { strategy: 'logoff_safe', status: 'pending', reason: 'hit again', chosen_refuge: { ...HOLD } });
+  const did = await k.playDead('hit again');
+  ok('no decision left pinned: the logoff decision is finished, not replaced by a rest', did === false
+     && currentSurvivalDecision(s)?.strategy !== 'rest_safe', JSON.stringify(currentSurvivalDecision(s)));
+  ok('no walk this pass, and no logoff', calls.travel.length === 0 && calls.reconnect === 0);
+  ok('the wall is still condemned', k.restSpotRefused(HOLD) === 'rest_failed' && k.hold == null);
+}
+
+console.log('a logoff still available is not this rule\'s business');
+{
+  const { k } = floyd({ name: 'floyd-fresh' });
+  ok('leaveReachedWall does nothing while the session may still log off', k.leaveReachedWall('x') === false && k.hold?.row === 65);
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
