@@ -18,6 +18,7 @@
 //   farmStrategyGate, farmStrategyFarming, rereadWeapons
 import { spellCost } from '../m59-deskpractice.mjs';
 import { gangUpQuorum, gangUpRuleFor } from '../m59-gang-up.mjs';
+import { closeIfRecovered, readSession } from '../m59-healing-session.mjs';
 import { huntPriorityProblems, orderByHuntPriority, priorityRankOf } from '../m59-hunt-priority.mjs';
 import { recordEvent } from '../m59-ledger.mjs';
 import { loadoutFor, wantsOf } from '../m59-loadout.mjs';
@@ -277,6 +278,27 @@ export class HuntSetupPart {
     const hp = pct(v?.health);
     if (hp == null || hp < lines.resume) return false;
     return !this.overmatchVigorRest(v).needs;
+  }
+
+  // A REST THAT ENDED AT THE RESUME LINE ENDS THE HEALING SESSION TOO (m59-healing-session.mjs closeIfRecovered). Called
+  // from the two places that end an overmatched farmer's rest as recovered -- the dispatcher's decision and the ladder's
+  // own rest -- and from nowhere that merely finds health high: it is the REST ending that closes it. Only for a body
+  // whose rests end short of full by design; everybody else still closes at full health (closeIfHealed). Floyd (t16),
+  // Ukgoth 599, 2026-12-10: fourteen minutes and several whole fight/rest cycles after his one logoff, "cornered and
+  // cannot freeze again yet" at 22 of 148. True when a session was closed.
+  closeHealingSessionAtResume(v = this.s?.client?.vitals?.(), how = 'a rest ended at the resume line') {
+    let lines = null;
+    try { lines = this.healthLines?.() ?? null; } catch { lines = null; }
+    if (!lines?.overmatch) return false;
+    const me = String(this.s?.name ?? ''), h = v?.health;
+    if (!readSession(me)) return false;
+    if (closeIfRecovered(me, { hp: h?.value, max: h?.max, resume: lines.resume }) !== null) return false;
+    this.note('healing session closed at the resume line', { how, health: h?.value ?? null, max: h?.max ?? null,
+      resume_line: lines.resume,
+      why: 'an overmatched farmer never rests to full, so "until healed to full" could not end; a rest that ended ' +
+           'recovered at its resume line, at least five minutes after the logoff, is this body healed',
+      then: 'the next bad moment has its one logoff again' });
+    return true;
   }
 
   // OVERMATCHED, SPENT, HEALTH ALREADY AT ITS LINE, AND SITTING DOWN CANNOT PAY. Second Wind is still running: the
