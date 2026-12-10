@@ -155,14 +155,23 @@ console.log('...and when the exit is blocked too, the pass is the ladder\'s, and
   chooseSurvivalDecision(s, { ...REST_PINNED, chosen_refuge: { ...HOLD } });
   const first = await k.continueSurvivalDecision();
   ok('a failed exit does not claim the pass', first === false && calls.travel.length === 1, JSON.stringify({ first, travel: calls.travel.length }));
-  let claimed = 0;
+  // SINCE 855a67f4 (Beaker, 2026-11-19) THIS BODY IS WALK-BLOCKED: the spot and the exit both failed from here, it is at
+  // 22/94 against a flee line of 60 and a dragonfly is in reach, so the next refused logoff is the session's ONE override
+  // (m59-healing-session.mjs walkBlockedVerdict). This block predates that rule and threw at the gate; what it pins now
+  // is that the override is taken once and that nothing after it is a third logoff.
+  const overrides = [];
+  k.suspendJourney = () => {};
+  k.playDeadObserved = async (why, _id, { override = null } = {}) => {
+    overrides.push(override); H.noteLogoff('scooter-blocked', { why, room: 2125, override }); calls.reconnect++; return true; };
   for (let p = 0; p < 10; p++) {
     chooseSurvivalDecision(s, { ...REST_PINNED, chosen_refuge: { ...HOLD } });
-    if (await k.continueSurvivalDecision()) claimed++;
+    await k.continueSurvivalDecision();
   }
-  ok('ten more passes with the same pinned rest: none ends before the ladder', claimed === 0, String(claimed));
+  ok('ten more passes with the same pinned rest: the walk-blocked override logs off once, with its reason',
+     overrides.length === 1 && /walk-blocked/.test(String(overrides[0])) && H.readSession('scooter-blocked')?.overrides === 1,
+     JSON.stringify({ n: overrides.length, session: H.readSession('scooter-blocked') }).slice(0, 200));
   ok('the exit is walked once per window, not every pass', calls.travel.length === 1, String(calls.travel.length));
-  ok('still no second logoff', calls.reconnect === 0);
+  ok('and never a third logoff', calls.reconnect === 1 && H.readSession('scooter-blocked')?.logoffs === 2, String(calls.reconnect));
 }
 
 console.log('the operator\'s rule stands: on a spot that works, one logoff, then sit still on it');

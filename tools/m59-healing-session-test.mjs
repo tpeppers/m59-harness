@@ -68,6 +68,50 @@ console.log('a logoff at FULL health is still the session\'s one logoff');
   ok(`full health ${H.SESSION_MIN_MS / 60000} minutes after the logoff closes it`, H.mayLogoff('robin', { now: t0 + H.SESSION_MIN_MS + 1 }));
 }
 
+console.log('a session can close: a rest that ended recovered at the resume line (Floyd, Ukgoth 599, 2026-12-10)');
+{
+  // 148 max; his rests ended "overmatched: health back at the resume line" at 134-140 and never at 148, so the logoff
+  // of 00:40 was still this session's at 00:54 and the doomed rung at 22 health was refused.
+  const t0 = 70_000_000, max = 148, resume = 0.9;
+  H.noteLogoff('floyd', { why: 'doomed', room: 599, now: t0 });
+  H.closeIfHealed('floyd', { hp: 137, max, now: t0 + H.SESSION_MIN_MS + 60_000 });
+  ok('(the defect: at 137/148 the full-health rule can never close it)', !H.mayLogoff('floyd', { now: t0 + H.SESSION_MIN_MS + 60_000 }));
+  H.closeIfRecovered('floyd', { hp: 137, max, resume, now: t0 + 60_000 });
+  ok('a rest that ends at the resume line one minute after the logoff does not close it', !H.mayLogoff('floyd', { now: t0 + 60_000 }));
+  H.closeIfRecovered('floyd', { hp: 120, max, resume, now: t0 + H.SESSION_MIN_MS + 1 });
+  ok('nor one that ended BELOW the resume line, however long after', !H.mayLogoff('floyd', { now: t0 + H.SESSION_MIN_MS + 1 }));
+  H.closeIfRecovered('floyd', { hp: 137, max, resume: null, now: t0 + H.SESSION_MIN_MS + 1 });
+  H.closeIfRecovered('floyd', { hp: 60, max, resume: 0.3, now: t0 + H.SESSION_MIN_MS + 1 });
+  ok('nor with no line, or a line set under half a health bar', !H.mayLogoff('floyd', { now: t0 + H.SESSION_MIN_MS + 1 }));
+  const open = H.closeIfRecovered('floyd', { hp: 137, max, resume, now: t0 + H.SESSION_MIN_MS + 1 });
+  ok('at the resume line, five minutes after the logoff: the session ends', open === null
+     && H.readSession('floyd', { now: t0 + H.SESSION_MIN_MS + 1 }) === null);
+  ok('logoff, rest to the resume line, resume farming, later doomed: it may log off', H.mayLogoff('floyd', { now: t0 + 14 * 60_000 }));
+  H.noteLogoff('floyd', { why: 'doomed again', now: t0 + 14 * 60_000 });
+  ok('and that is the new session\'s one logoff', !H.mayLogoff('floyd', { now: t0 + 14 * 60_000 + 1 }));
+
+  // The keeper's two rest-ending sites call it; a body that is not overmatched keeps the full-health rule.
+  const { Autopilot: A } = await import('./m59-autopilot.mjs');
+  const farmer = (name, lines, hp) => Object.assign(Object.create(A.prototype), {
+    s: { name, client: { vitals: () => ({ health: { value: hp, max } }) } }, policy: {}, healthLines: () => lines, note() {} });
+  const settled = Date.now() - H.SESSION_MIN_MS - 1000;
+  H.noteLogoff('floyd-keeper', { why: 'doomed', now: settled });
+  H.noteLogoff('floyd-ordinary', { why: 'doomed', now: settled });
+  H.noteLogoff('floyd-early', { why: 'doomed' });
+  ok('an overmatched farmer whose rest ended at its line: closed', farmer('floyd-keeper', { overmatch: true, resume }, 137)
+     .closeHealingSessionAtResume() === true && H.mayLogoff('floyd-keeper'));
+  ok('not overmatched: "until healed to full" stands', farmer('floyd-ordinary', { overmatch: false, resume }, 137)
+     .closeHealingSessionAtResume() === false && !H.mayLogoff('floyd-ordinary'));
+  ok('overmatched but inside the five minutes: still this session', farmer('floyd-early', { overmatch: true, resume }, 137)
+     .closeHealingSessionAtResume() === false && !H.mayLogoff('floyd-early'));
+  const { readToolSource: read } = await import('./autopilot/source.mjs');
+  const src = read(new URL('./m59-autopilot.mjs', import.meta.url), 'utf8');
+  ok('the dispatcher closes it where it ends an overmatched recovery',
+     /if\(overmatchReady && d\.status==='recovering'\)this\.closeHealingSessionAtResume\?\.\(v,[^\n]*\n\s*finishSurvivalDecision\(s,d\.id,'recovered'/.test(src));
+  ok('and so does the ladder\'s own rest when it reached its target',
+     /if \(lines\.overmatch && r\.reached_target === true\) this\.closeHealingSessionAtResume\?\.\(r\.vitals/.test(src));
+}
+
 console.log('a handoff keeps it');
 {
   H.noteLogoff('piggy', { why: 'doomed', room: 599 });

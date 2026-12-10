@@ -1283,6 +1283,8 @@ export class PassSurvivalPart {
         await this.restBroken(room, near, { interruptedByAttack: true }).catch(() => {});
         return HANDLED;
       }
+      // An overmatched rest that reached its target ended at the resume line: the healing session ends with it.
+      if (lines.overmatch && r.reached_target === true) this.closeHealingSessionAtResume?.(r.vitals, 'a rest reached the resume line');
 
       // AND A REST THAT GAINS NOTHING IS THE SAME EVIDENCE AS ONE THAT IS CUT SHORT.
       //

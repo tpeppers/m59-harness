@@ -1,4 +1,4 @@
-// ONE PLAY-DEAD LOGOFF PER HEALING SESSION, AND A SESSION ENDS ONLY AT FULL HEALTH.
+// ONE PLAY-DEAD LOGOFF PER HEALING SESSION, AND A SESSION ENDS AT FULL HEALTH (OR AT THE BODY'S OWN RESUME LINE).
 //
 // Operator, 2026-10-27: "Once logging back in poisoned from a play-dead logoff the fate is sealed, it should only ever do
 // the play-dead log-to-lose-aggro code once per healing session on a single safe spot until healed full, so it should
@@ -10,7 +10,8 @@
 // while poisoned, then a troll's one blow at 1 HP.
 //
 // THE SESSION: opened by the first play-dead logoff (a body under its line, taking a recovery spot), closed when health is
-// back to FULL and at least SESSION_MIN_MS has passed since the logoff (a logoff taken at full health is not "healed").
+// back to FULL and at least SESSION_MIN_MS has passed since the logoff (a logoff taken at full health is not "healed") --
+// or, for a body whose rests end short of full by design, when a rest ended recovered at its resume line (closeIfRecovered).
 // Inside one session the logoff fires at most once, whatever the cause; after it the body keeps ONE safe spot until
 // healed; a body that comes back OFF a spot flees to the nearest reachable one first (staysPut), and a refused logoff is
 // replaced by something that moves it (spentLogoffReplacement). Persisted per character (substrate/.healing/), so a keeper
@@ -62,6 +63,28 @@ export function closeIfHealed(agent, { hp = null, max = null, dir = healingDir()
   if (!s) return null;
   const settled = now >= settlesAt(s);
   if (settled && Number.isFinite(hp) && Number.isFinite(max) && max > 0 && hp >= max) { writeSession(agent, null, dir); return null; }
+  return s;
+}
+
+// AND AT THE BODY'S OWN RESUME LINE, WHEN THAT IS WHERE ITS RESTS END. Floyd (t16), Ukgoth 599, 2026-12-10: an overmatched
+// farmer's rest is over at its resume line (m59-overmatch.mjs; 134-140 of 148 for him), never at full, so closeIfHealed
+// could not close his session at all. The one logoff of 00:40 was still "this session" at 00:54 after several whole
+// fight/rest cycles, the doomed rung answered "cornered and cannot freeze again yet" at 22 health, and "one logoff per
+// healing session" had quietly become "one logoff per life in this room". So a rest that ENDED recovered, with health at
+// or above the line the keeper resumes work at, closes the session too -- still not before SESSION_MIN_MS after the
+// logoff, which is what keeps Robin's three logoffs in two minutes impossible. The caller passes the line it actually
+// resumed at; one under RESUME_LINE_MIN is refused, so a mis-set policy cannot call a third of a health bar "healed".
+export const RESUME_LINE_MIN = 0.5;
+/** Close the session when a rest ended recovered at `resume` (a fraction). Returns the session still open, or null. */
+export function closeIfRecovered(agent, { hp = null, max = null, resume = null, dir = healingDir(), now = Date.now() } = {}) {
+  const s = readSession(agent, { dir, now });
+  if (!s) return null;
+  const line = Number(resume);
+  if (now >= settlesAt(s) && Number.isFinite(hp) && Number.isFinite(max) && max > 0 && resume != null &&
+      Number.isFinite(line) && line >= RESUME_LINE_MIN && line <= 1 && hp / max >= line) {
+    writeSession(agent, null, dir);
+    return null;
+  }
   return s;
 }
 

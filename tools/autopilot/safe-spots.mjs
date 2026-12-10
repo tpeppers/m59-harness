@@ -476,6 +476,8 @@ export class SafeSpotsPart {
           decision_id:d.id, room:hold.room, row:hold.row, col:hold.col, health:v.health.value });
       }
       this._safeLogoffRecovery=null;
+      // The rest is over at the resume line, so the healing session is too (Autopilot.closeHealingSessionAtResume).
+      if(overmatchReady && d.status==='recovering')this.closeHealingSessionAtResume?.(v,'the recovery decision ended at the resume line');
       finishSurvivalDecision(s,d.id,'recovered',farmReady?'healthy farm ready above its effective fighting vigor floor':scriptedReady?'scripted journey health and road vigor restored':overmatchReady?'overmatched: health back at the resume line and vigor clear of its floor':'health and resting vigor restored');return false;
     }
     // A director leases movement for its entire run, while survival/recovery remain
