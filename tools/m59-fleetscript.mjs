@@ -2405,8 +2405,41 @@ async function compiledWalk(ctx, agent, to, opts) {
   try { return (r = await compiledWalkInner(ctx, agent, to, { ...opts, trace })); }
   finally {
     ctx.holds?.get(agent)?.endOwnWalk?.();
-    if (r && r.ok === false && !r.unreachable && !r.fragile) recordWalkIncident(ctx, agent, to, r, trace);
+    if (r && r.ok === false && !r.unreachable && !r.fragile && !plannedSkip(r, opts)) {
+      trace.first ??= await whereRefused(agent);
+      recordWalkIncident(ctx, agent, to, r, trace);
+    }
   }
+}
+
+// AN INCIDENT WITH NO ROOM HIDES WHERE FLEETSCRIPTS FAIL. `trace.first` is filled by the attempt
+// loop's first read, and three refusals return BEFORE that loop: a keeper confined elsewhere, a
+// destination that is not a room, and a health gate nobody could read. Measured on prod
+// 2026-12-01..10: 229 of 334 `fleetscript_walk_failed` incidents carried `room: null`, 222 of
+// them confinement refusals -- 154 of those a body confined to Castle Victoria (38, or 39/38)
+// asked to walk to 104, which no table keyed on the room could show. One bounded read on the
+// failure path only; a walk that worked never pays for it.
+const WHERE_REFUSED_MS = Number(process.env.M59_WHERE_REFUSED_MS ?? 10_000);
+async function whereRefused(agent) {
+  let timer = null;
+  try {
+    const at = await Promise.race([observe(agent),
+      new Promise(r => { timer = setTimeout(() => r(null), WHERE_REFUSED_MS); timer.unref?.(); })]);
+    return at?.ok ? at : null;
+  } catch { return null; }
+  finally { clearTimeout(timer); }
+}
+
+// AN OPTIONAL WALK WHOSE RUN-TIME DESTINATION RESOLVED TO NOTHING IS THE SKIP THE PLAN MEANT.
+// `{ ...walk(st => (cond(st) ? room : null), { candidates }), optional: true }` is the committed
+// idiom for a conditional leg (riija-quester, jala-pupil, prism-quest): the step still answers
+// `ok: false` so the run loop skips everything that needed that room, but nothing was asked to
+// move and there is nothing to replay. It was being filed as a movement failure anyway -- 48
+// `walk to null` occurrences on 2026-12-06, every one from one quest script, `target.room` 0.
+// A null in a walk that is NOT optional, or not chosen at run time, is still a plan defect and
+// still recorded.
+export function plannedSkip(r, opts) {
+  return !!(r?.no_destination && opts?.optional && opts?.dynamicTo);
 }
 
 const incidentLogs = new Map();
@@ -2422,7 +2455,8 @@ function recordWalkIncident(ctx, agent, to, r, trace) {
       room: at.room != null ? { num: at.room, name: at.roomName ?? null } : null,
       from: at.room ?? null,
       start: at.you ? { room: at.room, row: at.you.row, col: at.you.col, x: at.you.x, y: at.you.y } : null,
-      target: { room: Number(to) },
+      // `Number(null)` is 0, and room 0 is not where a walk to nothing was going.
+      target: to != null && Number.isFinite(Number(to)) ? { room: Number(to) } : null,
       refusals: (r.refusals ?? []).length ? r.refusals.map(why => ({ why: String(why).slice(0, 160) })) : null,
       origin: ctx.origin ?? currentCallOrigin(),
       cancel: last ? { by: last.origin, by_label: last.by, why: last.why, at: last.at, summary: last.summary,
@@ -2446,8 +2480,9 @@ async function compiledWalkInner(ctx, agent, to, { minHealth, despiteHazard = nu
   // both the dry and the live path), a compiled plan holding one should say so at once
   // instead of asking the mover to walk to it.
   if (to == null || !Number.isFinite(Number(to)))
-    return { ok: false, why: `the plan asked for a walk to ${JSON.stringify(to)}, ` +
-                             'which is not a room number' };
+    return { ok: false, no_destination: true,
+             why: `the plan asked for a walk to ${JSON.stringify(to)}, ` +
+                  'which is not a room number' };
   // AND A ROOM NUMBER THAT ARRIVED AS A STRING IS STILL A ROOM NUMBER — COERCE IT ONCE, HERE.
   //
   // The line above validates `Number.isFinite(Number(to))` and then everything below compared
@@ -3400,7 +3435,9 @@ async function runStep(ctx, agent, rawStep, state) {
     case 'walk':
       return compiledWalk(ctx, agent, step.to, { minHealth: step.minHealth ?? ctx.minHealth,
                                                  despiteHazard: step.despiteHazard ?? null,
-                                                 plateauOk: step.plateauOk ?? null, leaveRecoveryAt: step.leaveRecoveryAt ?? null });
+                                                 plateauOk: step.plateauOk ?? null, leaveRecoveryAt: step.leaveRecoveryAt ?? null,
+                                                 // for the incident record only: see plannedSkip
+                                                 optional: !!rawStep.optional, dynamicTo: typeof rawStep.to === 'function' });
 
     // WAIT MY TURN AT A PLACE THAT ONLY FITS ONE. See the GATES block for the argument.
     case 'gate': {
