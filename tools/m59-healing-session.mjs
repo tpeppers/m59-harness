@@ -272,6 +272,7 @@ export function spentLogoffReplacement({ active = null, onSpot = false, hadHold 
 //   not spent, or not on its spot                               -> null: unchanged (the logoff; spentLogoffReplacement)
 //   nothing in melee reach, or no hit on this body lately        -> null: keep the spot and heal (the 2026-10-27 rule)
 //   poisoned                                                     -> null: poison shelters in place (poison-exit decides)
+//   reached and hit, health at or above SPENT_WALL_FIGHT_FRAC    -> finish: the ordinary ladder (fight back) decides
 //   reached and hit, and the exit not just tried from here       -> leave_room
 //   ...and the exit was just tried from here                     -> finish: the ordinary ladder (fight back) decides
 // Never a logoff, in any branch.
@@ -281,13 +282,26 @@ export function spentLogoffReplacement({ active = null, onSpot = false, hadHold 
 // hit 370 ms old -- a blow taken WALKING to the wall, which says nothing about the wall. The leave that followed walked
 // him into 39 and he died. A hit older than the hold is the walk's, not the wall's; with `heldMs` unknown (no hold
 // object: an adopted wall) the old ten-second window stands.
+//
+// A HEALTHY BODY HIT AT ITS WALL FIGHTS BACK; IT DOES NOT LEAVE THE ROOM (`frac`, health / max, null when unknown).
+// Clifford (t15, 149 HP), Ukgoth 599, prod 2026-12-11: his rest line is high, so at ~10:41Z the keeper spent the
+// session's one logoff at about 90% ("recovery needed while already at a safe wall"); a minute later a hit at that wall
+// answered leave_room (one_logoff_spent_wall_reached) at 134/149 and walked him to room 2. Zoot (t17, 150 HP) left 599
+// the same way at 09:59Z at about full. A session closes only at full health (or the resume line), so a farmer back at
+// work stays "spent" for up to SESSION_MAX_MS, and any hit at a wall in that time sent a healthy troll farmer out
+// through troll country, losing its kills. This rule is for a body LOSING at the wall -- Floyd was at 28/148 and 22/148.
+// At or above SPENT_WALL_FIGHT_FRAC the answer is finish, as for a just-tried exit; below it, or unknown, unchanged.
 export const SPENT_WALL_HIT_MS = 10_000;
+export const SPENT_WALL_FIGHT_FRAC = 0.75;
 export function spentWallVerdict({ spent = false, onSpot = false, inReach = 0, hitAgoMs = null, poisoned = false,
-                                   exitTriedRecently = false, heldMs = null } = {}) {
+                                   exitTriedRecently = false, heldMs = null, frac = null } = {}) {
   if (!spent || !onSpot || poisoned) return null;
   const sinceArrival = !Number.isFinite(heldMs) || (Number.isFinite(hitAgoMs) && hitAgoMs <= heldMs);
   const hitHere = Number.isFinite(hitAgoMs) && hitAgoMs >= 0 && hitAgoMs < SPENT_WALL_HIT_MS && sinceArrival;
   if (!(inReach > 0) || !hitHere) return null;
+  if (Number.isFinite(frac) && frac >= SPENT_WALL_FIGHT_FRAC) return { finish: true, outcome: 'refused',
+    reason: `the wall is reached and the session logoff is spent, but at ${Math.round(frac * 100)}% health (line ` +
+      `${Math.round(SPENT_WALL_FIGHT_FRAC * 100)}%) the body is healthy enough to fight back: the ordinary ladder decides` };
   if (exitTriedRecently) return { finish: true, outcome: 'refused',
     reason: 'the wall is reached, the session logoff is spent, and the way out was just tried: the ordinary ladder decides' };
   return { strategy: 'leave_room', reason_code: 'one_logoff_spent_wall_reached', replan_count: 1,

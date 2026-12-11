@@ -24,7 +24,9 @@
 //      hop, the reached wall condemned and the hold given up -- and never a second logoff;
 //   3. the same through restBroken ("hit while resting, staying put" is gone when the attackers are still in reach);
 //   4. the operator's 2026-10-27 rule is unchanged where the wall works: nothing in reach, no fresh hit, or poisoned ->
-//      rest_safe on the spot; and policy.leaveReachedWall:false restores the old answer everywhere.
+//      rest_safe on the spot; and policy.leaveReachedWall:false restores the old answer everywhere;
+//   5. Clifford, 599, 2026-12-11: a body at or above SPENT_WALL_FIGHT_FRAC health, hit at its wall, does not leave the
+//      room -- the wall is condemned and the decision finished, so the ordinary ladder (fight back) decides.
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,9 +56,10 @@ const ADJACENT = [[13424, 66, 12, 'troll'], [18228, 66, 11, 'Guardian of Zjiria'
 
 // A keeper standing where Floyd stood at 00:54: real geometry, real exits, real playDead, real dispatcher and exit code.
 // Faked: the wire (travel, reconnect), the refuge walk, and what is in reach (the bodies next to us).
-function floyd({ name, bodies = ADJACENT, hitAgoMs = 2_000, poisoned = false, policy = {}, travelAnswer = null } = {}) {
+function floyd({ name, bodies = ADJACENT, hitAgoMs = 2_000, poisoned = false, policy = {}, travelAnswer = null,
+                 hp = { value: 22, max: 148 } } = {}) {
   const calls = { reconnect: 0, travel: [], refugeWalks: 0, notes: [], progress: [], spots: 0 };
-  const health = { value: 22, max: 148 };
+  const health = { ...hp };
   const objects = new Map();
   for (const [id, row, col, n] of bodies) objects.set(id, { id, row, col, flags: MONSTER, name: n, nameRsc: n });
   const self = { id: 1, row: 65, col: 12, x: 784, y: 4216 };
@@ -216,6 +219,75 @@ console.log('Zheng He, CV 38: a hit taken walking to the wall is not the wall be
   H.noteLogoff('zheng-hit-on-wall', { why: 'logging off rather than dying', room: 599 });
   k.hold = { ...HOLD, takenAt: Date.now() - 5_000 };
   ok('the same hit after five seconds on the wall: leave', k.leaveReachedWall('x') === true && k.hold == null);
+}
+
+// CLIFFORD (t15, 149 HP), Ukgoth 599, prod 2026-12-11. His rest line is high, so the keeper spent the session's one
+// logoff at ~10:41Z at about 90% ("recovery needed while already at a safe wall"); a minute later a hit at that wall
+// answered leave_room, reason_code one_logoff_spent_wall_reached, at hp {value:134, max:149}, and walked him to room 2.
+// Zoot (t17, 150 HP) left 599 the same way at 09:59Z at about full. The session stays "spent" until full health or
+// SESSION_MAX_MS, so every hit at a wall in that time sent a healthy troll farmer out of its farm.
+console.log('Clifford, 599: a healthy body hit at its wall fights back, it does not leave the room');
+{
+  const V = H.spentWallVerdict, base = { spent: true, onSpot: true, inReach: 2, hitAgoMs: 1_000, heldMs: 30_000 };
+  ok('the line is a named export, 0.75', H.SPENT_WALL_FIGHT_FRAC === 0.75);
+  const healthy = V({ ...base, frac: 0.9 });
+  ok('healthy (0.9) and hit at the wall: finish/refused, not leave_room', healthy?.finish === true
+     && healthy.outcome === 'refused' && healthy.strategy == null && /healthy enough to fight back/.test(healthy.reason),
+     JSON.stringify(healthy));
+  ok('Clifford\'s own numbers (134/149): finish', V({ ...base, frac: 134 / 149 })?.finish === true);
+  ok('exactly at the line: finish', V({ ...base, frac: H.SPENT_WALL_FIGHT_FRAC })?.finish === true);
+  ok('just under the line: leave_room', V({ ...base, frac: H.SPENT_WALL_FIGHT_FRAC - 0.001 })?.strategy === 'leave_room');
+  ok('below the line (0.5): leave_room as before', V({ ...base, frac: 0.5 })?.strategy === 'leave_room'
+     && V({ ...base, frac: 0.5 })?.reason_code === 'one_logoff_spent_wall_reached');
+  ok('health unknown (frac null): leave_room, the old answer', V({ ...base, frac: null })?.strategy === 'leave_room');
+  ok('health unknown (NaN): leave_room, the old answer', V({ ...base, frac: NaN })?.strategy === 'leave_room');
+  ok('Floyd-shaped (28/148 and 22/148, reached and hit): still leave_room',
+     V({ ...base, inReach: 4, frac: 28 / 148 })?.strategy === 'leave_room' && V({ ...base, inReach: 3, frac: 22 / 148 })?.strategy === 'leave_room');
+  ok('healthy with nothing in reach or no hit: null as before', V({ ...base, frac: 0.9, inReach: 0 }) === null
+     && V({ ...base, frac: 0.9, hitAgoMs: null }) === null);
+  ok('healthy and poisoned: null as before (poison-exit decides)', V({ ...base, frac: 0.9, poisoned: true }) === null);
+  ok('healthy with the exit just tried: still finish', V({ ...base, frac: 0.9, exitTriedRecently: true })?.finish === true);
+}
+{
+  // 10:42 replayed through the real playDead: the session logoff spent, resting on r65c12, hit there, 134/149.
+  const { k, s, calls } = floyd({ name: 'clifford-1042', hp: { value: 134, max: 149 }, hitAgoMs: 1_000, travelAnswer: leaves });
+  H.noteLogoff('clifford-1042', { why: 'recovery needed while already at a safe wall', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 60_000 };
+  chooseSurvivalDecision(s, { strategy: 'logoff_safe', status: 'pending', reason: 'recovery needed while already at a safe wall',
+                              chosen_refuge: { ...HOLD } });
+  const did = await k.playDead('recovery needed while already at a safe wall');
+  const last = survivalDecisionSnapshot(s).history.at(-1);
+  ok('no second logoff', did === false && calls.reconnect === 0);
+  ok('no leave_room anywhere: the pending decision is finished as refused', !strategies(s).includes('leave_room')
+     && currentSurvivalDecision(s) == null && last?.outcome === 'refused' && /fight back/.test(last?.end_reason ?? ''),
+     JSON.stringify({ hist: strategies(s), cur: currentSurvivalDecision(s)?.strategy, out: last?.outcome }));
+  ok('and no rest_safe pinned on the wall being hit', !strategies(s).includes('rest_safe'));
+  ok('the reached wall is still condemned and the hold given up', k.restSpotRefused(HOLD) === 'rest_failed' && k.hold == null);
+  ok('the note says it stays and why, with the health', calls.notes.some(n => /not leaving/.test(n.w) && n.d?.health === 0.9),
+     calls.notes.map(n => n.w).join(' | '));
+  await k.continueSurvivalDecision();
+  ok('the dispatcher walks nowhere: Clifford stays in his farm', calls.travel.length === 0, JSON.stringify(calls.travel));
+}
+{
+  // The same through restBroken, the path a rest broken by the attack takes.
+  const { k, s, calls } = floyd({ name: 'clifford-rest', hp: { value: 134, max: 149 }, travelAnswer: leaves });
+  H.noteLogoff('clifford-rest', { why: 'recovery needed while already at a safe wall', room: 599 });
+  await k.restBroken(s.world.room, k.inReachOfUs(), { interruptedByAttack: true });
+  ok('restBroken at 134/149: no leave_room decision', currentSurvivalDecision(s)?.strategy !== 'leave_room'
+     && !strategies(s).includes('leave_room'), JSON.stringify({ hist: strategies(s), cur: currentSurvivalDecision(s)?.strategy }));
+  ok('it was the healthy verdict that answered: wall given up, "not leaving" noted, no "staying put"',
+     k.hold == null && calls.notes.some(n => /not leaving/.test(n.w)) && !calls.notes.some(n => /staying put/.test(n.w)),
+     calls.notes.map(n => n.w).join(' | '));
+  await k.continueSurvivalDecision();
+  ok('and no exit walked, no logoff', calls.travel.length === 0 && calls.reconnect === 0, JSON.stringify(calls.travel));
+}
+{
+  // The same 149-HP body hurt (60/149, 40%) on the same wall still leaves: the line separates the two.
+  const { k } = floyd({ name: 'clifford-hurt', hp: { value: 60, max: 149 } });
+  H.noteLogoff('clifford-hurt', { why: 'logging off rather than dying', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 60_000 };
+  ok('at 60/149 (40%) the keeper still leaves the reached wall', k.leaveReachedWall('x') === true
+     && currentSurvivalDecision(k.s)?.strategy === 'leave_room');
 }
 
 console.log('Zheng He, CV 38: the way out to recover is the room that spawns nothing');
