@@ -272,6 +272,7 @@ export function spentLogoffReplacement({ active = null, onSpot = false, hadHold 
 //   not spent, or not on its spot                               -> null: unchanged (the logoff; spentLogoffReplacement)
 //   nothing in melee reach, or no hit on this body lately        -> null: keep the spot and heal (the 2026-10-27 rule)
 //   poisoned                                                     -> null: poison shelters in place (poison-exit decides)
+//   reached and hit in a crowd (`crowded`), at any health        -> the two rows below: leave_room, or finish if just tried
 //   reached and hit, health at or above SPENT_WALL_FIGHT_FRAC    -> finish: the ordinary ladder (fight back) decides
 //   reached and hit, and the exit not just tried from here       -> leave_room
 //   ...and the exit was just tried from here                     -> finish: the ordinary ladder (fight back) decides
@@ -291,15 +292,25 @@ export function spentLogoffReplacement({ active = null, onSpot = false, hadHold 
 // work stays "spent" for up to SESSION_MAX_MS, and any hit at a wall in that time sent a healthy troll farmer out
 // through troll country, losing its kills. This rule is for a body LOSING at the wall -- Floyd was at 28/148 and 22/148.
 // At or above SPENT_WALL_FIGHT_FRAC the answer is finish, as for a just-tried exit; below it, or unknown, unchanged.
+//
+// BUT NOT IN A CROWD (`crowded`; 2026-12-11, crowd amendment). The healthy answer defers to "the ordinary ladder (fight
+// back)", and the crowd line (travelStopMaxThreats, default 6) is where this keeper stops trusting a fight: the pull is
+// refused there (pull.mjs) and, with tradeInPlaceWhenCrowded:false, so is trading blows in place. A 75% body with six-plus
+// trolls on it in Ukgoth 599 can lose that 75% in seconds; before the health line such a body left at once, so for crowds
+// the line was a regression (peer review of 70470223). Crowded at any health is therefore leave_room exactly as before,
+// the just-tried exit still finishing. The caller counts EVERY attackable body (crowded() with forFighting false), not
+// only what advances the body: this is a question about walking, and six weak things in a doorway are still six things
+// between a body and the road. (No troll advances a 149-HP body, so the fighting count would call seven trolls around
+// Clifford no crowd at all.) Unknown is not crowded, as crowded() itself answers on a failed count.
 export const SPENT_WALL_HIT_MS = 10_000;
 export const SPENT_WALL_FIGHT_FRAC = 0.75;
 export function spentWallVerdict({ spent = false, onSpot = false, inReach = 0, hitAgoMs = null, poisoned = false,
-                                   exitTriedRecently = false, heldMs = null, frac = null } = {}) {
+                                   exitTriedRecently = false, heldMs = null, frac = null, crowded = false } = {}) {
   if (!spent || !onSpot || poisoned) return null;
   const sinceArrival = !Number.isFinite(heldMs) || (Number.isFinite(hitAgoMs) && hitAgoMs <= heldMs);
   const hitHere = Number.isFinite(hitAgoMs) && hitAgoMs >= 0 && hitAgoMs < SPENT_WALL_HIT_MS && sinceArrival;
   if (!(inReach > 0) || !hitHere) return null;
-  if (Number.isFinite(frac) && frac >= SPENT_WALL_FIGHT_FRAC) return { finish: true, outcome: 'refused',
+  if (!crowded && Number.isFinite(frac) && frac >= SPENT_WALL_FIGHT_FRAC) return { finish: true, outcome: 'refused',
     reason: `the wall is reached and the session logoff is spent, but at ${Math.round(frac * 100)}% health (line ` +
       `${Math.round(SPENT_WALL_FIGHT_FRAC * 100)}%) the body is healthy enough to fight back: the ordinary ladder decides` };
   if (exitTriedRecently) return { finish: true, outcome: 'refused',
