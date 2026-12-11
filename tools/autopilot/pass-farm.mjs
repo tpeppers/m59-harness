@@ -32,7 +32,7 @@ import * as skills from '../m59-skills.mjs';
 import { huntLabel, huntMatcher, loadSpawns } from '../m59-spawns.mjs';
 import * as tougher from '../m59-tougher.mjs';
 import { sameRoomIslandBridgePlan } from '../m59-world.mjs';
-import { claimQuarry, CONTINUE, farmRoomDenials, HANDLED, healAllowOf, MIN_FIGHT_VIGOR, openFightReadiness, partialFightMadeProgress, pct, quarryPermittedByConfinement, rankQuarries, reachableOpenFightVigorBar, releaseQuarry, REST_VIGOR_CAP, shouldRelocateToAssignedRoom, SPAWN_FILE, STRATEGIES, vigorBarFor, vigorOf, WANT_FIGHT_VIGOR } from '../m59-autopilot.mjs';
+import { claimQuarry, CONTINUE, farmRoomDenials, HANDLED, healAllowOf, MIN_FIGHT_VIGOR, openFightReadiness, partialFightMadeProgress, pct, quarryPermittedByConfinement, rankQuarries, reachableOpenFightVigorBar, releaseQuarry, relocationTargetWorthIt, REST_VIGOR_CAP, shouldRelocateToAssignedRoom, SPAWN_FILE, STRATEGIES, vigorBarFor, vigorOf, WANT_FIGHT_VIGOR } from '../m59-autopilot.mjs';
 
 export class PassFarmPart {
   // @part 1
@@ -320,7 +320,29 @@ export class PassFarmPart {
           }
           this.notedMovementOwner = null;
           const known = this.preyRooms(room);
-          if (known.length) {
+          // OFF THE ASSIGNMENT IS A REASON TO GO TO THE ASSIGNMENT, AND TO NOWHERE ELSE. With
+          // the assignment off the list (Zoot, 2026-12-11: 599 unreachable after three failed
+          // trips), [0] from one troll room is the other troll room, and from there it is this
+          // one — 38 relocations between 578 and 598 for one kill in twenty minutes. A room that
+          // generates the prey is kept and hunted; `relocationTargetWorthIt` has the argument.
+          // Falls through to the hunt below rather than ending the pass.
+          const stayAndHunt = known.length > 0 && !relocationTargetWorthIt({
+            preyHere, offAssignment, target: known[0], assignedRoom: this.policy.assignedRoom });
+          if (stayAndHunt && this.notedRelocationDeclined !== room.num) {
+            this.notedRelocationDeclined = room.num;
+            this.note('staying in a room that generates our prey rather than drifting off the assignment', {
+              room: room.name, room_num: room.num,
+              assigned_room: this.policy.assignedRoom,
+              not_going_to: known[0].room_name ?? known[0].room,
+              assignment_unreachable: this.unreachable.has(this.policy.assignedRoom),
+              why: 'the assignment is not among the rooms on offer, so the first one is just another ' +
+                   'room with the same prey, and from there this room would be first; leaving ' +
+                   'would oscillate between the two',
+              scope: 'session-only — the configured assignment is unchanged, and the moment it is ' +
+                     'offered again (a fresh start clears the unreachable list) the keeper goes home' });
+          }
+          if (known.length && !stayAndHunt) {
+            this.notedRelocationDeclined = null;
             const target = known[0];
             // NOT WHILE HURT OR EMPTY-HANDED. Eleven of the last fifty deaths set off on
             // this exact line. The room is still the wrong room; that is not a reason to

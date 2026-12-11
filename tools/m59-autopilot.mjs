@@ -332,6 +332,44 @@ export function shouldRelocateToAssignedRoom(policy, room, deniedRooms = null,
   return !deniedRooms?.get(assigned);
 }
 
+// AN ASSIGNMENT IS A REASON TO GO HOME. IT IS NOT A REASON TO LEAVE FOR SOMEWHERE ELSE.
+//
+// The hunt relocation has two reasons to move a body: the room cannot produce the prey
+// (`!preyHere`), or the body is not where it was put (`offAssignment`, above). It then goes
+// to `preyRooms()[0]`, and the second reason quietly assumed that row is the assignment —
+// which it is only while the assignment is still on offer. `preyRooms` drops it once it is
+// on this session's `unreachable` list (three failed trips), banned as a destination,
+// outside the body's confinement, or never a room that generates the prey at all; and it
+// always drops the room the body is standing in. So from inside a room that generates the
+// prey, with the assignment gone from the list, [0] is by construction "another room that
+// also generates the prey" — and from THAT room, the one just left is.
+//
+// PROD 2026-12-11, Zoot, farm strategy ukgoth-599-trolls, assigned 599, hunting trolls.
+// Three trips to 599 failed ('gave up after 14 hops', 'route_progressing_exits_exhausted')
+// and 599 went on the unreachable list. From then on he stood in 578, which generates
+// trolls, was still "off assignment" on every pass, and so relocated to 598, the other
+// troll room — where the same rule sent him back to 578. Placement read 38 relocations,
+// held 66%, drifted_to 578 and 598, and ONE kill in twenty minutes. Rowlf had done the
+// same earlier: 136 relocations, 578 <-> 598.
+//
+// So when the only reason to leave is the assignment, the trip has to BE the assignment.
+// Otherwise the body stays and hunts what is in front of it, which is exactly what an
+// unassigned keeper does in a prey room — and, for as long as the assignment is off the
+// list, that is what this keeper is. The test is on the target rather than on the
+// unreachable list, so every way the assignment can drop out of `preyRooms` is covered by
+// the one check. Nothing else changes: a room that cannot produce the prey is still left
+// for whatever [0] is, a target that IS the assignment is still gone home to (and still
+// counts its misses toward `unreachable`), and a leased movement faculty is answered
+// before this is ever asked. `m59-relocation-pingpong-test.mjs` pins all four.
+//
+// Returns true when the hunt relocation should travel to `target`.
+export function relocationTargetWorthIt({ preyHere, offAssignment, target, assignedRoom } = {}) {
+  if (target?.room == null) return false;
+  if (!preyHere) return true;            // nothing here can be hunted: anywhere that generates it beats this
+  if (!offAssignment) return false;      // prey here and no assignment pulling: nothing to leave for
+  return assignedRoom != null && Number(target.room) === Number(assignedRoom);
+}
+
 // Keep an explicit placement reachable even when it is not one of the globally
 // highest-yielding rooms.  The old caller asked huntingGrounds for eight rows and only
 // then tried to move the assignment to the front.  Room 38 is a valid skeleton room but
