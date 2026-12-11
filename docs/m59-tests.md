@@ -166,6 +166,14 @@ confined rooms are offered, and when none qualifies the station is (Zoot, 2005 -
 session's unreachable list), never past an operator's ban, never outside the confinement, never the room the
 body stands in. Unconfined keepers are unchanged.
 
+`m59-relocation-pingpong-test.mjs` (25) pins `relocationTargetWorthIt`, the hunt relocation's target check: a
+body standing in a room that generates its prey travels for its assignment and for nowhere else, so an assignment
+that has dropped out of `preyRooms` (unreachable after three failed trips, banned, outside the confinement) no
+longer sends it to the other prey room and back. On the real spawn table it reproduces Zoot's 578 <-> 598
+(2026-12-11, 599 unreachable, 38 relocations for one kill in twenty minutes) and shows neither room travelling
+now; a room that cannot produce the prey is still left, the assignment is still gone home to, and `passFarm` is
+read to see it still asks.
+
 `m59-farm-danger-test.mjs` exercises the real bounded farm stage, survival token
 handoff, late queued-command refusal, preserved completed kill receipts and a
 changed-generation pull that returns through real Session movement to its wall.
