@@ -26,7 +26,9 @@
 //   4. the operator's 2026-10-27 rule is unchanged where the wall works: nothing in reach, no fresh hit, or poisoned ->
 //      rest_safe on the spot; and policy.leaveReachedWall:false restores the old answer everywhere;
 //   5. Clifford, 599, 2026-12-11: a body at or above SPENT_WALL_FIGHT_FRAC health, hit at its wall, does not leave the
-//      room -- the wall is condemned and the decision finished, so the ordinary ladder (fight back) decides.
+//      room -- the wall is condemned and the decision finished, so the ordinary ladder (fight back) decides;
+//   6. the crowd amendment, 2026-12-11: in a crowd (crowded(), every attackable body against travelStopMaxThreats) the
+//      health line does not apply -- leave_room at any health, the just-tried exit still finishing, poison still null.
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -288,6 +290,105 @@ console.log('Clifford, 599: a healthy body hit at its wall fights back, it does 
   k.hold = { ...HOLD, takenAt: Date.now() - 60_000 };
   ok('at 60/149 (40%) the keeper still leaves the reached wall', k.leaveReachedWall('x') === true
      && currentSurvivalDecision(k.s)?.strategy === 'leave_room');
+}
+
+// THE CROWD AMENDMENT, 2026-12-11 (peer review of 70470223). The healthy answer defers to the ordinary ladder, and the
+// crowd line (travelStopMaxThreats, default 6) is where this keeper stops trusting a fight. A 75% body with six-plus
+// trolls on it can lose that 75% in seconds; before the health line it left at once. Crowded at any health leaves again,
+// and the crowd is counted the walking way: every attackable body, not only what advances us.
+console.log('crowd amendment: a healthy body in a crowd still leaves the reached wall');
+{
+  const V = H.spentWallVerdict, base = { spent: true, onSpot: true, inReach: 2, hitAgoMs: 1_000, heldMs: 30_000 };
+  const crowdedHealthy = V({ ...base, frac: 0.9, crowded: true });
+  ok('healthy (0.9) and crowded: leave_room, the pre-health-line answer', crowdedHealthy?.strategy === 'leave_room'
+     && crowdedHealthy.reason_code === 'one_logoff_spent_wall_reached' && crowdedHealthy.finish == null,
+     JSON.stringify(crowdedHealthy));
+  ok('at full health and crowded: leave_room', V({ ...base, frac: 1, crowded: true })?.strategy === 'leave_room');
+  ok('healthy (0.9) and not crowded: still finish', V({ ...base, frac: 0.9, crowded: false })?.finish === true);
+  ok('crowded defaults to false: healthy with no crowd given still finishes', V({ ...base, frac: 0.9 })?.finish === true);
+  ok('crowded and the exit just tried: finish (the just-tried rule)',
+     V({ ...base, frac: 0.9, crowded: true, exitTriedRecently: true })?.finish === true
+     && V({ ...base, frac: 0.3, crowded: true, exitTriedRecently: true })?.finish === true);
+  ok('below the line and not crowded: leave_room, unchanged', V({ ...base, frac: 0.5, crowded: false })?.strategy === 'leave_room');
+  ok('below the line and crowded: leave_room', V({ ...base, frac: 0.5, crowded: true })?.strategy === 'leave_room');
+  ok('health unknown and crowded: leave_room', V({ ...base, frac: null, crowded: true })?.strategy === 'leave_room');
+  ok('crowded and poisoned: null (poison still shelters)', V({ ...base, frac: 0.9, crowded: true, poisoned: true }) === null
+     && V({ ...base, frac: 0.3, crowded: true, poisoned: true }) === null);
+  ok('a crowd alone does not fire the rule: nothing in reach, or no hit, is null',
+     V({ ...base, frac: 0.9, crowded: true, inReach: 0 }) === null && V({ ...base, frac: 0.9, crowded: true, hitAgoMs: null }) === null);
+  ok('not spent or off the spot: null, crowded or not', V({ ...base, frac: 0.9, crowded: true, spent: false }) === null
+     && V({ ...base, frac: 0.9, crowded: true, onSpot: false }) === null);
+}
+// Clifford at 134/149 on r65c12, the three Floyd bodies in reach plus four more trolls in the room: seven attackable
+// bodies, at the default line of 6. No troll advances a 149-HP body, so the fighting count is 1 (the Guardian).
+const CROWD = [...ADJACENT, [20001, 60, 20, 'troll'], [20002, 58, 22, 'troll'], [20003, 70, 8, 'troll'], [20004, 72, 15, 'troll']];
+{
+  const { k } = floyd({ name: 'crowd-count', hp: { value: 134, max: 149 }, bodies: CROWD });
+  ok('the keeper sees seven bodies and the default line of 6', k.threatCountHere() === 7 && k.travelStopMaxThreats() === 6,
+     JSON.stringify({ n: k.threatCountHere(), cap: k.travelStopMaxThreats() }));
+  ok('crowded() counts every body: crowded', k.crowded() === true);
+  ok('the fighting count would not call it a crowd (trolls do not advance 149 HP)', k.crowded({ forFighting: true }) === false,
+     `advancing ${k.advancingThreatCountHere()}`);
+}
+{
+  // 10:42 replayed through playDead again, now with the crowd: the healthy body leaves, as it did before 3bca08c8.
+  const { k, s, calls } = floyd({ name: 'clifford-crowd', hp: { value: 134, max: 149 }, hitAgoMs: 1_000, bodies: CROWD,
+                                  travelAnswer: leaves });
+  H.noteLogoff('clifford-crowd', { why: 'recovery needed while already at a safe wall', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 60_000 };
+  chooseSurvivalDecision(s, { strategy: 'logoff_safe', status: 'pending', reason: 'recovery needed while already at a safe wall',
+                              chosen_refuge: { ...HOLD } });
+  const did = await k.playDead('recovery needed while already at a safe wall');
+  const d = currentSurvivalDecision(s);
+  ok('crowded at 134/149: no second logoff', did === false && calls.reconnect === 0);
+  ok('crowded at 134/149: leave_room (one_logoff_spent_wall_reached)', d?.strategy === 'leave_room'
+     && d.reason_code === 'one_logoff_spent_wall_reached', JSON.stringify(d && { s: d.strategy, rc: d.reason_code }));
+  ok('the wall condemned and the hold given up', k.restSpotRefused(HOLD) === 'rest_failed' && k.hold == null);
+  ok('the leaving note carries crowded:true and the health', calls.notes.some(n => /leaving the room/.test(n.w)
+     && n.d?.crowded === true && n.d?.health === 0.9), JSON.stringify(calls.notes.map(n => [n.w, n.d?.crowded])));
+  await k.continueSurvivalDecision();
+  ok('the dispatcher walks the exit to 589', calls.travel.length === 1 && calls.travel[0].room === 589,
+     JSON.stringify(calls.travel));
+}
+{
+  // The same through restBroken.
+  const { k, s, calls } = floyd({ name: 'clifford-crowd-rest', hp: { value: 134, max: 149 }, bodies: CROWD, travelAnswer: leaves });
+  H.noteLogoff('clifford-crowd-rest', { why: 'recovery needed while already at a safe wall', room: 599 });
+  await k.restBroken(s.world.room, k.inReachOfUs(), { interruptedByAttack: true });
+  ok('restBroken crowded at 134/149: leave_room, no "staying put", no "not leaving"',
+     currentSurvivalDecision(s)?.strategy === 'leave_room' && !calls.notes.some(n => /staying put|not leaving/.test(n.w)),
+     calls.notes.map(n => n.w).join(' | '));
+  await k.continueSurvivalDecision();
+  ok('and the dispatcher takes the exit to 589, no logoff', calls.travel[0]?.room === 589 && calls.reconnect === 0,
+     JSON.stringify(calls.travel));
+}
+{
+  // Crowded with the exit just tried from here: the ladder gets the pass, nothing walks.
+  const { k, s, calls } = floyd({ name: 'clifford-crowd-tried', hp: { value: 134, max: 149 }, bodies: CROWD });
+  H.noteLogoff('clifford-crowd-tried', { why: 'recovery needed while already at a safe wall', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 60_000 };
+  k._spentExitTried = { room: 599, at: Date.now() - 5_000 };
+  ok('crowded, exit just tried: acts (finish), no leave_room, nothing walks',
+     k.leaveReachedWall('x') === true && currentSurvivalDecision(s)?.strategy !== 'leave_room' && calls.travel.length === 0
+     && calls.notes.some(n => /not leaving/.test(n.w) && n.d?.crowded === true));
+}
+{
+  // A count that throws is not a crowd (crowded()'s own answer): the healthy body finishes, as without the amendment.
+  const { k, s, calls } = floyd({ name: 'clifford-crowd-throws', hp: { value: 134, max: 149 }, bodies: CROWD });
+  H.noteLogoff('clifford-crowd-throws', { why: 'recovery needed while already at a safe wall', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 60_000 };
+  k.crowded = () => { throw new Error('count failed'); };
+  ok('crowded() throwing: treated as not crowded, the healthy finish', k.leaveReachedWall('x') === true
+     && currentSurvivalDecision(s)?.strategy !== 'leave_room' && calls.notes.some(n => /not leaving/.test(n.w) && n.d?.crowded === false));
+}
+{
+  // policy.travelStopMaxThreats 0 disables the crowd guards; with it off the healthy body finishes even among seven.
+  const { k, s } = floyd({ name: 'clifford-crowd-off', hp: { value: 134, max: 149 }, bodies: CROWD,
+                           policy: { travelStopMaxThreats: 0 } });
+  H.noteLogoff('clifford-crowd-off', { why: 'recovery needed while already at a safe wall', room: 599 });
+  k.hold = { ...HOLD, takenAt: Date.now() - 60_000 };
+  ok('travelStopMaxThreats 0: no crowd, the healthy finish', k.leaveReachedWall('x') === true
+     && currentSurvivalDecision(s)?.strategy !== 'leave_room');
 }
 
 console.log('Zheng He, CV 38: the way out to recover is the room that spawns nothing');

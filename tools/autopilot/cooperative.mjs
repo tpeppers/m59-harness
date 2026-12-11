@@ -475,7 +475,9 @@ export class CooperativePart {
   // (noteFailedRestSpot, so sessionSpotHere and currentRecoveryWall stop naming it) and the hold given up, and the decision
   // becomes leave_room -- the existing exit rung, with the confinement and the critical-health edge pass it already obeys.
   // At or above SPENT_WALL_FIGHT_FRAC health (Clifford, 2026-12-11) the wall is still condemned and the hold given up, but
-  // the decision is only finished: a healthy body fights back where it stands instead of walking out of its farm.
+  // the decision is only finished: a healthy body fights back where it stands instead of walking out of its farm. Not in
+  // a crowd (crowded(), every attackable body counted, 2026-12-11): that is where the keeper stops trusting a fight, so
+  // a crowded body leaves at any health, as it did before the health line.
   // Returns true when it acted. `policy.leaveReachedWall: false` restores the old sit-still answer.
   leaveReachedWall(why, active = currentSurvivalDecision(this.s), { onSpot = true, interruptedByAttack = false } = {}) {
     if (this.policy?.leaveReachedWall === false) return false;
@@ -489,8 +491,12 @@ export class CooperativePart {
     const heldMs = Number.isFinite(this.hold?.takenAt) ? Math.max(0, Date.now() - this.hold.takenAt) : null;
     // Health now: a body this healthy fights back instead of leaving (Clifford, 2026-12-11). null when unknown.
     const frac = pct(c?.vitals?.()?.health);
+    // ...unless the room is crowded, where no fight is trusted (2026-12-11, crowd amendment). Every attackable body
+    // counts (forFighting false): leaving is a question about walking. Unknown is not crowded, as crowded() answers.
+    let crowded = false;
+    try { crowded = this.crowded?.() === true; } catch { crowded = false; }
     const v = spentWallVerdict({ spent: true, onSpot, inReach, hitAgoMs, poisoned: !!c?.poisoned?.(), heldMs,
-      frac: Number.isFinite(frac) ? frac : null,
+      frac: Number.isFinite(frac) ? frac : null, crowded,
       exitTriedRecently: !!tried && tried.room === room && Date.now() - tried.at < SPENT_EXIT_RETRY_MS });
     if (!v) return false;
     // Either answer gives the wall up: it is reached, whatever the body's health.
@@ -502,7 +508,8 @@ export class CooperativePart {
     if (v.finish) {
       if (active) finishSurvivalDecision(s, active.id, v.outcome, v.reason);
       this.note('attackers reach this wall and the logoff is spent, but not leaving: the ordinary ladder decides',
-        { why, in_reach: inReach, health: Number.isFinite(frac) ? Math.round(frac * 100) / 100 : null, reason: v.reason });
+        { why, in_reach: inReach, health: Number.isFinite(frac) ? Math.round(frac * 100) / 100 : null, crowded,
+          reason: v.reason });
       return true;
     }
     const { finish: _f, outcome: _o, ...decision } = v;
@@ -510,7 +517,7 @@ export class CooperativePart {
       { because: 'one logoff per healing session, and attackers reach this wall', outcome: 'refused' });
     this.note('attackers reach this wall and the session logoff is spent: leaving the room', {
       why, strategy: d?.strategy ?? decision.strategy, in_reach: inReach, hit_ago_ms: hitAgoMs,
-      health: Number.isFinite(frac) ? Math.round(frac * 100) / 100 : null,
+      health: Number.isFinite(frac) ? Math.round(frac * 100) / 100 : null, crowded,
       wall: h ? { room: h.room ?? room, row: h.row, col: h.col } : null,
       rule: 'operator 2026-12-10: once the one logoff is spent and attackers can still reach the wall, leave the room' });
     return true;
