@@ -15,8 +15,11 @@
 //   - a fine target ends in walkFine; the switch (`M59_ROOM_NAV=off`, policy `roomNav:false`)
 //     makes every call the bare walker;
 //   - a cancel between legs stops at once.
+//   - the Dragonfly Queen pen (2135, Pepe 2026-12-13): a journey's exit walk from inside the fence
+//     crosses the hut bridge (r35c30 -> 2136 -> r4c2 -> r31c22) even under a confinement that does
+//     not list 2136 when the body stands OUTSIDE the confinement; inside it, still refused.
 import { loadMap } from './m59-map.mjs';
-import { navigateTo, crossRoomBridge, roomNavEnabled } from './m59-navigate.mjs';
+import { navigateTo, crossRoomBridge, roomNavEnabled, bridgeTowardExits, bridgeRoomPermitted } from './m59-navigate.mjs';
 
 let pass = 0, fail = 0;
 const ok = (what, cond, extra = '') => {
@@ -163,6 +166,47 @@ console.log('\ncrossRoomBridge on its own');
   const s = fakeSession(39, { row: 8, col: 20 });
   const r = await crossRoomBridge(s, { viaRoom: 38, leave: [{ row: 50, col: 50, to: 38 }], back: [] });
   ok('a leave door the room does not offer is refused before anything walks', !r.crossed && r.reason === 'bridge_door_not_offered' && !s.calls.length, j(r));
+}
+
+console.log('\nThe Dragonfly Queen pen (2135): a journey out through the hut (2136)');
+{
+  const s = fakeSession(2135, { row: 37, col: 29 }, { confine: [2505] });
+  const r = await bridgeTowardExits(s, [{ row: 13, col: 1 }, { row: 14, col: 2 }], { log: quiet });
+  const k = kinds(s);
+  ok('from the pen, confined to 2505 (outside it): out by the hut door r35c30, exact', k[0] === 'leave r35c30->2136 exact', j(k));
+  ok('  back by the hut\'s west door r4c2, exact', k[1] === 'leave r4c2->2135 exact' && k.length === 2, j(k));
+  ok('  crossed, landing outside the fence r31c22', r?.crossed && r.via_room === 2136 && r.at?.row === 31 && r.at?.col === 22, j(r));
+}
+{
+  const s = fakeSession(2135, { row: 31, col: 22 }, { confine: [2505] });
+  const r = await bridgeTowardExits(s, [{ row: 13, col: 1 }], { log: quiet });
+  ok('outside the fence: null, nothing sent (the ordinary exit walk runs)', r === null && s.calls.length === 0, j({ r, k: kinds(s) }));
+}
+{
+  const s = fakeSession(45, { row: 5, col: 5 });
+  const r = await bridgeTowardExits(s, [{ row: 30, col: 30 }], { log: quiet });
+  ok('a room the book does not list: null, nothing sent', r === null && s.calls.length === 0, j(r));
+}
+{
+  const s = fakeSession(2135, { row: 37, col: 29 }, { confine: [2135] });
+  const r = await bridgeTowardExits(s, [{ row: 13, col: 1 }], { log: quiet });
+  ok('confined to 2135 itself (inside it): the hut is refused, nothing sent', r === null && s.calls.length === 0, j(r));
+}
+{
+  const s = fakeSession(2135, { row: 37, col: 29 }, { confine: [2505] });
+  const allow = bridgeRoomPermitted(s);
+  ok('bridgeRoomPermitted: outside the confinement every room is permitted', allow(2136) === true);
+  s.world.room = map.rooms[2505];
+  ok('  inside it, a room not listed is refused', allow(2136) === false && allow(2505) === true);
+  s.world.room = null;
+  ok('  an unknown room fails closed', allow(2136) === false);
+}
+{
+  process.env.M59_ROOM_NAV = 'off';
+  const s = fakeSession(2135, { row: 37, col: 29 });
+  const r = await bridgeTowardExits(s, [{ row: 13, col: 1 }], { log: quiet });
+  delete process.env.M59_ROOM_NAV;
+  ok('M59_ROOM_NAV=off: null, nothing sent', r === null && s.calls.length === 0, j(r));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

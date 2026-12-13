@@ -43,13 +43,23 @@ export function roomNavEnabled(policy = null) {
 
 // The rooms a bridge may pass through: inside the confinement when there is one, never a room this
 // session has barred. Read live, because both change while a walk is in progress.
+//
+// THE CONFINEMENT BINDS ONLY A BODY STANDING INSIDE IT, exactly as Session.edgeIntoRefused does. A
+// body outside its confinement is on its way there: Pepe, prod 2026-12-10 and 12-13, confined to
+// Konima's Ascension (2505) and standing in the Dragonfly Queen pen of 2135, whose only way out is
+// the Mad Scientist's hut (2136) and back. With 2136 refused for not being 2505, the journey walked
+// at the pen fence every three seconds for hours (`route_progressing_exits_exhausted`).
 export function bridgeRoomPermitted(session, extra = null) {
   return roomNum => {
     const n = Number(roomNum);
     if (typeof extra === 'function' && !extra(n)) return false;
     let confine = null;
     try { confine = typeof session?.edgeConfinement === 'function' ? session.edgeConfinement() : null; } catch { confine = null; }
-    if (Array.isArray(confine) && confine.length && !confine.map(Number).includes(n)) return false;
+    const here = Number(session?.world?.room?.num ?? NaN);
+    // An unknown room fails closed: it counts as inside.
+    const inside = Array.isArray(confine) && confine.length
+      && (!Number.isFinite(here) || confine.map(Number).includes(here));
+    if (inside && !confine.map(Number).includes(n)) return false;
     if (session?.barredRooms?.has?.(n)) return false;
     return true;
   };
@@ -211,3 +221,60 @@ export async function navigateTo(s, target, {
   return { arrived: false, refused: true, reason: 'too_many_connectors', planner: source, via, nav: { refused } };
 }
 
+
+/**
+ * THE BRIDGE OUT OF A SEALED PART OF THE ROOM, FOR A JOURNEY. `travel` picks an exit and walks at
+ * it; when the body stands in a part of the room no walk joins to that exit, the same-room door
+ * branch covers a `go` door back into this room, and nothing covered an out-and-back bridge. The
+ * Dragonfly Queen pen in Ko'catan (2135, kc5.kod InPen rows 31-39, cols 30-38) is the case that
+ * cost hours: its only way out is the hut door r35c30 into 2136 and the hut's west door r4c2,
+ * landing at r31c22 outside the fence. Pepe walked at the west edge r13c1 from inside the fence
+ * every three seconds (`object_blocked`, `blocked`, then `route_progressing_exits_exhausted`).
+ *
+ * `targets` are the exit squares the journey would stand on ({row, col}). Answers null when there
+ * is nothing for a bridge to do -- a room the book does not list, a target the body can already
+ * walk to, a plan whose first connector is not a bridge, roomnav switched off -- so the caller's
+ * ordinary path runs unchanged. Otherwise crosses the first bridge of the shortest plan and
+ * returns crossRoomBridge's answer plus `via_room`.
+ */
+export async function bridgeTowardExits(s, targets, {
+  movementGeneration = s.movementGeneration,
+  controlToken,
+  policy = null,
+  roomPermitted = null,
+  log = (line) => console.log(line),
+  deps = {},
+} = {}) {
+  const load = deps.loadRoomNav ?? loadRoomNav;
+  const plan = deps.planRoomNav ?? planRoomNav;
+  const needed = deps.roomNavNeeded ?? roomNavNeeded;
+  const cross = deps.crossRoomBridge ?? crossRoomBridge;
+  const map = s.world?.map;
+  const roomNum = Number(s.world?.room?.num ?? NaN);
+  const me = s.client?.self;
+  const wanted = [].concat(targets ?? []).filter(t => Number.isFinite(Number(t?.row)) && Number.isFinite(Number(t?.col)))
+    .map(t => ({ row: Number(t.row), col: Number(t.col) }));
+  if (!roomNavEnabled(policy) || !map || !Number.isFinite(roomNum) || !me || !wanted.length) return null;
+  let book = null;
+  try { book = load({ mapManifest: map.geometryManifestSha256 ?? null }); } catch { book = null; }
+  if (!book || book.stale || !needed(book, roomNum)) return null;
+  const permitted = bridgeRoomPermitted(s, roomPermitted);
+  let best = null;
+  for (const want of wanted) {
+    let p;
+    try {
+      p = plan(map, roomNum, s.world?.geometry ?? null, { row: me.row, col: me.col, x: me.x, y: me.y }, want,
+               { book, allowBridge: true, roomPermitted: permitted });
+    } catch { p = null; }
+    if (!p || p.verdict === 'walk') return null;           // reachable, or nothing known: the walk decides
+    if (p.verdict !== 'connectors' || p.legs?.[0]?.kind !== 'bridge') continue;
+    if (!best || p.legs.length < best.legs.length) best = { ...p, want };
+  }
+  if (!best) return null;
+  const leg = best.legs[0];
+  log(`[roomnav] ${s.name ?? '?'} room ${roomNum}: no walk from r${me.row}c${me.col} to the exit; bridge via ` +
+      `${leg.viaRoom} (${leg.viaName ?? ''}) toward r${best.want.row}c${best.want.col}`);
+  const r = await cross(s, leg, { movementGeneration, controlToken })
+    .catch(e => ({ crossed: false, reason: e?.message ?? String(e) }));
+  return { ...(r ?? { crossed: false }), via_room: leg.viaRoom, toward: best.want };
+}
