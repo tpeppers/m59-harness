@@ -352,5 +352,43 @@ function PointsToNextLevelOfTarget({
 
 const pointsToNextLevelOfTarget = PointsToNextLevelOfTarget;
 
+// THE LEAST RAW INTELLECT AT WHICH ONE ABILITY WOULD BE OFFERED, all else as it stands now.
+//
+// This is how a teacher's answer becomes a measurement of the character's base intellect.
+// PlayerCanLearn reads GetRawIntellect (player.kod:10839, piIntellect alone, set once at
+// creation), not the displayed GetIntellect that adds piIntellectMod. So when the arithmetic
+// is what decided, "offered" proves raw >= threshold and "not offered" proves raw < threshold.
+// Need only falls as intellect rises, so the first x in 1..50 that passes is the threshold.
+//
+// `informative` is false whenever intellect could not have decided it: a level-1 ability, a
+// same-level or higher-level shortcut (player.kod:10618-10636, before any arithmetic), a
+// karma or no-base blocker, a need bounded at MIN_NEEDED_TO_ADVANCE across the whole range,
+// or a level that no intellect can reach. A refusal then says nothing about intellect.
+function intellectToLearn({ known = [], catalogue = [], karma = null, constants = {},
+                                   name, kind = 'both' } = {}) {
+  const at = x => RemainingRequiredToLearnNewSkills({
+    known, catalogue, intellect: x, karma, constants, kind, name,
+  }).candidates.find(r => learnNorm(r.name) === learnNorm(name)) ?? null;
+  const lo = at(1), hi = at(50);
+  const none = why => ({ name, threshold: null, informative: false, why });
+  if (!lo || !hi) return none('not in the catalogue');
+  if (lo.already_known) return none('already known');
+  if (lo.shortcut) return none(`decided before the intellect arithmetic: ${lo.shortcut}`);
+  if (Number(lo.level) === 1) return none('level 1 is measured against the maximum outright');
+  if (lo.can_learn === true) return { name, threshold: 1, informative: false,
+    why: 'learnable at any intellect' };
+  if (hi.can_learn !== true) return none((hi.blocked_by ?? []).join('; ') ||
+    'not learnable at any intellect');
+  let a = 1, b = 50;              // can(a) false, can(b) true; need is monotone in intellect
+  while (b - a > 1) {
+    const m = (a + b) >> 1;
+    if (at(m)?.can_learn === true) b = m; else a = m;
+  }
+  const row = at(b);
+  return { name, threshold: b, informative: true, have: row?.have ?? null,
+           need_at_threshold: row?.need ?? null, level: row?.level ?? null,
+           why: `offered iff raw intellect >= ${b} (have ${row?.have})` };
+}
+
 window.M59Learn={learnCost,canLearn,trackPoints,levelPointsAt,RemainingRequiredToLearnNewSkills,remainingRequiredToLearnNewSkills,PointsToNextLevelOfTarget,pointsToNextLevelOfTarget};
 })();

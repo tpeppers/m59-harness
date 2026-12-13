@@ -37,6 +37,9 @@
 // soldier, +3) refused at +4. The Duke's and rebel shields add agility/stamina and might/aim and
 // leave this alone. So the bonus is taken back out, by rank from the shield-ranker's book
 // (substrate/shield-ranker-<fleet>.json) or +5 when the rank is unknown, and the margin is 0.
+// 2026-12-13: the report now prices with m59-base-intellect.mjs -- the recorded base intellect when the
+// teacher's answers have pinned it, else displayed less every visible modifier less an allowance for the
+// unseen (a quest statistic prize shows nowhere). rawIntellect below is kept for its tests and callers.
 //
 // --buy runs the public `learn-skill` fleetscript for each character that can learn it and does
 // not know it yet, one at a time (one driver per fleet). It does not fund anybody: a purse under
@@ -44,6 +47,7 @@
 import process from 'node:process';
 import { RemainingRequiredToLearnNewSkills, learningConstants } from './m59-loadout.mjs';
 import { loadBook, MAX_HISTORY } from './m59-abilities.mjs';
+import { resolveBaseIntellect, visibleIntellectModifiers, loadRecord as loadBaseIntellect } from './m59-base-intellect.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,7 +178,11 @@ export async function main(argv = process.argv.slice(2)) {
     try {
       const [ab, st] = await Promise.all([retry('abilities', { agent: r.agent }), retry('status', { agent: r.agent })]);
       const shown = Number(st?.attributes?.intellect?.value) || 0;
-      const intellect = rawIntellect({ intellect: shown, equipment: st?.equipment, princessRank: ranks[r.agent]?.rank?.max ?? null });
+      // The RECORDED base intellect when the teacher's answers have pinned it, else the conservative derivation
+      // (m59-base-intellect.mjs) -- the same one the broker's fleet row and buy preflight use.
+      const rk = ranks[r.agent]?.rank;
+      const intellect = resolveBaseIntellect({ shown, record: loadBaseIntellect(r.character),
+        modifiers: visibleIntellectModifiers({ equipment: st?.equipment, princessRank: rk ? { min: rk.min, max: rk.max } : null }) }).intellect;
       out.push({ agent: r.agent, name: r.character, intellect, shown, purse: Number(r.purse) || 0, room: r.room_num,
         ...trend({ abilities: ab, intellect, name: NAME, kind: KIND, catalogue, constants,
                    history: loadBook(r.character).history, windowMs, margin }) });

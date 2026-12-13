@@ -23,6 +23,7 @@
 //        --teacher Rook --teacher-room 154 --home 544
 import { fleetScript, call } from './m59-fleetscript.mjs';
 import { script } from './fleetscripts/learn-skill.mjs';
+import { recordEvidence } from './m59-base-intellect.mjs';
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback = null) => {
@@ -109,4 +110,23 @@ console.log(`learn-skill ${agent} ${skill}: ` +
      : !reachedCounter ? 'never reached the counter — nothing spent, safe to retry'
      : 'did not complete'));
 console.log(JSON.stringify(out, null, 1).slice(0, 4000));
+// THE TEACHER'S ANSWER, WRITTEN DOWN AS A MEASUREMENT OF BASE INTELLECT. The broker passes
+// --intellect-threshold only when PlayerCanLearn's arithmetic decides this ability (no shortcut,
+// not level 1, no karma or no-base blocker): learned proves raw >= T, "not offered" proves raw < T.
+// Exit codes are unchanged; a failed write must never change the errand's outcome.
+const learnStep = Object.entries(state).find(([k]) => k.endsWith(':learn'))?.[1] ?? null;
+const threshold = Number(flag('intellect-threshold'));
+const character = flag('character');
+if (character && Number.isInteger(threshold)) {
+  const outcome = learnStep?.outcome === 'learned' ? 'learned'
+    : learnStep?.outcome === 'not_offered' ? 'refused' : null;
+  if (outcome) {
+    try {
+      const have = flag('have') != null && flag('have') !== '' ? Number(flag('have')) : null;
+      const r = recordEvidence(character, { outcome, threshold, ability: skill, have });
+      console.log(`base intellect: ${character} ${outcome} ${skill} at threshold ${threshold} -> ` +
+                  `range ${r.lo ?? '?'}..${r.hi ?? '?'}${r.base != null ? ` (base ${r.base})` : ''}`);
+    } catch (e) { console.log(`base intellect: not recorded (${e.message})`); }
+  }
+}
 process.exit(ok ? 0 : spentNothing ? 2 : 1);

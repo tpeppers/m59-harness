@@ -1946,6 +1946,11 @@ the records it describes.
   through the ability book so a gain in the fourth-best ability is no pace, that a full book
   cuts the window to its oldest row, that no gain is no ETA, and that the Princess' army
   shield's +3/+5 intellect comes back out, because PlayerCanLearn reads raw intellect) and
+  `node tools/m59-base-intellect-test.mjs` (30 - the base intellect the learn gate reads: Lew's
+  2026-12-13 bramble wall, 221 vs 220 at displayed 15, is NOT ready with a Princess shield bonus nor
+  while base intellect is unconfirmed; intellectToLearn finds the threshold and calls a shortcut or a
+  level-1 ability no measurement; a refusal caps the record, a purchase floors it, newer evidence
+  wins a contradiction; the book round-trips in a scratch directory) and
   `node tools/m59-coordination-test.mjs` (25 — what the fleet is short of, who is near
   enough to be handed it, and how far a courier walks: that a loadout shortfall of any kind
   reaches the board with its quantity, that the neighbourhood is polled nearest-first, and

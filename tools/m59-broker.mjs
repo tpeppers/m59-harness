@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { rawIntellect, outOfReach, reachableTeacher, stageBarrier } from './m59-learners.mjs';
+import { outOfReach, reachableTeacher, stageBarrier } from './m59-learners.mjs';
+import { visibleIntellectModifiers, resolveBaseIntellect, loadRecord as loadBaseIntellect, noteObservation as noteBaseIntellect } from './m59-base-intellect.mjs';
 import { isVaultmanName, vaultsSaid, isBankerLine } from './m59-vaults.mjs';
 import {renderArrivals} from './m59-arrivals-page.mjs';
 import {movementRegionSpec} from './m59-movement-region.mjs';
@@ -131,7 +132,7 @@ import { addStashClaim, dibsFile as dibsBookFile } from './m59-dibs.mjs';
 import { SaveClock, IdRegistry, stampReply, judgeArgs, reresolveRefs, rewriteArgs,
          hhmmss } from './m59-idgen.mjs';
 import * as abilities from './m59-abilities.mjs';
-import { RemainingRequiredToLearnNewSkills, PointsToNextLevelOfTarget } from '../compendium/tools/learn.mjs';
+import { RemainingRequiredToLearnNewSkills, PointsToNextLevelOfTarget, intellectToLearn } from '../compendium/tools/learn.mjs';
 import * as bankbook from './m59-bank.mjs';
 import * as hitbook from './m59-hits.mjs';
 import * as transits from './m59-transits.mjs';
@@ -898,26 +899,63 @@ function learningViewCached(c) {
   return view;
 }
 
-// THE INTELLECT PlayerCanLearn READS, NOT THE ONE THE STATUS BAR SHOWS. The Princess' army shield adds up to +5 to the
-// displayed intellect (prinshld.kod) and the server's learn check reads raw piIntellect, so a planner fed the displayed
-// value promises abilities the teacher then refuses (2026-11-13: Pepe spiritual hammer, Piggy scimitar wielding --
-// wasted trips). rawIntellect (m59-learners.mjs) takes the bonus back out; unreadable equipment leaves it as it was.
+// THE INTELLECT PlayerCanLearn READS, NOT THE ONE THE STATUS BAR SHOWS. PlayerCanLearn prices with GetRawIntellect
+// (player.kod:10839) = piIntellect, the creation stat; the status bar shows GetIntellect, which adds piIntellectMod --
+// the Princess shield's rank bonus (prinshld.kod), the Amulet of the Three, boons, and a quest statistic prize that
+// nothing on the wire shows. A planner fed the displayed value promises abilities the teacher refuses (2026-11-13
+// Pepe, Piggy; 2026-12-13 Lew at have 221 vs need 220). So this returns the RECORDED base intellect
+// (substrate/base-intellect/<character>.json, calibrated by the teacher's answers -- m59-base-intellect.mjs), or a
+// conservative derivation: displayed, less every visible modifier at its largest, less an allowance for the unseen.
+// `.intellect` is the low end, so "ready" is claimed only when it holds for every base still possible.
+const SHIELD_RANKS = { at: 0, mtime: null, byCharacter: new Map() };
+function princessRankOf(character) {
+  if (!character) return null;
+  try {
+    const file = join(BROKER_ROOT, 'substrate', `shield-ranker-${FLEET}.json`);
+    if (Date.now() - SHIELD_RANKS.at > 60_000) {
+      SHIELD_RANKS.at = Date.now();
+      const j = JSON.parse(readFileSync(file, 'utf8'));
+      SHIELD_RANKS.byCharacter = new Map(Object.values(j.units ?? {})
+        .filter(u => u?.character && u.rank && /princess/i.test(String(u.rank.army ?? u.faction ?? '')))
+        .map(u => [u.character, { min: u.rank.min, max: u.rank.max }]));
+    }
+  } catch { SHIELD_RANKS.byCharacter = new Map(); }
+  return SHIELD_RANKS.byCharacter.get(character) ?? null;
+}
 function learnIntellect(c) {
-  let equipped = [];
+  let equipped = [], enchantments = [];
   try { const e = c.equipment?.(); if (e && e.known !== false) equipped = e.equipped ?? []; } catch { /* unread */ }
-  return rawIntellect({ intellect: c.stat('intellect'), equipment: equipped });
+  try { enchantments = c.enchantments?.() ?? []; } catch { /* unread */ }
+  const character = c?.me?.name ?? null;
+  const shown = c.stat('intellect');
+  const modifiers = visibleIntellectModifiers({ equipment: equipped, enchantments, princessRank: princessRankOf(character) });
+  noteBaseIntellect(character, { shown, modifiers });
+  return resolveBaseIntellect({ shown, modifiers, record: loadBaseIntellect(character) });
 }
 
 function learningView(c) {
   if (!learningCatalogue || !c?.me?.name) return null;
   const known = cachedLearningRows(c);
   const plan = loadoutFor(c.me.name)?.plan ?? null;
+  const base = learnIntellect(c);
   const args = {
     known, catalogue: learningCatalogue.abilities,
-    intellect: learnIntellect(c), karma: c.stat('karma'),
+    intellect: base.intellect, karma: c.stat('karma'),
     constants: learningCatalogue.constants,
   };
   const progress = PointsToNextLevelOfTarget({ ...args, plan });
+  // SAY WHICH INTELLECT PRICED IT, and when the answer turns on what is not yet known, say that too: ready at the
+  // optimistic end but not the conservative one is "unconfirmed", never "ready".
+  progress.intellect = { base: base.intellect, basis: base.basis, shown: base.shown,
+                         range: [base.low, base.high], certain: base.certain, note: base.note };
+  if (!base.certain && base.high != null && base.high !== base.intellect && progress.ready_to_learn !== true) {
+    const optimistic = PointsToNextLevelOfTarget({ ...args, intellect: base.high, plan });
+    if (optimistic.ready_to_learn === true) {
+      progress.ready_unconfirmed = true;
+      progress.note = `ready only if base intellect is above ${base.intellect} (displayed ${base.shown}); ` +
+                      'not claimed until the margin covers it or a teacher confirms';
+    }
+  }
   const result = RemainingRequiredToLearnNewSkills({ ...args, kind: 'both' });
   const byName = new Map(result.candidates.map(row =>
     [`${row.kind}:${learningName(row.name)}`, row]));
@@ -16165,9 +16203,10 @@ const TOOLS = [
         targetName = matches[0].name;
       }
 
+      let baseIntellect = null;
       const result = RemainingRequiredToLearnNewSkills({
         known, catalogue: learningCatalogue.abilities,
-        intellect: learnIntellect(c), karma: c.stat('karma'),
+        intellect: (baseIntellect = learnIntellect(c)).intellect, karma: c.stat('karma'),
         constants: learningCatalogue.constants,
         kind: a.kind || 'both', name: targetName,
       });
@@ -16178,6 +16217,7 @@ const TOOLS = [
       return {
         character: c.me?.name ?? null,
         ...result,
+        base_intellect: baseIntellect,
         candidates: (a.all || targetName) ? candidates : undefined,
         ready: ready.slice(0, a.all ? ready.length : 30),
         closest: targetName ? undefined : closest,
@@ -16278,6 +16318,15 @@ const TOOLS = [
         // first. So the errand delivered a character to the teacher and left it standing
         // there unable to pay, repeatedly.
         const script = fileURLToPath(new URL('./m59-learn-run.mjs', import.meta.url));
+        // THE TEACHER'S ANSWER IS A MEASUREMENT OF BASE INTELLECT, when the arithmetic is what decides it. Hand the
+        // runner the least raw intellect at which this ability is offered; it records "offered" as raw >= that and
+        // "not offered" as raw < that (m59-base-intellect.mjs). A shortcut or level-1 ability measures nothing.
+        let measure = null;
+        try {
+          measure = intellectToLearn({ known: cachedLearningRows(c), catalogue: learningCatalogue.abilities,
+            karma: c.stat('karma'), constants: learningCatalogue.constants, name: next.name,
+            kind: next.kind === 'skill' ? 'skills' : next.kind === 'spell' ? 'spells' : 'both' });
+        } catch { measure = null; }   // a measurement must never cost the purchase
         // WHERE TO PUT IT BACK. A learning errand ends with a walk home, and home is the
         // station it was taken from — not wherever the teacher happens to be. Falling back
         // to the room it is standing in is the honest answer when no station is set.
@@ -16301,6 +16350,8 @@ const TOOLS = [
           // NAME THE FLEET (2026-11-13): without it m59-ledger resolves fleet-default, which on prod is
           // '!require-explicit', so every errand died at import and the purchase was then refused until restart.
           '--fleet', FLEET || '-',
+          ...(measure?.informative && c.me?.name ? ['--character', String(c.me.name),
+            '--intellect-threshold', String(measure.threshold), '--have', String(measure.have ?? '')] : []),
         ], { detached: true, stdio: ['ignore', out, out], cwd: BROKER_ROOT, windowsHide: true });
         // WHAT HAPPENED, RECORDED WHILE THE BROKER IS STILL HERE TO HEAR IT. `unref` lets the
         // broker exit without waiting; it does not stop this listener firing meanwhile. The
