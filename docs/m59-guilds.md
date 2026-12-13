@@ -86,7 +86,11 @@ What changes for the keeper:
     r39c16 before ~16 s; out the same way from r39c16. **Not walked live yet:** by the kod's numbers
     the window between the last floor down and the first rising is about 2 s. The east wing and the
     master's / assistant's rooms are off the line; a journey out of them is left to the ordinary
-    door chain (`offPassage: 'router'`).
+    door chain (`offPassage: 'router'`). **First live walk, 2026-12-13 (Fozzie):** the entrance and
+    WESTDOOR worked; six sayings on r38c16 got no sector-14 packet within the wait. A refusal now
+    names which storage floors moved since the saying ("no sector of the run moved at all" means the
+    door did not take the word, or its counter is stuck past 6), a run that has started is waited for
+    to its deadline rather than 7.5 s, and a retry waits the 23 s cycle.
   - its owner is our guild or an ally.
   - the character's rank is at least sir (`hallHere()`).
 - **Hall passwords are kept per hall room.** The door checks the *owner's* password

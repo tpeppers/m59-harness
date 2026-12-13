@@ -36,16 +36,40 @@ export async function waitForDoorOpen(c, plan, { since, cancelled = () => false,
     const latest = c.room?.sectorHeights?.get(s);
     return latest && latest.height !== plan.to_height;
   });
+  // A RUN THAT HAS STARTED IS WAITED FOR UNTIL ITS DEADLINE, not until a nominal window. The window
+  // above is the run's spacing on paper (704: six 1000 ms timers) plus 1.5 s; a server whose timers
+  // each run a little late -- a busy blakserv, a remote one -- delivers the last sector after it, and
+  // the opening was being refused while the floors were visibly coming down. Once ANY earlier sector
+  // of the run has reached the open height since the press, the server plainly heard it, so keep
+  // waiting for the last one up to the deadline; the animation check below still refuses a crossing
+  // that would not finish before the close.
+  const runStarted = () => sectors.length > 1 &&
+    (c.eventsSince?.(since) ?? (c.events ?? []).filter(e => e.seq > since)).some(e => e.kind === 'sector-height' &&
+      e.sector !== lastSector && sectors.includes(e.sector) && e.height === plan.to_height && (e.room == null || e.room === room));
+  const waiting = () => now() - began < eventWindowMs || (now() < deadline && runStarted());
   let event = null;
-  while (!stopped() && now() - began < eventWindowMs) {
+  while (!stopped() && waiting()) {
+    const left = Math.max(now() - began < eventWindowMs ? eventWindowMs - (now() - began) : deadline - now(), 1);
     const reply = await c.waitFor({ since, kinds: ['sector-height'], match: matches,
-      timeoutMs: Math.min(100, eventWindowMs - (now() - began)) });
+      timeoutMs: Math.min(100, left) });
     event = reply?.events?.find(matches);
     if (event) break;
   }
   if (stopped()) return { opened: false, reason: 'movement cancelled' };
-  if (!event) return { opened: false, reason: 'no matching opening event' +
-    (sectors.length > 1 ? ` (sector ${lastSector}, the last of ${sectors.join('+')})` : '') };
+  if (!event) {
+    // WHAT DID MOVE, so "the server never heard us" and "we missed what it sent" stop being the same
+    // sentence. Prod 2026-12-13, 704's storage run: six sayings, six of this reason, and nothing on
+    // record could say whether sectors 8..13 had moved without 14, moved to another height, or never
+    // moved at all -- three different defects (timing, matching, a word the door did not take).
+    const seen = (c.eventsSince?.(since) ?? (c.events ?? []).filter(e => e.seq > since))
+      .filter(e => e.kind === 'sector-height' && sectors.includes(e.sector) && (e.room == null || e.room === room));
+    const moved = seen.length
+      ? `; seen since the press: ${seen.map(e => `${e.sector}->${e.height}${e.type != null ? `/t${e.type}` : ''}`).join(' ')}`
+      : sectors.length > 1 ? '; no sector of the run moved at all since the press' : '; the sector did not move at all since the press';
+    return { opened: false, moved: seen.map(e => ({ sector: e.sector, height: e.height, type: e.type ?? null })),
+      reason: 'no matching opening event' +
+        (sectors.length > 1 ? ` (sector ${lastSector}, the last of ${sectors.join('+')})` : '') + moved };
+  }
   if (!Number.isFinite(event.speed) || event.speed < 0)
     return { opened: false, reason: 'door animation speed unknown' };
   const duration = event.speed === 0 ? 0 :
@@ -77,8 +101,14 @@ export async function waitForDoorOpen(c, plan, { since, cancelled = () => false,
 
 // Door cycles differ: Konima holds for ten seconds, ordinary guild doors for
 // five. An unanswered press spends the actual cycle before requesting another.
+//
+// A DOOR THAT CLOSES SLOWLY IS DEAF UNTIL IT IS SHUT. 704's storage run holds 16 s from the saying and
+// then takes another 6 s to raise its seven floors one by one; a saying in those 6 s finds the counter
+// past 6 and is IGNORED (guildh4.kod OpenSecretDoor `if piPos1 > 6 return`). So a plan that names its
+// whole `cycle_ms` is retried after the cycle, not after the open window.
 export function doorRetryAt(plan,pressedAt){
-  return pressedAt+Math.max(1000,Number.isFinite(plan?.within_ms)&&plan.within_ms>0?plan.within_ms:5000)+200;
+  const cycle=Number.isFinite(plan?.cycle_ms)&&plan.cycle_ms>0?plan.cycle_ms:0;
+  return pressedAt+Math.max(1000,cycle,Number.isFinite(plan?.within_ms)&&plan.within_ms>0?plan.within_ms:5000)+200;
 }
 
 // A PRESS THE SERVER REFUSED IS NOT A DOOR THAT STAYED SHUT.
