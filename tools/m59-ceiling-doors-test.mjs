@@ -15,6 +15,7 @@ const { applyCeilingDoors, installDoorObserver } = await import('./m59-ceiling-d
 const { guildPassage, guildSection } = await import('./m59-guild-passage.mjs');
 const { Session } = await import('./m59-session.mjs');
 const { resetDoorRefusalWindows } = await import('./m59-door-refusal.mjs');
+const { waitForDoorOpen, doorRetryAt } = await import('./m59-door-wait.mjs');
 // Every `door_press_refused` row the ledger holds so far.
 const refusals = () => existsSync(scratch) ? readdirSync(scratch).filter(f => /^fleet-.*\.jsonl$/.test(f))
   .flatMap(f => readFileSync(join(scratch, f), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)))
@@ -541,21 +542,49 @@ test('703: a body found standing on the bridge rides it off towards where it is 
 // room's STORAGE door is a run of seven FLOORS (8..14, 256 -> 132, ANIMATE_FLOOR_LIFT) that the
 // password lowers when said outside the foyer (ghall.kod SomeoneSaid -> OpenSecretDoor, :101). The
 // events arrive at speed 0 here, so no animation is waited; the order and the squares are the test.
-const hall704 = (start, { partialStorage = false } = {}) => {
+// `storage`: 'instant' (all seven floors at once, speed 0), 'partial' (stops at sector 11), 'deaf' (the
+// word is not taken: a wrong password, or a counter left past 6 -- nothing moves), or 'kod': the
+// server's own clock, OpenSecretDoor / CloseStorageDoor (guildh4.kod:101-170) to the letter -- one
+// floor a second at speed 16, held RESET_TIME after the last, and a saying while piPos1 > 6 ignored.
+const hall704 = (start, { partialStorage = false, storage = partialStorage ? 'partial' : 'instant', stepMs = 1000 } = {}) => {
   const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url)));
   attachStepMasks(map);
   const g = sharedRoomGeometry(map.rooms[704]), observed = new Map(), log = [], notes = [];
+  // waitFor YIELDS when nothing matches, as the real client's does (a timer, not a spin): otherwise a
+  // wait loop starves the 'kod' storage timers and the run never gets past its first floor.
+  const pick = (since, match) => c.events.filter(e => e.seq > since && (!match || match(e)));
   const c = { self: { ...start }, room: { id: 4704, sectorHeights: observed }, evSeq: 0,
-    events: [], waitFor: async ({ since, match }) => ({
-      events: c.events.filter(e => e.seq > since && (!match || match(e))),
-    }) };
-  const raise = (ids, height, type) => {
+    events: [], waitFor: async ({ since, match, timeoutMs = 0 }) => {
+      if (!pick(since, match).length && timeoutMs > 0) await new Promise(r => setTimeout(r, Math.min(timeoutMs, 50)));
+      return { events: pick(since, match) };
+    } };
+  const raise = (ids, height, type, speed = 0) => {
     for (const id of ids) {
       observed.set(id, { type, height });
-      c.events.push({ kind: 'sector-height', sector: id, room: 4704, height, type, speed: 0, at: Date.now(), seq: ++c.evSeq });
+      c.events.push({ kind: 'sector-height', sector: id, room: 4704, height, type, speed, at: Date.now(), seq: ++c.evSeq });
     }
     applyCeilingDoors(map, 704, observed);
   };
+  // guildh4.kod's storage counter, on real timers.
+  const kod = { piPos1: 0, timer: null, said: [] };
+  const timers = new Set();
+  const later = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
+  const openSecretDoor = () => {
+    if (kod.piPos1 > 6) return false;
+    kod.piPos1++;
+    raise([kod.piPos1 + 7], 132, 4, 16);
+    kod.timer = later(resetStorageTimer, kod.piPos1 < 7 ? stepMs : 10_000);
+    return true;
+  };
+  const closeStorageDoor = () => {
+    if (kod.piPos1 < 7) return;
+    kod.piPos1++;
+    raise([kod.piPos1], 256, 4, 16);
+    if (kod.piPos1 < 14) kod.timer = later(resetStorageTimer, stepMs);
+    if (kod.piPos1 === 14) kod.piPos1 = 0;
+  };
+  function resetStorageTimer() { kod.timer = null; if (kod.piPos1 > 6) closeStorageDoor(); else openSecretDoor(); }
+  const stop = () => { for (const t of timers) clearTimeout(t); timers.clear(); };
   const inFoyer = ({ row, col }) => row >= 44 && row <= 51 && col >= 21 && col <= 29;
   c.go = () => {
     const { row, col } = c.self;
@@ -567,7 +596,9 @@ const hall704 = (start, { partialStorage = false } = {}) => {
   const k = { note: (what, facts) => notes.push({ what, ...facts }), sayHallPassword: async () => {
       log.push('say');
       // Only a member OUTSIDE the foyer is heard (ghall.kod:966); a partial run stops at sector 11.
-      if (!inFoyer(c.self)) raise(partialStorage ? [8, 9, 10, 11] : [8, 9, 10, 11, 12, 13, 14], 132, 4);
+      if (inFoyer(c.self) || storage === 'deaf') return { ok: true };
+      if (storage === 'kod') kod.said.push({ at: Date.now(), taken: openSecretDoor() });
+      else raise(storage === 'partial' ? [8, 9, 10, 11] : [8, 9, 10, 11, 12, 13, 14], 132, 4);
       return { ok: true };
     },
     s: { need: () => c, world: { geometry: g, room: { num: 704 } }, pacer: { submit: async (_kind, fn) => fn() },
@@ -589,7 +620,7 @@ const hall704 = (start, { partialStorage = false } = {}) => {
         }
         c.self = { row, col };
       } } };
-  return { c, k, log, notes, g, map, observed };
+  return { c, k, log, notes, g, map, observed, kod, stop, openSecretDoor };
 };
 test('704: from the Rescue landing in the foyer to the chests and back out, on the real bake', async () => {
   const { c, k, log, g } = hall704({ row: 50, col: 27 });        // viTeleport, guildh4.kod:52-53
@@ -612,6 +643,8 @@ test('704: the storage door is open only when its LAST floor is down, not its fi
   const waits = notes.filter(n => n.what === 'guild door opening not verified');
   assert.equal(waits.length, 3, JSON.stringify(notes.map(n => n.what)));
   assert.ok(waits.every(n => /sector 14, the last of 8\+9\+10\+11\+12\+13\+14/.test(n.reason)), waits[0]?.reason);
+  // And it says WHAT moved: four floors, not none -- the reading the 2026-12-13 refusals lacked.
+  assert.ok(waits.every(n => /seen since the press: 8->132\/t4 9->132\/t4 10->132\/t4 11->132\/t4$/.test(n.reason)), waits[0]?.reason);
 });
 test('704: the sections are where the kod puts the rooms, and the chests are all on the chest side', () => {
   for (const [r, col] of [[43, 12], [43, 15], [43, 18], [41, 15], [39, 16]])
@@ -623,4 +656,55 @@ test('704: the sections are where the kod puts the rooms, and the chests are all
   for (const [r, col] of [[50, 27], [44, 25], [45, 25], [51, 27]])
     assert.equal(guildSection(r, col, 704), 0, `r${r}c${col}`);
   assert.equal(guildSection(37, 33, 704), -1, 'the master\'s room is off the surveyed line');
+});
+
+// PROD 2026-12-13, Fozzie (t12) in 704: on r38c16, on the trigger, standing, 150/150 -- and six sayings
+// each answered "no matching opening event (sector 14, the last of 8+...+14)". From the client a word
+// the door does not take (wrong password) and a server counter left past 6 (OpenSecretDoor returns at
+// once) are the same thing: NOTHING moves. This is that, and the refusal now says so in words.
+test('704: a saying no floor answers is refused saying that NO floor moved (the 2026-12-13 shape)', async () => {
+  const { c, k } = hall704({ row: 38, col: 16 }, { storage: 'deaf' });
+  const plan = { sector: 8, sectors: [8, 9, 10, 11, 12, 13, 14], sequence_ms: 6000, from_height: 256, to_height: 132,
+    within_ms: 16000, cycle_ms: 23000 };
+  let t = 0;
+  const since = c.evSeq;
+  await k.sayHallPassword();
+  const r = await waitForDoorOpen(c, plan, { since, now: () => (t += 50), sleep: async () => {}, pressedAt: 0 });
+  assert.equal(r.opened, false);
+  assert.equal(r.reason, 'no matching opening event (sector 14, the last of 8+9+10+11+12+13+14); ' +
+    'no sector of the run moved at all since the press');
+  assert.deepEqual(r.moved, []);
+});
+test('704: on the kod\'s own clock the storage floors come down one a second, and the passage crosses before they rise', async () => {
+  const { c, k, kod, stop, log, notes } = hall704({ row: 38, col: 16 }, { storage: 'kod' });
+  try {
+    const t0 = Date.now();
+    await guildPassage(k, 3, () => false).catch(e => { e.message += ' | ' + JSON.stringify(notes.map(n => n.reason)); throw e; });
+    const took = Date.now() - t0;
+    assert.equal(guildSection(c.self.row, c.self.col, 704), 3);
+    assert.deepEqual(log, ['say'], 'one saying, taken');
+    assert.ok(kod.said[0].taken);
+    // Sector 14 is asked to move 6 s after the saying and falls 124 at speed 16; sector 8 rises at 16 s.
+    assert.ok(took >= 13_000 && took < 16_000, `crossed ${took} ms after the saying`);
+  } finally { stop(); }
+});
+// A SLOW SERVER CLOCK. Each NEXT_TIME timer 300 ms late puts sector 14 at 7.8 s, past the 7.5 s the
+// wait used to allow (6 x 1000 + 1500): the floors were visibly coming down and the opening was refused.
+test('704: on a server whose timers run late the passage still waits for the last floor and crosses', async () => {
+  const { c, k, kod, stop, log, notes } = hall704({ row: 38, col: 16 }, { storage: 'kod', stepMs: 1300 });
+  try {
+    await guildPassage(k, 3, () => false).catch(e => { e.message += ' | ' + JSON.stringify(notes.map(n => n.reason)); throw e; });
+    assert.equal(guildSection(c.self.row, c.self.col, 704), 3);
+    assert.deepEqual(log, ['say'], 'one saying, and it crossed: no retry into the closing run');
+  } finally { stop(); }
+});
+test('704: a saying while the floors are still up or closing is ignored by the kod, so a retry waits the whole cycle', () => {
+  const { kod, openSecretDoor, stop } = hall704({ row: 38, col: 16 }, { storage: 'kod' });
+  try {
+    kod.piPos1 = 9;                                           // closing: floors 8 and 9 already back up
+    assert.equal(openSecretDoor(), false, 'OpenSecretDoor returns at once while piPos1 > 6');
+    const plan = { within_ms: 16000, cycle_ms: 23000 };
+    assert.equal(doorRetryAt(plan, 1000), 1000 + 23000 + 200, 'retried after the cycle, not the 16 s window');
+    assert.equal(doorRetryAt({ within_ms: 16000 }, 1000), 1000 + 16000 + 200, 'a door without a cycle keeps its window');
+  } finally { stop(); }
 });

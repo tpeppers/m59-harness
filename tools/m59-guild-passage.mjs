@@ -207,8 +207,10 @@ const WRYNS_KEEP = {
   doors: [
     { sector: 1, inward: [[44,25],[42,25]], outward: [[43,25],[45,25]] },
     { sector: 4, inward: [[29,22],[29,18]], outward: [[29,19],[29,22]] },
+    // cycle_ms: open 6 s + hold 10 s + close 6 s (one floor a second) and slack. A saying before the
+    // last floor is back up is ignored, so a retry waits the whole cycle out (doorRetryAt).
     { sector: 8, inward: [[38,16],[39,16]], outward: [[39,16],[38,16]], secret: true,
-      sequence_ms: 6000, within_ms: 16000 },
+      sequence_ms: 6000, within_ms: 16000, cycle_ms: 23000 },
   ],
   chestSection: 3, insideSection: 2, booth: false, offPassage: 'router',
 };
@@ -811,6 +813,7 @@ export async function guildPassage(k, destination, isInterrupted) {
         within_ms: door.within_ms ?? 8000,
         ...(definition?.ids?.length > 1 ? { sectors: definition.ids } : {}),
         ...(Number.isFinite(door.sequence_ms) ? { sequence_ms: door.sequence_ms } : {}),
+        ...(Number.isFinite(door.cycle_ms) ? { cycle_ms: door.cycle_ms } : {}),
       };
       const opening = await waitForDoorOpen(c, plan, { since, cancelled: isInterrupted,pressedAt });
       if (isInterrupted()) throw new Error('guild passage paused for survival');
