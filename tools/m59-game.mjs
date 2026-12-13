@@ -6150,6 +6150,13 @@ class Session {
     try { policy = autopilotIfAny(this.name)?.policy ?? null; } catch { policy = null; }
     return navigateInRoom(this, target, { policy, ...options });
   }
+  // THE OUT-AND-BACK BRIDGE TO A JOURNEY'S EXIT (m59-navigate.mjs bridgeTowardExits): null when no
+  // bridge is needed, else the crossing's answer. A method so travel's offline fixtures can omit it.
+  bridgeTowardExits(targets, options = {}) {
+    let policy = null;
+    try { policy = autopilotIfAny(this.name)?.policy ?? null; } catch { policy = null; }
+    return bridgeTowardExits(this, targets, { policy, ...options });
+  }
 
   async travel(toRoomNum, {
     allowRescue = true,
@@ -6927,12 +6934,10 @@ class Session {
       // journey at most: a bridge that keeps landing on the wrong side must not become a loop.
       {
         const key = Number(here.num);
-        if ((bridgeCrossings.get(key) ?? 0) < 2) {
-          let policy = null;
-          try { policy = autopilotIfAny(this.name)?.policy ?? null; } catch { policy = null; }
-          const bridged = await bridgeTowardExits(this,
+        if ((bridgeCrossings.get(key) ?? 0) < 2 && typeof this.bridgeTowardExits === 'function') {
+          const bridged = await this.bridgeTowardExits(
             candidates.map(e => e.stand_on).filter(Boolean).map(p => ({ row: p.row, col: p.col })),
-            { movementGeneration, controlToken, policy });
+            { movementGeneration, controlToken });
           if (bridged) {
             bridgeCrossings.set(key, (bridgeCrossings.get(key) ?? 0) + 1);
             log.push({ from: String(nextHop.from), to: nextHop.to_name, via: 'bridge', via_room: bridged.via_room,
