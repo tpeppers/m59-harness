@@ -100,7 +100,14 @@ function statesFor(doors) {
 // 60 s (A 600/750/900, B 250/100/0; orcpitb.kod:15-29, :233-262), beside each room's ceiling door
 // (sector 2). Each chamber is a pocket at 500 and a spoke opens only at the height whose headroom
 // it admits, so every position is a state: `positions` carries all of the kod's heights.
-const FLOOR_LIFTS = Object.freeze({ 703: [2], 2507: [1], 2508: [1] });
+//
+// THE WRYN'S KEEP STORAGE DOOR (704, guildh4.kod OpenSecretDoor) IS A RUN OF SEVEN FLOOR LIFTS.
+// Sectors 8..14 ship at 256, a ledge 128 over the hall, and the guild password lowers them to 132
+// one second apart (`iSectorID = piPos1 + 7`, see counterSectorsInSource); held RESET_TIME after
+// the last, then raised again one second apart. Like the entrance's ceiling run they are ONE door
+// (`ids`), so 704 has six doors and 64 states -- every 704 key gained a sixth height (no rail was
+// baked against 704 before this).
+const FLOOR_LIFTS = Object.freeze({ 703: [2], 704: [8, 9, 10, 11, 12, 13, 14], 2507: [1], 2508: [1] });
 
 const rooms = {};
 const report = [];
@@ -176,7 +183,7 @@ for (const entry of varsectors.rooms) {
     if (s.kind === 'floor') {
       const shippedFloor = Math.round((base.sectors[indices[0]]?.floorHeight ?? NaN) / 16);
       if (!s.heights.includes(shippedFloor)) return null;   // reported below as unbakeable
-      return { id, name: s.name ?? null, kind: 'floor', closed: shippedFloor,
+      return { id, ...(ids.length > 1 ? { ids } : {}), name: s.name ?? null, kind: 'floor', closed: shippedFloor,
                open: s.heights.find(h => h !== shippedFloor), shipped: shippedFloor,
                ...(s.heights.length > 2 ? { positions: s.heights } : {}), indices };
     }

@@ -85,7 +85,7 @@ import * as exitgap from './m59-exitgap.mjs';
 import { doorsFor } from './m59-doorplan.mjs';
 import { waitForDoorOpen, refusedToGo, doorRetryAt } from './m59-door-wait.mjs';
 import { planDoorChain, doorBringsCloser, ceilingPassableKod } from './m59-ceiling-doors.mjs';
-import { guildPassage, guildSection, SURVEYED_HALLS } from './m59-guild-passage.mjs';
+import { guildPassage, guildSection, hallSurvey, SURVEYED_HALLS } from './m59-guild-passage.mjs';
 import { noteDoorPressRefused, doorPressPose } from './m59-door-refusal.mjs';
 import { gatedEntrance, gateState, gatePassable, waitForGateOpen } from './m59-gated-entrances.mjs';
 
@@ -5893,7 +5893,13 @@ export function sessionWalkPrototype(deps) {
     const hallRoom = Number(this.world?.room?.num);
     if (!SURVEYED_HALLS.includes(hallRoom)) return { attempted: false };
     const c = this.need();
-    if (guildSection(c.self.row, c.self.col, hallRoom) === 0) return { attempted: false };
+    const section = guildSection(c.self.row, c.self.col, hallRoom);
+    if (section === 0) return { attempted: false };
+    // OFF THE SURVEYED LINE, IN A HALL THAT SAYS THE ROUTER HAS IT. 704's east wing and master's /
+    // assistant's rooms are not on its passage, and journeys out of them already worked through the
+    // ordinary door chain (MASTERDOOR, then the entrance; m59-wrynkeep-exit-test.mjs). Surveying the
+    // chest-room line must not turn that into "guild position is outside the known passage".
+    if (section < 0 && hallSurvey(hallRoom)?.offPassage === 'router') return { attempted: false };
     const cancelled = () => this.movementWasCancelled(movementGeneration, controlToken);
     const keeper = autopilotIfAny(this.name);
     try {

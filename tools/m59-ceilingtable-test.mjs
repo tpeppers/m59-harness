@@ -90,7 +90,9 @@ ok('and a sector patch with a real index and ceiling', !badSectors.length, badSe
 // re-keys every state of it, and every rail baked against those keys.
 const floorLifts = rooms.flatMap(([num, def]) => def.doors.filter(d => d.kind === 'floor').map(d => `${num}:${d.id}`));
 // 2507/2508: the orc pit chambers' SOLUTIONSECTOR, four positions each (m59-orc-pit-floors-test).
-ok("the floor lifts are 703's bridge and the two orc pit chambers", floorLifts.join(',') === '703:2,2507:1,2508:1', floorLifts.join(','));
+// 704:8: the Wryn's Keep storage door, floors 8..14 as one run (m59-guildrails-test section 10).
+ok("the floor lifts are 703's bridge, 704's storage run and the two orc pit chambers",
+   floorLifts.join(',') === '703:2,704:8,2507:1,2508:1', floorLifts.join(','));
 ok('703 keys are ENTRANCE then BRIDGE, resting at 500,654', table.rooms[703]?.doors.map(d => d.id).join(',') === '1,2'
    && !!table.rooms[703]?.states['500,654']);
 

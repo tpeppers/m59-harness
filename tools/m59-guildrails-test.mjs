@@ -23,6 +23,8 @@ import {
 import { anchors as passageAnchors, doors as passageDoors, bakedCrossing,
          HALLS, SURVEYED_HALLS, chestSectionOf, moatSquares } from './m59-guild-passage.mjs';
 import { verifyRail } from './m59-railcut.mjs';
+import { counterSectorsInSource } from './m59-varsectors.mjs';
+import { join } from 'node:path';
 
 let pass = 0, fail = 0;
 const ok = (label, cond, detail = '') => {
@@ -358,6 +360,78 @@ console.log('\n9. THE THIRD HALL: 703, THE DEN OF SHADOWS (an elevator, and a mo
     ok('bakedCrossing reads 703\'s own file', Array.isArray(first) && first.at(-1).row === 5 && first.at(-1).col === 9,
        JSON.stringify(first));
   }
+}
+
+console.log('\n10. THE FOURTH HALL: 704, THE WRYN\'S KEEP (a password door that is seven floors)');
+{
+  const mine = HALL_TABLES[704], theirs = HALLS[704];
+  ok('704 is surveyed in both files', !!mine && !!theirs && SURVEYED_HALLS.includes(704));
+  ok('704: the same anchors', JSON.stringify(mine.anchors) === JSON.stringify(theirs.anchors), mine.anchors.map(sq).join(' '));
+  ok('704: the same doors, triggers, crossings and kinds',
+     mine.doors.length === theirs.doors.length && mine.doors.every((a, i) => {
+       const b = theirs.doors[i];
+       return a.sector === b.sector && JSON.stringify(a.inward) === JSON.stringify(b.inward) &&
+              JSON.stringify(a.outward) === JSON.stringify(b.outward) && !!a.secret === !!b.secret &&
+              !b.teleport && !b.lift;
+     }));
+  ok('704: the chests are the last section', chestSectionOf(704) === 3 && theirs.chestSection === mine.anchors.length - 1);
+  const spoken = theirs.doors.filter(d => d.secret).map(d => d.sector);
+  ok('704: only door 8 (storage) is spoken, never the entrance or WESTDOOR', spoken.length === 1 && spoken[0] === 8, spoken.join(','));
+
+  // THE KOD SCAN: `iSectorID = piPos1 + 7` is the counter seen through an offset, a FLOOR run 8..14.
+  const src = readFileSync(join(process.env.M59_ROOT || 'C:/code/Meridian59', 'kod/object/active/holder/room/ghall/guildh4.kod'), 'utf8');
+  const runs = counterSectorsInSource(src);
+  const storage = runs.find(r => r.property === 'piPos1');
+  ok('guildh4: the storage counter reads as floors 8..14, 256 shut and 132 open',
+     !!storage && JSON.stringify(storage.sectors) === '[8,9,10,11,12,13,14]' && storage.kind === 'floor' &&
+     storage.closed === 256 && storage.open === 132 && storage.offset === 7 && storage.step_ms === 1000 && storage.hold_ms === 10000,
+     JSON.stringify(storage));
+  ok('...and the entrance counter is still ceilings 1..3', JSON.stringify(runs.find(r => r.property === 'piPos2')?.sectors) === '[1,2,3]');
+  const table = JSON.parse(readFileSync(new URL('../substrate/m59-ceiling-doors.json', import.meta.url), 'utf8')).rooms[704];
+  const door8 = table.doors.find(d => d.id === 8);
+  ok('the ceiling table carries the storage run as ONE floor door with every id',
+     !!door8 && door8.kind === 'floor' && JSON.stringify(door8.ids) === '[8,9,10,11,12,13,14]' && door8.closed === 256 &&
+     door8.open === 132 && door8.indices.length === 14, JSON.stringify(door8 && { ...door8, indices: door8.indices.length }));
+  ok('704 has six doors and all 64 states', table.doors.length === 6 && Object.keys(table.states).length === 64 && table.partial === false);
+  ok('704 shut: entrance 128, inner doors 128, storage 256', hallGeometry([], 704).key === '128,128,128,128,128,256');
+  ok('704 with the storage floors down', hallGeometry([8], 704).key === '128,128,128,128,128,132');
+
+  // Each door cuts with itself open and not with the hall shut, both ways.
+  for (const d of mine.doors) for (const dir of ['inward', 'outward']) {
+    const [t, a] = d[dir];
+    const up = cutLeg(t, a, { open: [d.sector], room: 704 });
+    ok(`${sq(t)} -> ${sq(a)} with door ${d.sector} open: cut and verified`, up.ok && up.verified === true, up.ok ? `${up.legs} legs` : up.why);
+    ok('...and NOT with the hall shut', !cutLeg(t, a, { open: [], room: 704 }).ok);
+  }
+  ok('the storage band is a wall with only the OTHER doors open', !cutLeg([38, 16], [39, 16], { open: [1, 4, 5, 6, 7], room: 704 }).ok);
+
+  const p = plan(704);
+  const kinds = p.reduce((a, l) => (a[l.kind] = (a[l.kind] ?? 0) + 1, a), {});
+  ok('704 plan: three doors crossed both ways', kinds.crossing === 6 && kinds.approach === 6 && kinds.landing === 6, JSON.stringify(kinds));
+  ok('704 plan: every chest both ways', kinds.chest === 6);
+
+  const path704 = railsPath(704);
+  if (!existsSync(path704)) ok('substrate/rail-704.json exists', false, 'run: node tools/m59-guildrails.mjs bake --room 704');
+  else {
+    const baked = JSON.parse(readFileSync(path704, 'utf8'));
+    ok('rail-704 is room 704', baked.room === 704);
+    ok('rail-704: every leg cut', baked.legs.every(l => l.ok), `${baked.legs.filter(l => !l.ok).length} failed`);
+    ok('rail-704: every leg verified by the mover\'s own trace', baked.legs.every(l => l.verified === true));
+    const cache = new Map();
+    let stale = 0;
+    for (const l of baked.legs.filter(x => x.ok && x.waypoints?.length > 1)) {
+      const id = (l.doors_open ?? []).join(',');
+      if (!cache.has(id)) cache.set(id, hallGeometry(l.doors_open ?? [], 704));
+      const v = verifyRail(l.waypoints, { edge: edgeOf(cache.get(id).geo), lattice: baked.lattice });
+      if (v && v.ok === false) stale++;
+    }
+    ok('rail-704: no leg stale against the map on disk', stale === 0, `${stale} stale`);
+    ok('rail-704 records door 8 as spoken', baked.doors.some(d => d.sector === 8 && d.secret && !d.teleport && !d.lift));
+    const first = bakedCrossing([38, 16], [39, 16], 8, 704);
+    ok('bakedCrossing reads 704\'s own file', Array.isArray(first) && first.at(-1).row === 39 && first.at(-1).col === 16,
+       JSON.stringify(first));
+  }
+  ok('704 leaves its off-line rooms to the router', theirs.offPassage === 'router');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

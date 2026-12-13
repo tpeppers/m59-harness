@@ -1,4 +1,4 @@
-// Walk a surveyed guild hall's doors (714, 713, 703) from their reachable trigger sides.
+// Walk a surveyed guild hall's doors (714, 713, 703, 704) from their reachable trigger sides.
 // The closed-state geometry identifies which section the character occupies;
 // actual movement always uses the live, collision-checked session geometry.
 import { readFileSync } from 'node:fs';
@@ -168,13 +168,57 @@ const DEN_OF_SHADOWS = {
   moat: { belowKod: 497 },
   chestSection: 2, insideSection: 1, booth: false,
 };
+// THE WRYN'S KEEP (704, guildh4.kod), the quality-10 hall off East Jasper (350, south edge exit).
+// Four sections, three doors, and its password door is a RUN OF SEVEN FLOORS.
+//
+//   section 0  the FOYER (viFoyer rows 44-51, cols 21-29, guildh4.kod:55-58). Anchor r50c27 is
+//              viTeleport (:52-53), where a Rescue lands a member. The way out is the south edge.
+//   section 1  the hall proper: the centre corridor (cols 21-28, rows 17-43) and the great hall north
+//              of row 17. Anchor r40c25, just inside the entrance.
+//   section 2  the WEST WING (rows 17-38, cols 8-20), behind WESTDOOR. Anchor r18c16 is viInner_teleport
+//              (:65-66) -- the inner teleport lands in the wing, not the corridor.
+//   section 3  the CHEST ROOM (rows 39-44, cols 12-19) south of the wing, the three chests on row 43:
+//              r43c12, r43c15, r43c18 (CreateStandardObjects, :433-438). Anchor r41c15.
+//   (the EAST WING behind EASTDOOR and the master's / assistant's rooms are off the line, unsurveyed:
+//   `offPassage: 'router'` leaves a journey out of them to the ordinary door chain, which already
+//   worked -- see exitGuildHall in m59-session-walk.mjs.)
+//
+//   door 1     the ENTRANCE, sectors 1+2+3 raised 128 -> 196 one second apart by the piPos2 counter
+//              (OpenEntranceDoor, :172; one ceiling door in m59-ceiling-doors.json, `ids` [1,2,3]), on
+//              the row 43 / row 44 boundary, cols 23-26. Pressed from the foyer on r44c23-26
+//              (plGuild_doors, :96, ghall.kod SomethingTryGo gated on CanEnter) and from inside on
+//              r43c24-25 (:337, gated on ReqLegalEntry). Inward crosses hotplate 1 (row 43) then 2
+//              (row 42) in that order (CreateHotPlates, :447). Open ~6.4 s after the press, shut from
+//              press + 12 s.
+//   door 4     WESTDOOR, a ceiling slab at r29c20 lifted 128 -> 204 for RESET_TIME_LONG 20 s. Pressed on
+//              row 29 at any col < 24 (SomethingTryGo :301): r29c22 from the corridor, r29c19 from the wing.
+//   door 8     STORAGE, the password door: sectors 8..14, a band of floor at 256 (128 over the hall) on
+//              the south edge of row 38, cols 13-16. The owner's password said by a member outside the
+//              foyer (ghall.kod SomeoneSaid; GuildHall4 never sets pbSecretDoorOpen) runs OpenSecretDoor
+//              (:101): `iSectorID = piPos1 + 7`, sectors 8, 9 ... 14 LOWERED to 132 one second apart
+//              (ANIMATE_FLOOR_LIFT at speed 16, 7.75 s each), and RESET_TIME 10 s after the last one
+//              started CloseStorageDoor raises them again one a second from sector 8. So it is a
+//              `secret` door that is a FLOOR run (`ids` [8..14] in m59-ceiling-doors.json): say the word
+//              on r38c16, wait for sector 14's event (6 s) and its fall, step to r39c16 before sector 8
+//              rises at press + 16 s. Back out the same way from r39c16.
+const WRYNS_KEEP = {
+  room: 704, name: "The Wryn's Keep",
+  anchors: [[50,27],[40,25],[18,16],[41,15]],
+  doors: [
+    { sector: 1, inward: [[44,25],[42,25]], outward: [[43,25],[45,25]] },
+    { sector: 4, inward: [[29,22],[29,18]], outward: [[29,19],[29,22]] },
+    { sector: 8, inward: [[38,16],[39,16]], outward: [[39,16],[38,16]], secret: true,
+      sequence_ms: 6000, within_ms: 16000 },
+  ],
+  chestSection: 3, insideSection: 2, booth: false, offPassage: 'router',
+};
 const BOOKMAKERS = {
   room: 714, name: "The Bookmaker's Guild House",
   anchors, doors,
   chestSection: 4, insideSection: 3, booth: true,
 };
-export const HALLS = Object.freeze({ 714: BOOKMAKERS, 713: SLAUGHTERED_COMMAND, 703: DEN_OF_SHADOWS });
-export const SURVEYED_HALLS = Object.freeze([714, 713, 703]);
+export const HALLS = Object.freeze({ 714: BOOKMAKERS, 713: SLAUGHTERED_COMMAND, 703: DEN_OF_SHADOWS, 704: WRYNS_KEEP });
+export const SURVEYED_HALLS = Object.freeze([714, 713, 703, 704]);
 
 /** The surveyed passage of hall `room`, or null. */
 export const hallSurvey = (room) => HALLS[Number(room)] ?? null;
@@ -323,7 +367,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // The hall's geometry is ENUMERABLE — all 32 ceiling states are in substrate/m59-ceiling-doors.json
 // — so the line across an open door is a fact that can be cut in advance. m59-guildrails.mjs cuts
 // it against the state where that one door is up, verifies it with the mover's own trace, and
-// writes substrate/rail-<room>.json (714, 713, 703). This reads it.
+// writes substrate/rail-<room>.json (714, 713, 703, 704). This reads it.
 //
 // IT IS A FALLBACK, NOT A REPLACEMENT. The live geometry is the only thing that knows about
 // BODIES, and a rail knows only about the ceiling — so the live plan still goes first and the rail
@@ -760,9 +804,13 @@ export async function guildPassage(k, destination, isInterrupted) {
       // through the base class's plGuild_doors (713's foyer side, ghall.kod:981).
       const definition = [...plans.on, ...plans.others].find(p => p.sector === door.sector)
         ?? ceilingDoors(room).doors.find(d => d.id === door.sector);
+      // A RUN (704's storage floors 8..14) is open when its LAST sector is: carry the run and its
+      // spacing so waitForDoorOpen waits for sector 14's event, not sector 8's.
       const plan = definition?.to_height != null ? definition : {
         sector: door.sector, from_height: definition?.closed, to_height: definition?.open,
         within_ms: door.within_ms ?? 8000,
+        ...(definition?.ids?.length > 1 ? { sectors: definition.ids } : {}),
+        ...(Number.isFinite(door.sequence_ms) ? { sequence_ms: door.sequence_ms } : {}),
       };
       const opening = await waitForDoorOpen(c, plan, { since, cancelled: isInterrupted,pressedAt });
       if (isInterrupted()) throw new Error('guild passage paused for survival');

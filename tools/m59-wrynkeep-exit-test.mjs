@@ -146,8 +146,9 @@ console.log('\nthe shipped tables');
   const run = ceil?.doors?.find(d => JSON.stringify(d.ids) === '[1,2,3]');
   ok('m59-ceiling-doors.json: 704 carries the entrance as ONE door of three sectors',
      !!run && run.open === 196 && run.closed === 128, JSON.stringify(ceil?.doors?.map(d => d.ids ?? d.id)));
-  ok('and stays a full table (32 states), so "entrance open, inner doors at rest" exists',
-     ceil && !ceil.partial && Object.keys(ceil.states).length === 32 && !!ceil.states['196,128,128,128,128'],
+  // 64 since the storage floor run (sectors 8..14, shut at 256) joined as a sixth door.
+  ok('and stays a full table (64 states), so "entrance open, inner doors at rest" exists',
+     ceil && !ceil.partial && Object.keys(ceil.states).length === 64 && !!ceil.states['196,128,128,128,128,256'],
      ceil && `${Object.keys(ceil.states).length} partial=${ceil.partial}`);
 }
 
