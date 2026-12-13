@@ -103,7 +103,7 @@ import * as exitgap from './m59-exitgap.mjs';
 // there is no cycle here. Checked rather than assumed -- a cycle would leave this in the
 // temporal dead zone and throw only on the branch that calls it.
 import { autopilotIfAny } from './m59-autopilot.mjs';
-import { navigateTo as navigateInRoom } from './m59-navigate.mjs';
+import { navigateTo as navigateInRoom, bridgeTowardExits } from './m59-navigate.mjs';
 import { lapsedWeapon, dedicatedWeapon, alreadyDedicated } from './m59-weapon-magic.mjs';
 import { planLootOnly, newLootOnlyMemory, isBodyArmor, floorAllowList, lootFloorRule, itemAllowed } from './m59-loot-filter.mjs';
 import { WEAPON_SPARES_KEPT, reservePickup, spareLeftWhy, unwieldableLeftWhy } from './m59-weapon-reserve.mjs';
@@ -6230,6 +6230,7 @@ class Session {
     // loop below reports one stable terminal result instead of walking the same boundary
     // again. Nothing here is persisted beyond this journey.
     const exhaustedHops = new Map();
+    const bridgeCrossings = new Map();   // room -> out-and-back bridges crossed this journey
     let retriedDirectBodyBlock = false;
     // ONE DOOR PER JOURNEY. A room that needs its door opened needs it once; a second attempt
     // after the first failed is a five-second cycle spent on the same refusal, which is the
@@ -6912,6 +6913,36 @@ class Session {
           // It did not open. Fall through rather than returning: the candidates are still
           // there to be tried, and a refusal that has never sent a packet at the boundary
           // is not evidence that the boundary is shut.
+        }
+      }
+      // AN OUT-AND-BACK BRIDGE BETWEEN THE BODY AND EVERY CANDIDATE: CROSS IT BEFORE WALKING.
+      //
+      // The branch above knows doors that lead back into this room. Some parts of a room are
+      // joined to the rest only by leaving through a neighbour and coming back by another of its
+      // doors -- the Dragonfly Queen pen in Ko'catan (2135) via the Mad Scientist's hut (2136).
+      // Without this a body in the pen walked at the west edge every three seconds, for hours,
+      // and the journey ended `route_progressing_exits_exhausted` (Pepe, prod 2026-12-10 and
+      // 12-13). `bridgeTowardExits` answers null whenever any candidate is walkable, so this
+      // costs one Map lookup in a room the connector book does not list. Twice per room per
+      // journey at most: a bridge that keeps landing on the wrong side must not become a loop.
+      {
+        const key = Number(here.num);
+        if ((bridgeCrossings.get(key) ?? 0) < 2) {
+          let policy = null;
+          try { policy = autopilotIfAny(this.name)?.policy ?? null; } catch { policy = null; }
+          const bridged = await bridgeTowardExits(this,
+            candidates.map(e => e.stand_on).filter(Boolean).map(p => ({ row: p.row, col: p.col })),
+            { movementGeneration, controlToken, policy });
+          if (bridged) {
+            bridgeCrossings.set(key, (bridgeCrossings.get(key) ?? 0) + 1);
+            log.push({ from: String(nextHop.from), to: nextHop.to_name, via: 'bridge', via_room: bridged.via_room,
+                       toward: bridged.toward ?? null, ok: bridged.crossed === true,
+                       ...(bridged.crossed ? { at: bridged.at ?? null }
+                                           : { reason: bridged.reason ?? null, room: bridged.room ?? null }) });
+            if (bridged.cancelled) return this.cancelledMovement({ log });
+            // A BRIDGE IS NOT A HOP, and one that left us in another room re-plans from there.
+            if (bridged.crossed || bridged.left_room) continue;
+          }
         }
       }
       // A SHUT DOOR BETWEEN THE BODY AND EVERY CANDIDATE: OPEN IT BEFORE WALKING AT THE EXIT.
