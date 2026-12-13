@@ -1200,6 +1200,125 @@
      "headroom_risk": true
     },
     {
+     "sector": 8,
+     "name": "piPos1",
+     "kind": "floor",
+     "heights": [
+      132,
+      256
+     ],
+     "cite_lines": [
+      113,
+      139
+     ],
+     "sequence": "piPos1",
+     "gates": false,
+     "gate_risk": true,
+     "headroom_risk": false
+    },
+    {
+     "sector": 9,
+     "name": "piPos1",
+     "kind": "floor",
+     "heights": [
+      132,
+      256
+     ],
+     "cite_lines": [
+      113,
+      139
+     ],
+     "sequence": "piPos1",
+     "gates": false,
+     "gate_risk": true,
+     "headroom_risk": false
+    },
+    {
+     "sector": 10,
+     "name": "piPos1",
+     "kind": "floor",
+     "heights": [
+      132,
+      256
+     ],
+     "cite_lines": [
+      113,
+      139
+     ],
+     "sequence": "piPos1",
+     "gates": false,
+     "gate_risk": true,
+     "headroom_risk": false
+    },
+    {
+     "sector": 11,
+     "name": "piPos1",
+     "kind": "floor",
+     "heights": [
+      132,
+      256
+     ],
+     "cite_lines": [
+      113,
+      139
+     ],
+     "sequence": "piPos1",
+     "gates": false,
+     "gate_risk": true,
+     "headroom_risk": false
+    },
+    {
+     "sector": 12,
+     "name": "piPos1",
+     "kind": "floor",
+     "heights": [
+      132,
+      256
+     ],
+     "cite_lines": [
+      113,
+      139
+     ],
+     "sequence": "piPos1",
+     "gates": false,
+     "gate_risk": true,
+     "headroom_risk": false
+    },
+    {
+     "sector": 13,
+     "name": "piPos1",
+     "kind": "floor",
+     "heights": [
+      132,
+      256
+     ],
+     "cite_lines": [
+      113,
+      139
+     ],
+     "sequence": "piPos1",
+     "gates": false,
+     "gate_risk": true,
+     "headroom_risk": false
+    },
+    {
+     "sector": 14,
+     "name": "piPos1",
+     "kind": "floor",
+     "heights": [
+      132,
+      256
+     ],
+     "cite_lines": [
+      113,
+      139
+     ],
+     "sequence": "piPos1",
+     "gates": false,
+     "gate_risk": true,
+     "headroom_risk": false
+    },
+    {
      "sector": 1,
      "name": "piPos2",
      "kind": "ceiling",
@@ -1252,6 +1371,31 @@
     }
    ],
    "sequences": [
+    {
+     "property": "piPos1",
+     "via": "iSectorID",
+     "offset": 7,
+     "sectors": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14
+     ],
+     "kind": "floor",
+     "open": 132,
+     "closed": 256,
+     "step_ms": 1000,
+     "step_from": "NEXT_TIME",
+     "hold_ms": 10000,
+     "hold_from": "RESET_TIME",
+     "cite_lines": [
+      113,
+      139
+     ]
+    },
     {
      "property": "piPos2",
      "sectors": [

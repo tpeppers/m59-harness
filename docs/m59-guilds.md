@@ -46,7 +46,7 @@ What changes for the keeper:
   guilds are known, the hall is 714, as it always was.
 - **Chests are worked only in a usable hall.** The keeper works the chests of the hall it
   is standing in only if all of these hold:
-  - its passage is surveyed. 714's, 713's and 703's are (`SURVEYED_HALLS` and the per-hall
+  - its passage is surveyed. 714's, 713's, 703's and 704's are (`SURVEYED_HALLS` and the per-hall
     `HALLS` table in `m59-guild-passage.mjs`), so every other hall is refused by name rather
     than walked with another hall's doors. **713 (the Hall of the Slaughtered Command,
     `guildh13.kod`) is three sections, not five:** foyer (r9c3, where a Rescue lands), hall
@@ -75,6 +75,18 @@ What changes for the keeper:
     masks are in `substrate/m59-ceiling-doors.json` (a `kind: 'floor'` door, opted in by room
     in `m59-ceiling-doorbake.mjs FLOOR_LIFTS`), so the live geometry follows the platforms
     from their sector-height packets (ANIMATE_FLOOR_LIFT, type 4).
+    **704 (the Wryn's Keep, `guildh4.kod`) is four sections and its secret door is a run of seven
+    FLOORS:** foyer (r50c27, viTeleport), hall proper (r40c25, the centre corridor and the great
+    hall), west wing (r18c16, viInner_teleport, which lands in the wing), chest room (r41c15; chests
+    r43c12, r43c15, r43c18). The entrance (sectors 1-3, a ceiling run) is pressed from r44c25 /
+    r43c25; WESTDOOR (sector 4) from r29c22 / r29c19. STORAGE is sectors 8-14, a band of floor at
+    256 on the south edge of row 38 (cols 13-16): the password, said outside the foyer, lowers them
+    to 132 one second apart, and 10 s after the last one starts they rise again from sector 8. So the
+    passage says it on r38c16, waits for sector 14's packet and its fall (~14 s), and steps to
+    r39c16 before ~16 s; out the same way from r39c16. **Not walked live yet:** by the kod's numbers
+    the window between the last floor down and the first rising is about 2 s. The east wing and the
+    master's / assistant's rooms are off the line; a journey out of them is left to the ordinary
+    door chain (`offPassage: 'router'`).
   - its owner is our guild or an ally.
   - the character's rank is at least sir (`hallHere()`).
 - **Hall passwords are kept per hall room.** The door checks the *owner's* password

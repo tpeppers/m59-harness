@@ -998,7 +998,7 @@ through a nested shelter order.
   still section 4; from r11c4 the doors are worked 3, 53, 55, 59; and a crossing that stops in
   the doorway throws `guild door 3 could not be crossed` rather than reporting success and
   failing at door 53's trigger (Camilla, prod 2026-10-01).
-- `m59-ceiling-doors-test.mjs` (21): the halls' ceiling doors and `guildPassage`. Live ceiling packets
+- `m59-ceiling-doors-test.mjs` (24): the halls' ceiling doors and `guildPassage`. Live ceiling packets
   open and shut the mover's geometry; a seated body on a trigger stands and leaves; a press the server
   refuses throws `... refused 3 of 3 presses as "unable to go anywhere" (body at r18c10, trigger r18c10,
   seated:false, 1 bodies within 2 sq; ledger dp-...)` and leaves one `door_press_refused` row per press
@@ -1016,7 +1016,12 @@ through a nested shelter order.
   up, and a ceiling packet at the same height is not this door; the timing helpers; from the foyer to
   the chests and back on a fake server clock -- one press at ENTRANCE each way, the word said exactly
   twice per crossing (board, rise, span, say, alight) and never a refused step; an ignored saying is
-  waited out and said again; a body found on the bridge rides it off.
+  waited out and said again; a body found on the bridge rides it off. **704, the fourth hall (3 more):**
+  from the Rescue landing r50c27 to the chests and back on the real bake -- the entrance run (sectors
+  1-3) and WESTDOOR (4) pressed once each way, the password said once each way for the STORAGE floor
+  run (8-14) and never at a pressed door; a storage run that stops at four of seven floors is refused
+  by the wait itself, naming sector 14 (about 40 s of real retry time); every chest and trigger square
+  in its section, and the master's room off the line (-1).
 - `m59-hall-record-test.mjs` (35): `hallWithdraw` reads back and records EVERY chest in the hall
   it is standing in, once, after the stash/deposit and the draws -- so `wants: []` with nothing to
   put is a pure read-and-record errand. 713's four chests land in `chests/713/<square>.json` under

@@ -5,7 +5,7 @@
 //   node tools/m59-guildrails.mjs show            # what is baked, leg by leg
 //   node tools/m59-guildrails.mjs check           # re-verify the baked lines against the map
 //   node tools/m59-guildrails.mjs probe r4c28 r2c28 --door 59   # one pair, one door state
-//   ... --room 713                                # any of the above for another surveyed hall (713, 703)
+//   ... --room 713                                # any of the above for another surveyed hall (713, 703, 704)
 //
 // 714 (the Bookmaker's Guild House) is the default and was the only hall for a year; 713 (the Hall
 // of the Slaughtered Command) is the second. A hall's SPOKEN WALL (713's door 5, a password
@@ -119,6 +119,18 @@ export const HALL_TABLES = Object.freeze({
          moat: { belowKod: 497 },
          exit: [5, 1], chests: [[26, 9], [29, 9]],
          exitNote: 'the foyer\'s `go` exit to the Lake of Jala\'s Song (568)' },
+  // THE WRYN'S KEEP (704, guildh4.kod), restated from m59-guild-passage.mjs and checked against it.
+  // Door 1 is the entrance's ceiling run (sectors 1-3), door 4 WESTDOOR, door 8 the storage FLOOR run
+  // (sectors 8-14, lowered by the password). Exit r51c27 is on the foyer's south edge (LEAVE_SOUTH to
+  // 350); the chests are where CreateStandardObjects puts them (guildh4.kod:433-438).
+  704: { anchors: [[50, 27], [40, 25], [18, 16], [41, 15]],
+         doors: [
+           { sector: 1, inward: [[44, 25], [42, 25]], outward: [[43, 25], [45, 25]] },
+           { sector: 4, inward: [[29, 22], [29, 18]], outward: [[29, 19], [29, 22]] },
+           { sector: 8, inward: [[38, 16], [39, 16]], outward: [[39, 16], [38, 16]], secret: true },
+         ],
+         exit: [51, 27], chests: [[43, 12], [43, 15], [43, 18]],
+         exitNote: 'the foyer\'s south edge, to East Jasper (350)' },
 });
 
 /**

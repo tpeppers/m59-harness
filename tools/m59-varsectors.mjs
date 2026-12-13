@@ -320,6 +320,14 @@ export function propertiesInSource(src) {
  * `P = P + 1` and guards `if P > N` (or `>= N`). The sectors are init+1 .. the last value the
  * guard lets through. The close half is any OTHER send whose sector is a local `L = P - K`
  * with the same animation — its height is the shut one. Anything else is not claimed.
+ *
+ * AND THE SAME COUNTER SEEN THROUGH AN OFFSET. The same hall's STORAGE door (the chest room's
+ * password door) is `OpenSecretDoor`: `piPos1 = piPos1 + 1; iSectorID = piPos1 + 7;
+ * #sector=iSectorID`, guarded `if piPos1 > 6`, a FLOOR run 8..14 lowered 256 -> 132 one second
+ * apart; `CloseStorageDoor` raises them again through `#sector=piPos1` itself as the counter
+ * runs on from 8 to 14. So a send through a local `L = P + K` in the counting message is the same
+ * run shifted by K (sectors init+1+K .. last+K), and a closing send may name P directly. Without
+ * this the chest room of 704 stayed a wall in every baked state and no passage could be cut.
  */
 export function counterSectorsInSource(src, { consts = constantsInSource(src) } = {}) {
   const props = propertiesInSource(src);
@@ -347,28 +355,38 @@ export function counterSectorsInSource(src, { consts = constantsInSource(src) } 
   const out = [];
   const seen = new Set();
   for (const s of sends) {
-    const prop = s.raw.toLowerCase();
-    if (/^\d+$/.test(s.raw) || consts.has(s.raw) || !props.has(prop) || seen.has(prop)) continue;
+    if (/^\d+$/.test(s.raw) || consts.has(s.raw)) continue;
     const body = bodyOf(s.at);
     if (!body || !Number.isFinite(s.height)) continue;
-    const P = esc(s.raw);
+    // The counter: the sector name itself, or a local `L = P + K` set in the same message.
+    let prop = s.raw.toLowerCase(), offset = 0, counter = s.raw;
+    if (!props.has(prop)) {
+      const via = new RegExp(`\\b${esc(s.raw)}\\s*=\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\+\\s*(\\d+)\\s*;`, 'i').exec(body.text);
+      if (!via || !props.has(via[1].toLowerCase())) continue;
+      prop = via[1].toLowerCase(); offset = Number(via[2]); counter = via[1];
+    }
+    if (seen.has(prop)) continue;
+    const P = esc(counter);
     if (!new RegExp(`\\b${P}\\s*=\\s*${P}\\s*\\+\\s*1\\b`, 'i').test(body.text)) continue;
     const guard = new RegExp(`\\bif\\s*\\(?\\s*${P}\\s*(>=|>)\\s*(\\d+)`, 'i').exec(body.text);
     if (!guard) continue;
-    const first = props.get(prop) + 1;
-    const last = guard[1] === '>' ? Number(guard[2]) + 1 : Number(guard[2]);
+    const first = props.get(prop) + 1 + offset;
+    const last = (guard[1] === '>' ? Number(guard[2]) + 1 : Number(guard[2])) + offset;
     if (!(last >= first) || last - first > 16) continue;
-    // The shut height: a send through a local derived from this counter, same surface.
+    // The shut height: a send through a local derived from this counter (or the counter itself,
+    // in another message), same surface.
     const closes = sends.filter(o => {
       if (o === s || o.kind !== s.kind || !Number.isFinite(o.height) || o.height === s.height) return false;
       const ob = bodyOf(o.at);
-      return ob && new RegExp(`\\b${esc(o.raw)}\\s*=\\s*${P}\\s*-\\s*\\d+`, 'i').test(ob.text);
+      if (!ob) return false;
+      if (offset && ob !== body && o.raw.toLowerCase() === prop) return true;
+      return new RegExp(`\\b${esc(o.raw)}\\s*=\\s*${P}\\s*-\\s*\\d+`, 'i').test(ob.text);
     });
     const closedHeights = [...new Set(closes.map(o => o.height))];
     const ts = timers(body.text).sort((a, b) => a.ms - b.ms);
     seen.add(prop);
     out.push({
-      property: s.raw,
+      property: counter, ...(offset ? { via: s.raw, offset } : {}),
       sectors: Array.from({ length: last - first + 1 }, (_, i) => first + i),
       kind: s.kind, open: s.height,
       closed: closedHeights.length === 1 ? closedHeights[0] : null,

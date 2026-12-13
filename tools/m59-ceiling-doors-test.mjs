@@ -534,3 +534,93 @@ test('703: a body found standing on the bridge rides it off towards where it is 
   assert.deepEqual([c.self.row, c.self.col], [22, 16]);
   assert.equal(log.filter(x => x === 'say').length, 1, 'already up on the north platform: one saying to come down');
 });
+
+// THE WRYN'S KEEP (704). Same harness, the fourth hall's rules: the ENTRANCE is a run of three
+// ceiling sectors (1, 2, 3 -> 196) pressed from r44c23-26 (plGuild_doors, guildh4.kod:96) or
+// r43c24-25 (:337); WESTDOOR (4 -> 204) is pressed on row 29 at any col < 24 (:301); and the chest
+// room's STORAGE door is a run of seven FLOORS (8..14, 256 -> 132, ANIMATE_FLOOR_LIFT) that the
+// password lowers when said outside the foyer (ghall.kod SomeoneSaid -> OpenSecretDoor, :101). The
+// events arrive at speed 0 here, so no animation is waited; the order and the squares are the test.
+const hall704 = (start, { partialStorage = false } = {}) => {
+  const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url)));
+  attachStepMasks(map);
+  const g = sharedRoomGeometry(map.rooms[704]), observed = new Map(), log = [], notes = [];
+  const c = { self: { ...start }, room: { id: 4704, sectorHeights: observed }, evSeq: 0,
+    events: [], waitFor: async ({ since, match }) => ({
+      events: c.events.filter(e => e.seq > since && (!match || match(e))),
+    }) };
+  const raise = (ids, height, type) => {
+    for (const id of ids) {
+      observed.set(id, { type, height });
+      c.events.push({ kind: 'sector-height', sector: id, room: 4704, height, type, speed: 0, at: Date.now(), seq: ++c.evSeq });
+    }
+    applyCeilingDoors(map, 704, observed);
+  };
+  const inFoyer = ({ row, col }) => row >= 44 && row <= 51 && col >= 21 && col <= 29;
+  c.go = () => {
+    const { row, col } = c.self;
+    if ((row === 44 && col >= 23 && col <= 26) || (row === 43 && (col === 24 || col === 25))) {
+      log.push(1); raise([1, 2, 3], 196, 5);
+    } else if (row === 29 && col < 24) { log.push(4); raise([4], 204, 5); }
+    else throw new Error(`invalid GO trigger r${row}c${col}`);
+  };
+  const k = { note: (what, facts) => notes.push({ what, ...facts }), sayHallPassword: async () => {
+      log.push('say');
+      // Only a member OUTSIDE the foyer is heard (ghall.kod:966); a partial run stops at sector 11.
+      if (!inFoyer(c.self)) raise(partialStorage ? [8, 9, 10, 11] : [8, 9, 10, 11, 12, 13, 14], 132, 4);
+      return { ok: true };
+    },
+    s: { need: () => c, world: { geometry: g, room: { num: 704 } }, pacer: { submit: async (_kind, fn) => fn() },
+      async step(col, row, options) {
+        assert.equal(options.confirm, true);
+        assert.ok(Math.max(Math.abs(row - c.self.row), Math.abs(col - c.self.col)) <= 1);
+        if (!g.moverStepLands(c.self.row, c.self.col, row, col)) return { moved: false, reason: 'the mover refused the step' };
+        c.self = { row, col }; return { moved: true };
+      },
+      async walkTo(col, row) {
+        observed.clear(); applyCeilingDoors(map, 704, observed);
+        const path = g.path(c.self.row, c.self.col, row, col);
+        assert.ok(path.found, `closed path r${c.self.row}c${c.self.col} -> r${row}c${col}`);
+        let previous = c.self;
+        for (const next of path.steps) {
+          assert.ok(g.moverStepLands(previous.row, previous.col, next.row, next.col),
+            `route planner's goal exception cannot certify landing r${next.row}c${next.col}`);
+          previous = next;
+        }
+        c.self = { row, col };
+      } } };
+  return { c, k, log, notes, g, map, observed };
+};
+test('704: from the Rescue landing in the foyer to the chests and back out, on the real bake', async () => {
+  const { c, k, log, g } = hall704({ row: 50, col: 27 });        // viTeleport, guildh4.kod:52-53
+  assert.equal(guildSection(50, 27, 704), 0, 'the Rescue landing is the foyer');
+  assert.equal(g.path(38, 16, 41, 15).found, false, 'the chest room is sealed while the storage floors stand at 256');
+  await guildPassage(k, 3, () => false);
+  assert.equal(guildSection(c.self.row, c.self.col, 704), 3);
+  assert.deepEqual([c.self.row, c.self.col], [39, 16], 'across the storage band onto r39c16');
+  await guildPassage(k, 0, () => false);
+  assert.equal(guildSection(c.self.row, c.self.col, 704), 0);
+  // The entrance and WESTDOOR pressed once each way; the word said once each way, never at a pressed door.
+  assert.deepEqual(log, [1, 4, 'say', 'say', 4, 1]);
+});
+test('704: the storage door is open only when its LAST floor is down, not its first', async () => {
+  const { k, log, notes } = hall704({ row: 38, col: 16 }, { partialStorage: true });
+  await assert.rejects(guildPassage(k, 3, () => false), /guild door 8 could not be crossed/);
+  assert.equal(log.filter(x => x === 'say').length, 3, 'three sayings, none of them crossed on four of seven floors');
+  // The wait itself refuses, naming the last floor: waiting on sector 8's event would call the door
+  // open six seconds before sector 14 has even been asked to move.
+  const waits = notes.filter(n => n.what === 'guild door opening not verified');
+  assert.equal(waits.length, 3, JSON.stringify(notes.map(n => n.what)));
+  assert.ok(waits.every(n => /sector 14, the last of 8\+9\+10\+11\+12\+13\+14/.test(n.reason)), waits[0]?.reason);
+});
+test('704: the sections are where the kod puts the rooms, and the chests are all on the chest side', () => {
+  for (const [r, col] of [[43, 12], [43, 15], [43, 18], [41, 15], [39, 16]])
+    assert.equal(guildSection(r, col, 704), 3, `r${r}c${col}`);
+  for (const [r, col] of [[18, 16], [38, 16], [29, 19], [29, 18], [33, 12]])
+    assert.equal(guildSection(r, col, 704), 2, `r${r}c${col}`);
+  for (const [r, col] of [[40, 25], [43, 25], [42, 25], [29, 22], [10, 25]])
+    assert.equal(guildSection(r, col, 704), 1, `r${r}c${col}`);
+  for (const [r, col] of [[50, 27], [44, 25], [45, 25], [51, 27]])
+    assert.equal(guildSection(r, col, 704), 0, `r${r}c${col}`);
+  assert.equal(guildSection(37, 33, 704), -1, 'the master\'s room is off the surveyed line');
+});
