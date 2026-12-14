@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-import { outOfReach, reachableTeacher, stageBarrier } from './m59-learners.mjs';
+import { plannedAbilityRow, stageBarrier } from './m59-learners.mjs';
+import { loadLearnQuestRecord, questExclusiveAbilities, questsDoneInQuestbook, loadQuestbookRuns, questDoneJudge,
+         gateTeachers, questGateBlocker } from './m59-learn-quests.mjs';
+import { bookDir as questbookDir } from './m59-questbook.mjs';
 import { visibleIntellectModifiers, resolveBaseIntellect, loadRecord as loadBaseIntellect, noteObservation as noteBaseIntellect } from './m59-base-intellect.mjs';
 import { isVaultmanName, vaultsSaid, isBankerLine } from './m59-vaults.mjs';
 import {renderArrivals} from './m59-arrivals-page.mjs';
@@ -875,7 +878,9 @@ function taughtAbility(name, kind = null) {
         teachers: [],
       });
       const answer = seen.get(key);
-      if (merchant.room != null) answer.teachers.push({ name: merchant.name, room: merchant.room });
+      // The teacher's own quest gate rides along: see m59-learn-quests.mjs.
+      if (merchant.room != null) answer.teachers.push({ name: merchant.name, room: merchant.room,
+        ...(row.learn_quest ? { learn_quest: row.learn_quest } : {}) });
     }
   }
   return seen.size === 1 ? [...seen.values()][0] : null;
@@ -889,12 +894,12 @@ function taughtAbility(name, kind = null) {
 // asks learningView directly so a purchase is never decided on a stale view.
 const LEARNING_VIEW_TTL_MS = 60_000;
 const learningViewCache = new Map();
-function learningViewCached(c) {
+function learningViewCached(c, agent = null) {
   const name = c?.me?.name;
-  if (!name) return learningView(c);
+  if (!name) return learningView(c, agent);
   const hit = learningViewCache.get(name);
   if (hit && Date.now() - hit.at < LEARNING_VIEW_TTL_MS) return hit.view;
-  const view = learningView(c);
+  const view = learningView(c, agent);
   learningViewCache.set(name, { at: Date.now(), view });
   return view;
 }
@@ -933,9 +938,30 @@ function learnIntellect(c) {
   return resolveBaseIntellect({ shown, modifiers, record: loadBaseIntellect(character) });
 }
 
-function learningView(c) {
+// WHICH TEACHERS' OWN QUESTS THIS CHARACTER HAS DONE (m59-learn-quests.mjs). Absent evidence a gate is
+// closed. The questbook is read at most once a minute; the exclusive-ability table once per catalogue.
+let questExclusive = null;
+const QUESTBOOK = { at: 0, runs: [] };
+function learnQuestJudge(c, agent, known) {
+  questExclusive ??= questExclusiveAbilities(merchantCatalogue?.merchants ?? []);
+  if (Date.now() - QUESTBOOK.at > 60_000) {
+    QUESTBOOK.at = Date.now();
+    try { QUESTBOOK.runs = loadQuestbookRuns(questbookDir(FLEET || 'default')); } catch { QUESTBOOK.runs = []; }
+  }
+  const character = c?.me?.name ?? null;
+  let since = null;
+  try { since = Number(abilities.loadBook(character)?.first_seen) || null; } catch { since = null; }
+  return questDoneJudge({
+    record: loadLearnQuestRecord(character),
+    questbook: agent ? questsDoneInQuestbook(QUESTBOOK.runs, { agent, since }) : new Map(),
+    known, exclusive: questExclusive,
+  });
+}
+
+function learningView(c, agent = null) {
   if (!learningCatalogue || !c?.me?.name) return null;
   const known = cachedLearningRows(c);
+  const questDone = learnQuestJudge(c, agent, known);
   const plan = loadoutFor(c.me.name)?.plan ?? null;
   const base = learnIntellect(c);
   const args = {
@@ -957,6 +983,21 @@ function learningView(c) {
     }
   }
   const result = RemainingRequiredToLearnNewSkills({ ...args, kind: 'both' });
+  // THE TRACK FLAG OBEYS THE SAME GATE. "Kraanan 3 ready" is false when every ability PlayerCanLearn would allow
+  // there is taught only by a priestess whose disciple quest this character has not done.
+  if (progress.ready_to_learn === true && progress.next_level != null) {
+    const allowed = result.candidates.filter(r => r.can_learn === true && Number(r.level) === progress.next_level &&
+      (progress.target === 'weaponcraft' ? r.kind === 'skill'
+        : r.kind === 'spell' && learningName(r.school) === learningName(progress.target)));
+    const gated = allowed.map(r => ({ r, t: taughtAbility(r.name, r.kind)?.teachers ?? [] }))
+      .map(({ r, t }) => ({ r, t, g: gateTeachers(t, questDone) }));
+    if (gated.length && gated.every(x => x.t.length && !x.g.open.length)) {
+      progress.ready_to_learn = false;
+      progress.ready_blocked_by_quest = true;
+      progress.note = `PlayerCanLearn allows ${gated.map(x => x.r.name).join(', ')}, but ` +
+        questGateBlocker(gated[0].g.closed);
+    }
+  }
   const byName = new Map(result.candidates.map(row =>
     [`${row.kind}:${learningName(row.name)}`, row]));
   // Skills are explicit ticks in plan.abilities. Spells are planned by school level,
@@ -968,19 +1009,9 @@ function learningView(c) {
     const matches = kinds.map(kind => byName.get(`${kind}:${learningName(entry.name)}`)).filter(Boolean);
     const row = matches.length === 1 ? matches[0] : null;
     const teacher = row ? taughtAbility(row.name, row.kind) : null;
-    const teachers = teacher?.teachers ?? [];
-    return {
-      order, name: entry.name, kind: row?.kind ?? entry.kind ?? null,
-      queue_stage: entry.queue_stage ?? order,
-      level: row?.level ?? entry.level ?? null,
-      remaining_required: row?.remaining_required ?? null,
-      expected_buyable: row?.can_learn === true && !!teacher && teacher.teachers.length > 0,
-      price: teacher?.price ?? (row?.level ? 250 * (2 ** Number(row.level)) : null),
-      teacher: reachableTeacher(teachers),
-      out_of_reach: outOfReach(row, teachers) ?? undefined,
-      blocked_by: row?.blocked_by ?? (!row ? ['already known or absent from the learning catalogue']
-        : !teacher ? ['no teacher in the merchant catalogue'] : undefined),
-    };
+    // PlayerCanLearn is necessary, not sufficient: a teacher behind his own quest offers nothing until it is done
+    // (Quintor and scimitar wielding, 2026-12-13). See plannedAbilityRow (m59-learners.mjs).
+    return plannedAbilityRow({ entry, order, row, teacher, questDone });
   });
   // THE FIRST UNFINISHED QUEUE STAGE IS A BARRIER. A later-level ability may become
   // buyable after only part of the preceding level is trained; selecting it here would
@@ -16280,7 +16311,7 @@ const TOOLS = [
                          reason: `could not refresh advancement: ${error.message}` });
           continue;
         }
-        const view = learningView(c), next = view?.planned?.next;
+        const view = learningView(c, agent), next = view?.planned?.next;
         // BEFORE ANYTHING IS SPENT. `expected_buyable` is the SERVER's willingness to offer
         // it; this is our record of having already paid for it once and got nothing.
         const burnt = next?.name ? learningRefusals.get(learnKey(agent, next.name)) : null;
@@ -20011,7 +20042,7 @@ const TOOLS = [
           })(),
           // The same target and PlayerCanLearn arithmetic the planner uses. Cache-only:
           // a fleet-page refresh must not turn into 21 game-server reads.
-          learning: learningViewCached(c),
+          learning: learningViewCached(c, name),
           // THE ABILITY BEHIND EACH SKILL, because a fleet-scope decision cannot ask for it.
           //
           // `progress` is fetched per-agent and only for CHARACTER rules, so anything

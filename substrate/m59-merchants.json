@@ -41,7 +41,14 @@
      "spell": "truth",
      "constant": "SID_TRUTH",
      "level": 1,
-     "price": 500
+     "price": 500,
+     "learn_quest": {
+      "quest": "QST_ID_TRUTH_SPELL",
+      "id": 16,
+      "declared_by": "Minstrel",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/wanderer/minstrel.kod:94"
+     }
     },
     {
      "num": 179,
@@ -50,7 +57,14 @@
      "spell": "mirth",
      "constant": "SID_MIRTH",
      "level": 1,
-     "price": 500
+     "price": 500,
+     "learn_quest": {
+      "quest": "QST_ID_TRUTH_SPELL",
+      "id": 16,
+      "declared_by": "Minstrel",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/wanderer/minstrel.kod:94"
+     }
     },
     {
      "num": 180,
@@ -59,7 +73,14 @@
      "spell": "melancholy",
      "constant": "SID_MELANCHOLY",
      "level": 1,
-     "price": 500
+     "price": 500,
+     "learn_quest": {
+      "quest": "QST_ID_TRUTH_SPELL",
+      "id": 16,
+      "declared_by": "Minstrel",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/wanderer/minstrel.kod:94"
+     }
     },
     {
      "num": 120,
@@ -168,7 +189,14 @@
      "spell": "spore burst",
      "constant": "SID_SPORE_BURST",
      "level": 6,
-     "price": 16000
+     "price": 16000,
+     "learn_quest": {
+      "quest": "QST_ID_SPOREBURST_LEARN",
+      "id": 31,
+      "declared_by": "DarkWizard",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/wanderer/dkwizard.kod:125"
+     }
     },
     {
      "num": 85,
@@ -177,7 +205,14 @@
      "spell": "curse weapon",
      "constant": "SID_CURSE_WEAPON",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_SPOREBURST_LEARN",
+      "id": 31,
+      "declared_by": "DarkWizard",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/wanderer/dkwizard.kod:125"
+     }
     },
     {
      "num": 111,
@@ -675,7 +710,14 @@
      "spell": "enfeeble",
      "constant": "SID_ENFEEBLE",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 47,
@@ -684,7 +726,14 @@
      "spell": "hold",
      "constant": "SID_HOLD",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 73,
@@ -693,7 +742,14 @@
      "spell": "nodeburst",
      "constant": "SID_NODEBURST",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 55,
@@ -702,7 +758,14 @@
      "spell": "swap",
      "constant": "SID_SWAP",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 49,
@@ -711,7 +774,14 @@
      "spell": "defile",
      "constant": "SID_DEFILE",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 51,
@@ -720,7 +790,14 @@
      "spell": "invisibility",
      "constant": "SID_INVISIBILITY",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 152,
@@ -738,7 +815,14 @@
      "spell": "poison fog",
      "constant": "SID_POISON_FOG",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 173,
@@ -747,7 +831,14 @@
      "spell": "profane resonance",
      "constant": "SID_PROFANE_RESONANCE",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_QOR_DISCIPLE",
+      "id": 4,
+      "declared_by": "QorPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     }
    ],
    "buying_rule": null,
@@ -798,7 +889,14 @@
      "spell": "night vision",
      "constant": "SID_NIGHT_VISION",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 56,
@@ -825,7 +923,14 @@
      "spell": "discordance",
      "constant": "SID_DISCORDANCE",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 68,
@@ -834,7 +939,14 @@
      "spell": "mana bomb",
      "constant": "SID_MANA_BOMB",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 52,
@@ -843,7 +955,14 @@
      "spell": "anti-magic aura",
      "constant": "SID_ANTIMAGIC_AURA",
      "level": 6,
-     "price": 16000
+     "price": 16000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 39,
@@ -852,7 +971,14 @@
      "spell": "killing fields",
      "constant": "SID_KILLING_FIELDS",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 54,
@@ -861,7 +987,14 @@
      "spell": "resist magic",
      "constant": "SID_RESIST_MAGIC",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 74,
@@ -870,7 +1003,14 @@
      "spell": "armor of Gort",
      "constant": "SID_ARMOR_OF_GORT",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 162,
@@ -879,7 +1019,14 @@
      "spell": "eagle eyes",
      "constant": "SID_EAGLE_EYES",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_KRAANAN_DISCIPLE",
+      "id": 2,
+      "declared_by": "KraananPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 158,
@@ -1326,7 +1473,14 @@
      "spell": "cure disease",
      "constant": "SID_CURE_DISEASE",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 7,
@@ -1335,7 +1489,14 @@
      "spell": "rescue",
      "constant": "SID_RESCUE",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 44,
@@ -1344,7 +1505,14 @@
      "spell": "mark of dishonor",
      "constant": "SID_MARK_OF_DISHONOR",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 72,
@@ -1353,7 +1521,14 @@
      "spell": "purify",
      "constant": "SID_PURIFY",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 27,
@@ -1362,7 +1537,14 @@
      "spell": "forces of light",
      "constant": "SID_FORCES_OF_LIGHT",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 42,
@@ -1371,7 +1553,14 @@
      "spell": "major heal",
      "constant": "SID_MAJOR_HEAL",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 50,
@@ -1380,7 +1569,14 @@
      "spell": "umbrella",
      "constant": "SID_UMBRELLA",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 100,
@@ -1389,7 +1585,14 @@
      "spell": "spiritual hammer",
      "constant": "SID_SPIRITUAL_HAMMER",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 110,
@@ -1398,7 +1601,14 @@
      "spell": "portal of life",
      "constant": "SID_PORTAL_OF_LIFE",
      "level": 6,
-     "price": 16000
+     "price": 16000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 132,
@@ -1416,7 +1626,14 @@
      "spell": "final rites",
      "constant": "SID_FINAL_RITES",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 148,
@@ -1452,7 +1669,14 @@
      "spell": "dazzle",
      "constant": "SID_DAZZLE",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 172,
@@ -1461,7 +1685,14 @@
      "spell": "sacred resonance",
      "constant": "SID_SACRED_RESONANCE",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_SHALILLE_DISCIPLE",
+      "id": 1,
+      "declared_by": "ShalillePriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     }
    ],
    "buying_rule": null,
@@ -1503,7 +1734,14 @@
      "spell": "winds",
      "constant": "SID_WINDS",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 29,
@@ -1530,7 +1768,14 @@
      "spell": "resist shock",
      "constant": "SID_RESIST_SHOCK",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 20,
@@ -1557,7 +1802,14 @@
      "spell": "mana focus",
      "constant": "SID_MANA_FOCUS",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 58,
@@ -1566,7 +1818,14 @@
      "spell": "brittle",
      "constant": "SID_BRITTLE",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 5,
@@ -1575,7 +1834,14 @@
      "spell": "fireball",
      "constant": "SID_FIREBALL",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 14,
@@ -1584,7 +1850,14 @@
      "spell": "earthquake",
      "constant": "SID_EARTHQUAKE",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 57,
@@ -1593,7 +1866,14 @@
      "spell": "shatter",
      "constant": "SID_SHATTER",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 75,
@@ -1602,7 +1882,14 @@
      "spell": "sandstorm",
      "constant": "SID_SANDSTORM",
      "level": 5,
-     "price": 8000
+     "price": 8000,
+     "learn_quest": {
+      "quest": "QST_ID_FAREN_DISCIPLE",
+      "id": 3,
+      "declared_by": "FarenPriestess",
+      "rule": "level_above",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/temples.kod:52"
+     }
     },
     {
      "num": 150,
@@ -2762,7 +3049,14 @@
      "spell": "heat",
      "constant": "SID_HEAT",
      "level": 3,
-     "price": 2000
+     "price": 2000,
+     "learn_quest": {
+      "quest": "QST_ID_FADE_SPELL",
+      "id": 7,
+      "declared_by": "BarloqueApothecary",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/barlqtwn/bqapoth.kod:115"
+     }
     },
     {
      "num": 65,
@@ -2771,7 +3065,14 @@
      "spell": "fade",
      "constant": "SID_FADE",
      "level": 2,
-     "price": 1000
+     "price": 1000,
+     "learn_quest": {
+      "quest": "QST_ID_FADE_SPELL",
+      "id": 7,
+      "declared_by": "BarloqueApothecary",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/barlqtwn/bqapoth.kod:115"
+     }
     }
    ],
    "buying_rule": {
@@ -3036,7 +3337,14 @@
      "spell": "dement",
      "constant": "SID_DEMENT",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_DEMENTIA_SPELL",
+      "id": 6,
+      "declared_by": "JasperElder",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/jasprtwn/jselder.kod:81"
+     }
     }
    ],
    "buying_rule": null,
@@ -3214,7 +3522,14 @@
      "skill": "scimitar wielding",
      "constant": "SKID_PROFICIENCY_SCIMITAR",
      "level": 4,
-     "price": 4000
+     "price": 4000,
+     "learn_quest": {
+      "quest": "QST_ID_SCIMITAR_PROF",
+      "id": 5,
+      "declared_by": "JasperBlacksmith",
+      "rule": "listed",
+      "source": "kod/object/active/holder/nomoveon/battler/monster/towns/jasprtwn/jssmith.kod:81"
+     }
     }
    ],
    "buying_rule": {
@@ -4196,5 +4511,5 @@
    "also_note": "the same man under another class — same name, same icon. One of these usually stands still."
   }
  ],
- "enrichedAt": "2026-08-07T05:55:01.679Z"
+ "enrichedAt": "2026-12-14T02:32:47.755Z"
 }

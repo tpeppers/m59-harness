@@ -198,8 +198,12 @@ export function RemainingRequiredToLearnNewSkills({
       ? countAt(joined, target, level - 1).sort((a, b) => b.ability - a.ability).slice(0, 3)
       : [];
     const have = level === 1 ? 297 : previous.reduce((sum, r) => sum + r.ability, 0);
-    // GetNumAtLevel counts what EXISTS in the system, not what this character knows.
-    const prevLevelCount = level > 1 ? countAt(catalogued, target, level - 1).length : 0;
+    // GetNumAtLevel counts what EXISTS in the system, not what this character knows: the
+    // plAbility_totals tally AddToAbilityTotals keeps as each ability object is created
+    // (system.kod:1693-1740). An abstract parent ("Weapon proficiency", "Weapon stroke",
+    // "Unarmed Combat", each defaulting to level 1) is never created, so it is not counted.
+    const prevLevelCount = level > 1
+      ? countAt(catalogued.filter(r => r.abstract !== true), target, level - 1).length : 0;
     const cost = canLearn({
       have, trackLevels, school: target.school ?? target.discipline, level,
       intellect, knowOneAtLevel: peers.length > 0, prevLevelCount, constants,

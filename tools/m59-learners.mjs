@@ -48,6 +48,7 @@ import process from 'node:process';
 import { RemainingRequiredToLearnNewSkills, learningConstants } from './m59-loadout.mjs';
 import { loadBook, MAX_HISTORY } from './m59-abilities.mjs';
 import { resolveBaseIntellect, visibleIntellectModifiers, loadRecord as loadBaseIntellect } from './m59-base-intellect.mjs';
+import { gateTeachers, questGateBlocker } from './m59-learn-quests.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -251,4 +252,35 @@ export function stageBarrier(planned = []) {
   if (!live.length) return { activeStage: null, active: [] };
   const activeStage = Math.min(...live.map(r => Number(r.queue_stage) || 0));
   return { activeStage, active: live.filter(r => (Number(r.queue_stage) || 0) === activeStage) };
+}
+
+/** ONE ROW OF THE FLEET ROW'S PLANNED QUEUE (learning.planned.abilities). `entry` is the plan's {name, kind?, level?,
+ *  queue_stage?}, `row` the RemainingRequiredToLearnNewSkills candidate (null when absent), `teacher` the merchant
+ *  catalogue's {name, kind, price, teachers:[{name, room, learn_quest?}]} (null when nobody teaches it), and
+ *  `questDone(gate)` says whether this character has done a teacher's own quest (m59-learn-quests.mjs).
+ *
+ *  `expected_buyable` is "a teacher will OFFER it", which is PlayerCanLearn AND the teacher's CanAddSkill/CanAddSpell
+ *  override: Quintor offers scimitar wielding only after QST_ID_SCIMITAR_PROF (jssmith.kod:81-90), whatever the
+ *  arithmetic says. Only an open teacher is walked to; an ability every teacher of which is closed is out of reach,
+ *  so it does not hold the stage barrier (stageBarrier above). */
+export function plannedAbilityRow({ entry, order = 0, row = null, teacher = null, questDone = () => null }) {
+  const teachers = teacher?.teachers ?? [];
+  const { open, closed } = gateTeachers(teachers, questDone);
+  const questBlock = teachers.length && !open.length ? questGateBlocker(closed) : null;
+  const reachable = open.length ? open : teachers;
+  const base = row?.blocked_by ?? (!row ? ['already known or absent from the learning catalogue']
+    : !teacher ? ['no teacher in the merchant catalogue'] : null);
+  const blocked = base || questBlock ? [...(base ?? []), ...(questBlock ? [questBlock] : [])] : undefined;
+  return {
+    order, name: entry.name, kind: row?.kind ?? entry.kind ?? null,
+    queue_stage: entry.queue_stage ?? order,
+    level: row?.level ?? entry.level ?? null,
+    remaining_required: row?.remaining_required ?? null,
+    expected_buyable: row?.can_learn === true && !!teacher && open.length > 0,
+    price: teacher?.price ?? (row?.level ? 250 * (2 ** Number(row.level)) : null),
+    teacher: reachableTeacher(reachable),
+    out_of_reach: outOfReach(row, reachable) ?? questBlock ?? undefined,
+    ...(closed.length ? { learn_quest: closed.map(t => ({ teacher: t.name, room: t.room, ...t.learn_quest })) } : {}),
+    blocked_by: blocked,
+  };
 }

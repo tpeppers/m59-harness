@@ -52,6 +52,7 @@ node_modules/
 # same reason the roster and the post-mortems are not here.
 /substrate/abilities/
 /substrate/base-intellect/
+/substrate/learn-quests/
 # A BASELINE IS A MEASUREMENT OF ONE FLEET, NOT A FIXTURE. Each row carries a character
 # name, an account handle and that character's skill levels on the day it was captured,
 # which is the roster in a different shape — and on this server the short handles are the

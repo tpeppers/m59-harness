@@ -1951,6 +1951,12 @@ the records it describes.
   while base intellect is unconfirmed; intellectToLearn finds the threshold and calls a shortcut or a
   level-1 ability no measurement; a refusal caps the record, a purchase floors it, newer evidence
   wins a contradiction; the book round-trips in a scratch directory) and
+  `node tools/m59-learn-quests-test.mjs` (39 - "expected buyable" means a teacher will OFFER it:
+  Camilla, Robin and Kermit's 2026-12-13 scimitar refusals are PlayerCanLearn SUCCESS at its
+  shortcut but Quintor's own CanAddSkill wants QST_ID_SCIMITAR_PROF (jssmith.kod:81), so the row is
+  not buyable and out of reach until evidence opens it; gates read from source onto the catalogue,
+  every sold skill is one school, GetNumAtLevel skips abstract parents, Kermit's hammer wielding
+  purchase stays buyable, and known-ability / questbook / record evidence opens a gate) and
   `node tools/m59-coordination-test.mjs` (25 — what the fleet is short of, who is near
   enough to be handed it, and how far a courier walks: that a loadout shortfall of any kind
   reaches the board with its quantity, that the neighbourhood is polled nearest-first, and

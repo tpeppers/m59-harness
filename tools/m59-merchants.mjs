@@ -185,6 +185,66 @@ class ClassMap extends Map {
   has(k) { return super.has(k) || this.#ci.has(String(k).toLowerCase()); }
 }
 
+// A TEACHER WHO WILL NOT OFFER WHAT PlayerCanLearn ALLOWS. The offer list a teacher builds is
+// filtered per buyer by `CanAddSkill` / `CanAddSpell` (monster.kod:4840-4870), and the base
+// versions are nothing but PlayerCanLearn (monster.kod:4429-4452). A handful of teachers
+// override them to add `AND NOT HasDoneLearnQuest(who)` — the teacher's own one-time quest
+// (`viQuestID`, monster.kod:4455-4473) — and then the ability is simply absent from the list:
+//
+//   Quintor (jssmith.kod:81-90)        scimitar wielding, behind QST_ID_SCIMITAR_PROF
+//   the temple priestesses (temples.kod:52-73)  every spell above level 2, behind the disciple quest
+//   Jasper elder, Barloque apothecary, minstrel, dark wizard (via SpecialTeachChecks)
+//
+// 2026-12-13: Camilla, Robin and Kermit were all flagged `expected_buyable` for scimitar
+// wielding — correctly by the arithmetic (each knows parry, another level-4 fencing skill, so
+// PlayerCanLearn returns SUCCESS at its "knows one at this level, level > 2" shortcut,
+// player.kod:10625-10640) — and Quintor offered it to none of them. So the gate is read out of
+// the source here, as data: which abilities it covers (a listed constant, or every spell above
+// a level), and the class that declares it. `viQuestID` is resolved separately through the
+// parent chain by the caller, because the temples declare the gate once and the quest per
+// subclass, and a quest id of 0 opens the gate (Riija's monk).
+function methodBody(text, name) {
+  const i = text.search(new RegExp(`^ {3}${name}\\(`, 'm'));
+  if (i < 0) return null;
+  const rest = text.slice(i);
+  const end = /\r?\n {3}\}\r?\n/.exec(rest);
+  return { at: i, body: end ? rest.slice(0, end.index + end[0].length) : rest.slice(0, 2000) };
+}
+
+export function teachGateFromSource(text, file = null) {
+  const src = String(text ?? '');
+  const lineOf = at => src.slice(0, at).split('\n').length;
+  const out = {};
+  for (const [kind, method] of [['skill', 'CanAddSkill'], ['spell', 'CanAddSpell']]) {
+    const m = methodBody(src, method);
+    if (!m) continue;
+    // The dark wizard (and the council) keep the condition in a helper the override calls.
+    const parts = [m];
+    if (/@SpecialTeachChecks\b/.test(m.body)) {
+      const helper = methodBody(src, 'SpecialTeachChecks');
+      if (helper) parts.push(helper);
+    }
+    for (const part of parts) {
+      const q = part.body.indexOf('HasDoneLearnQuest');
+      if (q < 0) continue;
+      // The condition is the `if` the quest test belongs to: from its `if` to the test.
+      const ifs = [...part.body.slice(0, q).matchAll(/\bif\b/gi)];
+      const cond = part.body.slice(ifs.length ? ifs[ifs.length - 1].index : 0, q);
+      const constants = [...new Set([...cond.matchAll(/\bnum\s*=\s*((?:SID|SKID)_\w+)/gi)]
+        .map(x => x[1].toUpperCase()))];
+      const above = /@GetLevel\)\s*>\s*(\d+)/i.exec(cond);
+      out[kind] = {
+        rule: constants.length ? 'listed' : above ? 'level_above' : 'all',
+        ...(constants.length ? { constants } : {}),
+        ...(above && !constants.length ? { level_above: Number(above[1]) } : {}),
+        source: `${file ?? '?'}:${lineOf(part.at)}`,
+      };
+      break;
+    }
+  }
+  return out;
+}
+
 // Read every class once: who it is, what it descends from, what it sells and teaches,
 // where it walks, and the rule it buys by.
 export function readSourceClasses(root = M59_ROOT) {
@@ -251,6 +311,9 @@ export function readSourceClasses(root = M59_ROOT) {
         // running world gives quantities, the source gives the roster.
         stocks: [...new Set([...text.matchAll(/Create\(&(\w+)/g)].map(m => m[1]))],
         ...forSaleFromSource(text),
+        // Declared-or-null, like vbSellFromInventory: both are inherited. See teachGateFromSource.
+        learnQuestDeclared: /^\s*viQuestID\s*=\s*(\w+)/m.exec(text)?.[1] ?? null,
+        teachGate: teachGateFromSource(text, file),
         destinations: dests,
         objectDesired: desired,
       });
@@ -301,6 +364,28 @@ export function sellsFromInventory(classes, cls, limit = 24) {
   return { finite: null, from: null, max_for_sale: null };
 }
 
+// WHICH QUEST, IF ANY, THIS TEACHER WANTS BEFORE OFFERING THIS ABILITY. The gate and the quest
+// id are both inherited and resolved separately: Temples declares the level-above-2 gate and
+// `viQuestID = 0`, each priestess declares her own quest, and the Riija monk's 0 keeps the gate
+// open (HasDoneLearnQuest answers TRUE for 0, monster.kod:4466). Null when nothing gates it.
+export function learnQuestGate(classes, cls, teach, quests = new Map(), limit = 24) {
+  const kind = teach?.kind;
+  if (kind !== 'skill' && kind !== 'spell') return null;
+  let gate = null, quest = null, by = null;
+  for (let c = cls, i = 0; c && i < limit && (!gate || quest === null); i++) {
+    const node = classes.get(c);
+    if (!node) break;
+    if (!gate && node.teachGate?.[kind]) gate = node.teachGate[kind];
+    if (quest === null && node.learnQuestDeclared != null) { quest = node.learnQuestDeclared; by = node.cls; }
+    c = node.parent;
+  }
+  if (!gate || quest == null || quest === '0') return null;
+  if (gate.rule === 'listed' && !gate.constants.includes(String(teach.constant ?? '').toUpperCase())) return null;
+  if (gate.rule === 'level_above' && !(Number(teach.level) > gate.level_above)) return null;
+  return { quest: String(quest).toUpperCase(), id: quests.get(String(quest).toUpperCase()) ?? null,
+           declared_by: by, rule: gate.rule, source: gate.source };
+}
+
 // Does this class descend from Wanderer? A wanderer's recorded room is where he was
 // STANDING, which for him is a rumour with a timestamp rather than an address.
 export function descendsFrom(classes, cls, ancestor, limit = 24) {
@@ -316,13 +401,14 @@ export function descendsFrom(classes, cls, ancestor, limit = 24) {
 // blakston.khd is the one place that turns a constant into a number, for room ids and
 // for ability ids alike.
 export function readConstants(root = M59_ROOT) {
-  const rooms = new Map(), abilities = new Map();
+  const rooms = new Map(), abilities = new Map(), quests = new Map();
   let khd = '';
-  try { khd = fs.readFileSync(path.join(root, 'kod/include/blakston.khd'), 'utf8'); } catch { return { rooms, abilities }; }
+  try { khd = fs.readFileSync(path.join(root, 'kod/include/blakston.khd'), 'utf8'); } catch { return { rooms, abilities, quests }; }
+  for (const m of khd.matchAll(/^\s*(QST_ID_\w+)\s*=\s*(\d+)/gim)) quests.set(m[1].toUpperCase(), Number(m[2]));
   for (const m of khd.matchAll(/^\s*(RID_\w+)\s*=\s*(\d+)/gim)) rooms.set(m[1].toUpperCase(), Number(m[2]));
   for (const m of khd.matchAll(/^\s*(SID|SKID)_(\w+)\s*=\s*(\d+)/gim))
     abilities.set(`${m[1]}_${m[2]}`.toUpperCase(), Number(m[3]));
-  return { rooms, abilities };
+  return { rooms, abilities, quests };
 }
 
 // WHAT A SKILL OR SPELL COSTS, which is a function of its LEVEL and nothing else —
@@ -408,7 +494,7 @@ async function readForSale(listId) {
 // filtered per BUYER anyway, so acting on a lead costs one look at a shop list.
 export function enrichCatalogue(data, { root = M59_ROOT } = {}) {
   const classes = readSourceClasses(root);
-  const { rooms: RID, abilities: CONST } = readConstants(root);
+  const { rooms: RID, abilities: CONST, quests: QST } = readConstants(root);
   const levels = readAbilityLevels(root);
 
   const skillByNum = new Map(), spellByNum = new Map();
@@ -491,6 +577,12 @@ export function enrichCatalogue(data, { root = M59_ROOT } = {}) {
       }
     }
     m.teaches = [...byNum.values()];
+    // THE TEACHER'S OWN QUEST, per ability it covers. See teachGateFromSource.
+    for (const t of m.teaches) {
+      const gate = learnQuestGate(classes, m.cls, t, QST);
+      if (gate) t.learn_quest = gate;
+      else delete t.learn_quest;
+    }
     if (src && !m.source) m.source = src.file;
   }
 
