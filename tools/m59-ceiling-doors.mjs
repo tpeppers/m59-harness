@@ -11,6 +11,10 @@ const table = JSON.parse(readFileSync(new URL('../substrate/m59-ceiling-doors.js
 // FLOOR_LIFTS); its sector packets are ANIMATE_FLOOR_LIFT (4), a ceiling's ANIMATE_CEILING_LIFT
 // (5), and a height observed under the other animation is not this door's.
 export const animationType = d => (d?.kind === 'floor' ? 4 : 5);
+// Does this room carry a baked moving door? A room whose floor or ceiling moves can join two
+// parts of itself that the shipped geometry keeps apart, so no static reachability answer about
+// it is CONFIRMED (see confirmedOneWay in m59-world.mjs).
+export const roomHasCeilingDoors = roomNum => Object.hasOwn(table.rooms ?? {}, String(Number(roomNum)));
 // The height a door is at: what the server last said for EVERY sector of it, under its own
 // animation type, or where the .roo ships it when it has not said (see applyCeilingDoors).
 function observedHeight(d, observed) {

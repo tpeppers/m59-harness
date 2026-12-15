@@ -1051,9 +1051,23 @@ export function codeExits(roomNum) {
 // crosses it still routes with it removed, at a cost of two to four hops and no loss of
 // reachability. A character sent to the temple ON PURPOSE is unaffected — this is a transit
 // preference, and the disciple quest names 802 as its destination.
+//
+// 2506 / 2507 / 2508, THE ORC PIT — A BOSS LAIR WHOSE ONLY WAYS IN ARE A PUZZLE.
+//
+// The lair (2506, `orcpit1.kod`) is entered from Grog's (2507) and Brog's (2508) antechambers,
+// and those reach it only when the lever in 2508 has been pulled with the right number of
+// players standing in BOTH chambers: the chamber floors move for 60 s (`orcpitb.kod`
+// EvaluatePuzzle, docs/m59-riija-sword.md). Its other two doors are exits: west to A Tranquil
+// Place (2509) and east to 2510 each land on an upper shelf that drops into the caves and
+// cannot be climbed back (confirmedOneWay, m59-world.mjs), and door 1 inside opens to a `go`
+// from INSIDE only (`orcpit1.kod:201-213`). So the graph's 2509 > 2506, 2510 > 2506,
+// 2507 > 2506 and 2508 > 2506 are real exits that no traveller can take, and the lair holds a
+// level-115 boss besides. Measured 2026-12-15: with the 2509 ledge refused, `travel 2111` from
+// 2500 re-planned 2500 > 2501 > 2508 > 2506 > 2510 — through the puzzle. A raid that means to
+// go there names the room as its destination, which this never avoids.
 // Routine monsters are a movement challenge, not a categorical map exclusion.
 // Keep the timed Temple of Qor exit preference: its doors physically close.
-export const AVOID_IN_TRANSIT = new Set([802]);
+export const AVOID_IN_TRANSIT = new Set([802, 2506, 2507, 2508]);
 
 // ROOMS THAT KILL BY A RULE, NOT BY A FIGHT — AND THE BLOCK ON THEM IS NOT NEGOTIABLE.
 //
@@ -1522,6 +1536,13 @@ function _findPathImpl(map, fromNum, toNum,
                            // journey outright. An absent first hop is not a preference — it is
                            // the absence of any action the executor could take.
                            availableFirstHops = null,
+                           // THE REFUSALS OF `transitOk` THAT ARE NOT A MODEL'S OPINION.
+                           // `(room, cameFrom, goingTo) => boolean`, true for a crossing the
+                           // caller has CONFIRMED cannot be walked (a one-way drop; see
+                           // confirmedOneWay in m59-world.mjs). The permissive pass below drops
+                           // `transitOk` because a refusal is usually the bake being stricter than
+                           // the world; it keeps these, because a ledge is not.
+                           transitRefused = null,
                            // internal: the strict half of the two-pass below
                            strictTransit = false } = {}) {
   if (fromNum === toNum) return { found: true, hops: [] };
@@ -1539,6 +1560,48 @@ function _findPathImpl(map, fromNum, toNum,
       { avoid, danger, allowHazardDestination, transitOk, blockedHops, crossCost,
         availableFirstHops, strictTransit: true });
     if (strict.found) return { ...strict, transit_checked: true };
+    // BETWEEN THE TWO, THE PERMISSIVE PASS THAT STILL WILL NOT CLIMB A LEDGE.
+    //
+    // Ugol's Warren Entrance (2500) to Cliff Hive (2111), 2026-12-15: the strict pass refused
+    // all three ways out of the caves (2509's ledge, the Hollows 2502, room 27's pocket), so
+    // the permissive pass took the shortest, 2500 > 2509 > 2506 (the orc pit lair) — up a
+    // drop nothing can climb — and Pepe walked at it for forty minutes. The Hollows refusal
+    // is the model's (a declared jump crosses it); the ledge is the world's. Only CONFIRMED
+    // refusals are kept here, so for every route that crosses none of them this is exactly
+    // the old permissive answer.
+    if (transitRefused) {
+      // ASKED OF THE ROUTE, NOT OF THE GRAPH. Confirming a drop can take a fine-move flood of
+      // the room (most of a second), so it is never asked during the search: the old
+      // permissive route is planned, each crossing on it that the strict pass refused is
+      // checked, and only a confirmed one is barred before planning again. A route with no
+      // confirmed drop on it is returned exactly as before, at the cost of a few checks.
+      const barred = new Set();                  // `cameFrom>room>goingTo`
+      for (let round = 0; round < 8; round++) {
+        const bar = barred.size ? (r, a, b) => (barred.has(`${a}>${r}>${b}`) ? false : null) : null;
+        const loose = findPath(map, fromNum, toNum,
+          { avoid, danger, allowHazardDestination, transitOk: bar, blockedHops: null,
+            crossCost, availableFirstHops, strictTransit: !!bar });
+        if (!loose.found) {
+          if (!barred.size) return loose;
+          // AND WHEN ONLY A LEDGE IS LEFT, SAY SO rather than walk at it. A real way up
+          // belongs in m59-falljumps.json, and a room with a declared jump is never confirmed.
+          return { found: false, hops: [], one_way_drops: [...barred],
+                   reason: `no route from ${fromNum} to ${toNum} that does not climb a one-way ` +
+                           `drop (${[...barred].join(', ')}); a way up would be a declared jump ` +
+                           'in substrate/m59-falljumps.json' };
+        }
+        const hops = loose.hops ?? [];
+        let added = false;
+        for (let i = 1; i < hops.length; i++) {
+          const key = `${hops[i - 1].from}>${hops[i].from}>${hops[i].to}`;
+          if (barred.has(key)) continue;
+          if (transitOk?.(hops[i].from, hops[i - 1].from, hops[i].to) !== false) continue;
+          if (transitRefused(hops[i].from, hops[i - 1].from, hops[i].to)) { barred.add(key); added = true; }
+        }
+        if (!added) return { ...loose, transit_unverified: true,
+                             ...(barred.size ? { one_way_avoided: [...barred] } : {}) };
+      }
+    }
     const loose = findPath(map, fromNum, toNum,
       { avoid, danger, allowHazardDestination, transitOk: null, blockedHops: null,
         crossCost, availableFirstHops });

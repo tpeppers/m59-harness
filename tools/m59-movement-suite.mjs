@@ -233,6 +233,8 @@ const SUITES = [
    'every in-room move validated against the same rules the stock client enforces'],
   ['m59-routing-test.mjs',
    'the router plans on the map the mover enforces, and the bake matches it'],
+  ['m59-one-way-drop-test.mjs',
+   'a confirmed one-way drop survives the permissive route pass, and the orc pit is no through-road (Pepe 2500 -> 2111, 2026-12-15)'],
   ['m59-travelling-test.mjs',
    'travel_guard: what a journey may interrupt itself for, on which clock'],
   ['m59-travel-hunt-test.mjs',

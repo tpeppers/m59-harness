@@ -157,6 +157,56 @@ leg waits for a queen to spawn, charms her, and escorts her hop by hop: at each 
 departure square and waits for the same queen. The last step proves the sword names the quester and
 wields it.
 
+## Shard B: the queen escort, as the kod has it
+
+Read 2026-12-15 from `dflyq.kod`, `monster.kod`, `questnode.kod`, `kc5.kod` (2135),
+`kmadscih.kod` (2136) and `truce.kod`. Each line is a rule a helper script must follow.
+
+- **The charm.** A meat pie charms a queen only if her master is nobody or a User
+  (`dflyq.kod` GotWantedItem). The receipt is "...looks at you with obvious adoration"
+  (`LINES.queen`); anything else means she has a non-user master. The pie is eaten either way.
+- **What Bahal accepts.** The node (template 34, `QN_TYPE_MONSTER_BRING`) looks in the quester's
+  room for a queen whose master is THE QUESTER, then for one with no master
+  (`questnode.kod:747-786`). A queen mastered by a helper does not count. A pie from the quester
+  takes her from the helper, because the helper is a User. The delivered queen is moved to the
+  pen in 2135 with Bahal as her master.
+- **Following across an exit.** When the master leaves, the queen follows only if
+  `queenRow - leaveRow <= 3 AND queenCol - leaveCol <= 3` (`monster.kod` SomethingLeft). The test
+  has no absolute value, so a queen anywhere north or west of the departure square always
+  follows, and one more than 3 south or east never does. She also follows only if the new room
+  holds fewer than 6 mastered monsters (`GotoMaster`).
+- **2135 already holds five.** `kc5.kod` keeps `MAX_QUEENS = 5`. Its generators spawn queens in
+  the pen (rows 31-39, cols 30-38), and the room makes each one Bahal's. With those five, any other
+  pet in 2135 (a second charmed queen, anybody's summons) takes the mastered count to 6, and the
+  escorted queen does not follow in. Every queen arriving in 2135 runs `CapQueens`, which deletes
+  the extra **pen queens first**. Keep the escorted queen out of the pen squares.
+- **The hut doors.** 2135 enters the hut from r31c23 and r32c23 (landing at hut r4c3) or from the
+  pen door r35c30 (landing at hut r6c7). The hut's r4c2 door comes out at 2135 r31c22, outside the
+  pen; its r6c8, r7c7 and r7c8 doors come out at r35c31, inside it. The router picks the pen door
+  both ways (`findPath` 2111 -> 2136 ends `go r35c30`; 2136 -> 2125 starts `go r6c8`). The baked
+  way out of the pen runs r37c32 > r38c31 > r38c28, through the five wild queens at r37c29-32, and
+  that is the 12-06 wedge. Enter by r31c23 and leave by r4c2.
+- **The road is seven hops**, not two: 2111 > 2112 > 2113 > 2114 > 2115 > 2125 > 2135 > 2136.
+- **Truce** (`truce.kod`, Shal'ille level 4, 20 mana, 1 emerald + 1 yrxl sap) sets
+  `ROOM_NO_MOB_COMBAT` on ONE room. While it lasts, no attack in that room may have a monster as
+  attacker or victim, and no monster may cast (`room.kod` ReqSomethingAttack, ReqSpellCast). It
+  covers the queen, the helper and everyone else in the room: farmers stop killing. It lasts
+  `random((20+power)/2, 20+power)` seconds, 10-20 at power 1 and 60-120 at 99. It cannot be
+  recast while it is active ("Combat with monsters is already impossible here"), nor in a
+  no-combat room. An angeled caster is refused while another player who cannot be helped, or any
+  logoff ghost, is in the room. That includes a fleet-mate who has just played dead there. Every
+  room of the escort costs at least one cast. A long crossing costs more.
+
+`queen-ferry` (a local pad, `substrate/fleetscripts/`) predates these rules and does not yet:
+- check the adoration line;
+- cast truce;
+- choose the hut door;
+- respect the one-sided follow test;
+- refuse a room that already holds a pet;
+- keep the queen out of the pen.
+
+`riija-quester`'s B leg has the same gaps, except for the adoration line.
+
 ## Corrections to the report
 
 - **Wulfgang's room is 2101, not 2144.** `tpost1.kod` is `RID_JUNGLE_TRADING_POST` = 2101. 2144

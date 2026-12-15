@@ -3097,3 +3097,45 @@ incident and an `evidence` path. A row with no procedure is refused at lookup.
 - The second Peak fall (r25c8 -> r23c10) refused from an early-joined takeoff one square short
   (`geometry_blocked` sliding into wall 143, `fall_changed_before_send`, `fall_blocked_by_body`), all
   UNSENT. `runNodeRoute` now retries an unsent refusal up to three times from the declared lip.
+
+## A ledge is not a route: confirmed one-way drops survive the permissive pass
+
+`findPath` plans twice. The strict pass honours `transitOk` (can this room be crossed from the
+door I came in by?); when it finds nothing, the permissive pass drops every refusal, because a
+refusal is usually the bake being stricter than the world. That is right for the Hollows (2502),
+whose 2501 -> 2503 crossing is a declared jump the step mask cannot express, and wrong for a
+ledge.
+
+**Measured 2026-12-15 (Pepe, t2).** `travel 2111` from Ugol's Warren Entrance (2500) planned
+2500 > 2509 > 2506 > 2510 > 2504 > 2505 > Ko'catan. A Tranquil Place (2509) is two floors: the orc
+pit's drain at 22400, whose east edge (`row < 39`, r16c43) leads into the lair 2506, and the cave
+at 20800, whose east edge leads to 2500. The upper floor steps down onto the lower at r53-55 and
+nothing steps back. The strict pass refused 2509, 2502 and room 27 alike, so the permissive pass
+took the shortest refused route, up the ledge: 25 hops at a time between 2500 and 2509 for forty
+minutes, every failed walk asking the survival ladder for shelter (the logoffs at 04:53 and 05:36
+were that ladder at 131/144 and 134/144 HP, not a flight from full health). The same audit found
+every island <-> mainland route planned through the pit (652 of 2,937 sampled pairs changed).
+
+Two changes, `tools/m59-one-way-drop-test.mjs`:
+
+- **`confirmedOneWay` (m59-world.mjs) and `findPath({ transitRefused })`.** The permissive pass
+  plans as before, then checks each crossing on its own route that the strict pass refused; a
+  CONFIRMED drop is barred and the route planned again (at most eight rounds). When only a drop
+  is left the answer is `found: false` with `one_way_drops`, naming them. Confirmed means all of:
+  the mover's directed square flood from every square of the entry door misses every square of
+  the exit door (a `go` door is several squares and an edge is every boundary square its
+  condition selects); the flood from the exit door reaches the entry (it is a DROP, not an
+  unmodelled gap); the fine-move flood agrees (doorsteps a fine move climbs: the Hall of Heroes'
+  door to 2014, the Twisted Wood's to 37, the Hills' north edge); and the room has no declared
+  jump, internal door, moving floor or ceiling, mutable geometry, live door state or blink square
+  on the door. The fine flood is bounded (1.5 s per route search, cached per component) and an
+  unfinished one confirms nothing. `World.route` also drops a first hop whose door is above a
+  confirmed drop from the body's own square.
+- **The orc pit is no through-road.** 2506, 2507, 2508 are in `AVOID_IN_TRANSIT` (m59-map.mjs):
+  the lair is entered only through the lever puzzle and its other doors are exits.
+
+**Plain `travel` through the caves is still not the measured way to the island.** After the fix,
+2500 -> 2111 plans 2501 > 2502 > 2503 > 2504 > 2505 > 2000, the Hollows transit. The island route
+(`island-walk`, `tools/m59-island-route.mjs`) walks those rooms with admission into the single-
+transit rooms (2502, 2505) and fine guides for the jumps; ordinary keeper travel has neither.
+From the caves, go back to 27 and run `island-walk direction=out`.
