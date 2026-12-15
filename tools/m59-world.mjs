@@ -30,7 +30,8 @@ import { inRegion, describeWhen } from './m59-codeexits.mjs';
 import { affordances, OF, isTeleporter, KOD_FINENESS } from './m59-parse.mjs';
 import { isTerminalMovementReason } from './m59-movement.mjs';
 import { observedCrossings } from './m59-crossings.mjs';
-import { activeRoutes, anchorFor, sameRegion, anchorReach, reachableFrom } from './m59-routes.mjs';
+import { activeRoutes, anchorFor, sameRegion, anchorReach, reachableFrom, doorStates } from './m59-routes.mjs';
+import { roomHasCeilingDoors } from './m59-ceiling-doors.mjs';
 import { gatedEntrance } from './m59-gated-entrances.mjs';
 
 // codeExitTransit's answers, keyed on the reach Set they were computed from. `reachableFrom`
@@ -281,6 +282,148 @@ export function sameRoomDoors(room) {
     !e.locked && Number(e.to) === num &&
     Number.isFinite(e.row) && Number.isFinite(e.col) &&
     Number.isFinite(e.arriveRow) && Number.isFinite(e.arriveCol));
+}
+
+/**
+ * A CONFIRMED ONE-WAY DROP: `to` cannot be walked to from `from`, and the reason is known.
+ *
+ * `transitOk` refuses a crossing whenever the bake cannot join two doors, and `findPath`
+ * drops every such refusal on its permissive pass, because a refusal is usually the model
+ * being stricter than the world (the Hollows, 2502, is crossed every day by a declared jump
+ * the step mask cannot express). That is right for an unmodelled gap and wrong for a ledge.
+ *
+ * Measured 2026-12-15 (Pepe, t2): `travel 2111` from Ugol's Warren Entrance (2500) planned
+ * 2500 > 2509 > 2506 > 2510 > 2504 > 2505 > Ko'catan. A Tranquil Place (2509) is two floors:
+ * the orc pit's drain at 22400 (its east edge to the lair 2506, r16c43, `row < 39`) and the
+ * cave at 20800 (its east edge to 2500, r105c43). The upper floor steps down onto the lower
+ * at r53-55 and nothing steps back. Both of the strict pass's alternatives were refused too
+ * (2502 and room 27), so the permissive pass picked the shortest refused route, which was
+ * the impossible one, and the body walked at the ledge for forty minutes, 25 hops between
+ * 2500 and 2509, while every failed walk asked the survival ladder for shelter.
+ *
+ * CONFIRMED MEANS ALL OF:
+ *   - the mover's own directed flood from `from` does not contain `to`;
+ *   - the flood from `to` DOES contain `from`, so the geometry between them is modelled and
+ *     it is a drop, not a gap the mask cannot see (the Icky Cave shape stays unconfirmed);
+ *   - no declared jump in the room (`m59-falljumps.json` is where a way up is written down,
+ *     and a room with one is exactly where the flood is known to be incomplete);
+ *   - no internal door, no moving floor or ceiling, no mutable geometry, no live door state;
+ *   - blink does not reach `to`.
+ * Anything else answers null: unconfirmed, and the permissive pass behaves as it always has.
+ *
+ * @returns {string|null} why it is one-way, or null when that is not confirmed
+ */
+// EVERY SQUARE THAT CAN WALK TO (row, col): the mover's directed flood, run backwards.
+const REACHERS = new Map();
+function reachersOf(geo, num, row, col) {
+  const key = `${num}:${row},${col}`;
+  const hit = REACHERS.get(key);
+  if (hit) return hit;
+  const seen = new Set([`${row},${col}`]), queue = [[row, col]];
+  for (let i = 0; i < queue.length; i++) {
+    const [r, c] = queue[i];
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const pr = r + dr, pc = c + dc, k = `${pr},${pc}`;
+      if ((!dr && !dc) || seen.has(k)) continue;
+      let lands = false;
+      try { lands = geo.inBounds(pr, pc) && geo.moverStepLands(pr, pc, r, c) === true; } catch { lands = false; }
+      if (lands) { seen.add(k); queue.push([pr, pc]); }
+    }
+  }
+  if (REACHERS.size >= 256) REACHERS.delete(REACHERS.keys().next().value);
+  REACHERS.set(key, seen);
+  return seen;
+}
+
+// THE FINE COMPONENTS ALREADY FLOODED, per room. A component is reused for every start square
+// inside it, so the doors of one room cost one flood, not one per anchor.
+const FINE_COMPONENTS = new Map(), FINE_UNFINISHED = new Set();
+function fineSealed(geo, num, st, door, budget) {
+  let comps = FINE_COMPONENTS.get(num);
+  if (!comps) { comps = []; FINE_COMPONENTS.set(num, comps); }
+  let reach = comps.find(c => c.has(`${st.row},${st.col}`)) ?? null;
+  // A flood that has already run out of road here is not run again: unconfirmed stays unconfirmed.
+  if (!reach && FINE_UNFINISHED.has(`${num}:${st.row},${st.col}`)) return false;
+  if (!reach) {
+    // BOUNDED, because this runs inside a route search on a keeper's own clock. A flood that
+    // does not finish, or a budget already spent by this search, confirms nothing: the
+    // permissive pass then behaves exactly as it did before this rule existed.
+    if (budget && !(budget.ms > 0)) return false;
+    const began = Date.now();
+    const seed = { x: (st.col - 1) * CLIENT_PER_SQUARE + CLIENT_PER_SQUARE / 2,
+                   y: (st.row - 1) * CLIENT_PER_SQUARE + CLIENT_PER_SQUARE / 2 };
+    let r = null;
+    try { r = fineReachableSquares(geo, seed, { maxNodes: 120000,
+                                                  maxMs: Math.min(1500, budget?.ms ?? 1500) }); }
+    catch { r = null; }
+    if (budget) budget.ms -= Date.now() - began;
+    if (!r?.complete) {
+      if (FINE_UNFINISHED.size >= 1024) FINE_UNFINISHED.clear();
+      FINE_UNFINISHED.add(`${num}:${st.row},${st.col}`);
+      return false;
+    }
+    reach = r.squares;
+    if (comps.length >= 16) comps.shift();
+    comps.push(reach);
+  }
+  for (const k of door.keys()) if (reach.has(k)) return false;
+  return true;
+}
+
+export function confirmedOneWay(map, roomNum, from, goingTo, { budget = null } = {}) {
+  const num = Number(roomNum), dest = Number(goingTo);
+  const room = map?.rooms?.[num] ?? map?.rooms?.[String(num)];
+  const starts = [].concat(from ?? []).map(q => ({ row: Number(q?.row), col: Number(q?.col) }))
+    .filter(q => Number.isFinite(q.row) && Number.isFinite(q.col));
+  if (!room || !starts.length || !Number.isFinite(dest)) return null;
+  if (roomHasDeclaredFallJump(num) || sameRoomDoors(room).length || isMutableGeometry(num)
+      || roomHasCeilingDoors(num) || doorStates()[num] != null) return null;
+  // A trigger is a region, not a door; codeExitTransit already answers for it.
+  if (codeExits(num).some(e => Number(e.to) === dest)) return null;
+  const geo = sharedRoomGeometry(room);
+  if (!geo?.rows) return null;
+  // THE WHOLE DOOR, NOT ONE SQUARE OF IT. A `go` door is several squares and an edge exit is
+  // every boundary square its condition selects; the bake's anchor is one of them. Ko'catan's
+  // door to 2505 is the measured reason: its anchor r42c54 is a pocket, r42c53 beside it is
+  // the street, and judging the door by its anchor called the city one-way.
+  const door = new Map();
+  const add = (r, c) => { if (Number.isFinite(r) && Number.isFinite(c)) door.set(`${r},${c}`, { row: r, col: c }); };
+  for (const a of activeRoutes()?.rooms?.[num]?.anchors ?? [])
+    if (Number(a.to) === dest) add(Number(a.row), Number(a.col));
+  for (const g of room.goExits ?? []) if (Number(g.to) === dest) add(Number(g.row), Number(g.col));
+  const rows = Number(geo.rows), cols = Number(geo.cols);
+  for (const dir of new Set(edgeExitsOf(room).filter(e => Number(e.to) === dest)
+                              .map(e => e.leaveName ?? e.direction).filter(Boolean))) {
+    const along = (dir === 'east' || dir === 'west') ? rows : cols;
+    for (let n = 1; n <= along; n++) {
+      const sq = dir === 'east' ? { row: n, col: cols } : dir === 'west' ? { row: n, col: 1 }
+               : dir === 'south' ? { row: rows, col: n } : { row: 1, col: n };
+      if (Number(selectedEdgeAt(room, dir, sq)?.to) === dest) add(sq.row, sq.col);
+    }
+  }
+  if (!door.size) return null;
+  const blink = activeRoutes()?.rooms?.[num]?.blink?.reaches;
+  let up = null;
+  for (const st of starts) {
+    const forward = reachableFrom(map, num, st.row, st.col);
+    if (!forward) return null;                                   // cannot say
+    for (const k of door.keys()) if (forward.has(k)) return null; // some square of it is walkable
+    if (Array.isArray(blink) && [...door.keys()].some(k => blink.includes(k))) return null;
+    // ...and it must be a DROP: some square of the door walks down to where we stand. One
+    // backward flood from here rather than a forward flood from every square of the door.
+    const reachers = reachersOf(geo, num, st.row, st.col);
+    up = null;
+    for (const d of door.values()) if (reachers.has(`${d.row},${d.col}`)) { up = { from: st, to: d }; break; }
+    if (!up) return null;
+    // AND THE MOVER'S FINE STEPS AGREE. The square flood is coarse: a doorstep or a stair
+    // niche a fine move climbs reads to it as a wall. Measured on the first audit of this
+    // rule: the Hall of Heroes' door to 2014, the Twisted Wood's to 37 and the Hills' north
+    // edge all looked like drops to the squares and are walked by the fine flood; 2509 and
+    // 2510 stay sealed under both. A fine search that runs out of budget proves nothing.
+    if (!fineSealed(geo, num, st, door, budget)) return null;
+  }
+  return `room ${num}: the way to ${dest} (r${up.to.row}c${up.to.col}) is above a one-way drop from ` +
+         `r${up.from.row}c${up.from.col}; the floor steps down and nothing steps back up, and no jump is declared`;
 }
 
 /**
@@ -1591,6 +1734,28 @@ export class World {
     return answer;
   }
 
+  /**
+   * THE REFUSALS OF `transitOk` THAT ARE CONFIRMED, as `(room, cameFrom, goingTo) => boolean`.
+   * `findPath` keeps these on its permissive pass, where it drops the rest. See confirmedOneWay.
+   */
+  transitRefused() {
+    const table = activeRoutes();
+    if (!table) return null;
+    const memo = new Map();
+    // One route search may spend this much on fine floods it has not already cached.
+    const budget = { ms: 1500 };
+    return (room, cameFrom, goingTo) => {
+      const key = `${room}:${cameFrom}>${goingTo}`;
+      if (memo.has(key)) return memo.get(key);
+      // Every square we might have come in by: a door is several squares, as above.
+      const ins = (table.rooms?.[room] ?? table.rooms?.[String(room)])?.anchors
+        ?.filter(a => Number(a.to) === Number(cameFrom)) ?? [];
+      const answer = ins.length ? !!confirmedOneWay(this.map, room, ins, goingTo, { budget }) : false;
+      memo.set(key, answer);
+      return answer;
+    };
+  }
+
   transitOk() {
     const table = activeRoutes();
     if (!table) return null;
@@ -1798,6 +1963,7 @@ export class World {
     // here says nothing about that later state.
     let availableFirstHops = null;
     const blockedHops = new Set();
+    const oneWayFirstHops = [];
     try {
       const geometry = this.geometry;
       const self = this.self;
@@ -1841,6 +2007,16 @@ export class World {
         }
         for (const [to, usable] of byDest)
           if (!usable) blockedHops.add(`${room.num}>${to}`);
+        // AND A DOOR ABOVE A LEDGE THIS BODY IS UNDER IS NOT AN ACTION AT ALL. `exits()` can
+        // still offer it (the bake's `from_body` anchor is put back for a room with no declared
+        // jump), and an offered exit is only a soft preference, which the permissive pass drops.
+        // From 2509's lower floor that meant 2509 > 2506 again on every replan. Confirmed
+        // one-way only (confirmedOneWay); an unconfirmed doubt stays a preference.
+        const firstHopBudget = { ms: 1500 };
+        if (activeRoutes()) for (const to of [...availableFirstHops]) {
+          const why = confirmedOneWay(this.map, room.num, origin, to, { budget: firstHopBudget });
+          if (why) { availableFirstHops.delete(to); oneWayFirstHops.push({ to, why }); }
+        }
       }
     } catch { /* no authoritative geometry/self means no first-hop constraint */ }
     // AND WHAT THE CALLER HAS ACTUALLY WATCHED FAIL. `exits()` is a model, and a model that
@@ -1852,10 +2028,11 @@ export class World {
     const r = findPath(this.map, room.num, toRoomNum,
                        { avoid: merged, transitOk: this.transitOk(),
                          blockedHops: blockedHops.size ? blockedHops : null,
+                         transitRefused: this.transitRefused(),
                          crossCost: this.crossCost(),
                          allowHazardDestination: !!allowHazard,
                          availableFirstHops });
-    if (!r.found) return r;
+    if (!r.found) return oneWayFirstHops.length ? { ...r, one_way_first_hops: oneWayFirstHops } : r;
     return {
       found: true,
       hops: r.hops.map(h => ({
