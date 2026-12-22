@@ -2218,6 +2218,20 @@ still stopped Camilla on 2026-10-01, and none of them was the lift:
   the server's open event plus the lift's travel time; open or never reported, it does nothing.
 
 `tools/m59-gated-entrances.mjs` holds the declaration; `m59-qor-temple-test.mjs` the evidence.
+
+**And it is never a road.** Whichever entrance is open is also the exit (`StandardLeaveDir`
+LEAVE_SOUTH goes to `piCurrentExit`), so 598 > 802 > 589 lands back in 598, every time. Being
+in `AVOID_IN_TRANSIT` did not stop it: that is a preference findPath's last resort drops, and
+802 has no baked anchor, so `transitOk` says null. On 2026-12-22 seven characters on the 579
+road looped 598 <-> 802 ("crossed into 598 instead of 589 — confirmed by a second read") because
+599 was avoided or learned bad. `NO_THROUGH_ROAD` (m59-map.mjs) now bars 802 as an
+intermediate room on every pass; origin and destination are exempt, and a route that only
+exists through it comes back `found: false` with `no_through_road: [802]`.
+The Old Dwarven Hall (706) is the same shape by guild doors: three foyers, each with its
+own outer exit (537, 535, 536), joined only by doors that open for members (guildh7.kod).
+The bake already refuses it between foyers; the permissive pass dropped that refusal when
+Faronath's 547 door was object_blocked, and Lew looped 537 <-> 706 (2026-12-22). It is in
+`NO_THROUGH_ROAD` too. `m59-qor-transit-test.mjs` pins both.
 The remaining cost is 598's descent from the plateau into the bowl, a walk that slides at
 r27c23 before it finds the fall at r27c30 -> r30c30; that is a mover question, not a gate one.
 

@@ -235,6 +235,8 @@ const SUITES = [
    'the router plans on the map the mover enforces, and the bake matches it'],
   ['m59-one-way-drop-test.mjs',
    'a confirmed one-way drop survives the permissive route pass, and the orc pit is no through-road (Pepe 2500 -> 2111, 2026-12-15)'],
+  ['m59-qor-transit-test.mjs',
+   'no-through rooms (Temple of Qor 802, Old Dwarven Hall 706) are never crossed in transit: their exit is the door you came in by (598/802 and 537/706 traps, 2026-12-22)'],
   ['m59-travelling-test.mjs',
    'travel_guard: what a journey may interrupt itself for, on which clock'],
   ['m59-travel-hunt-test.mjs',
