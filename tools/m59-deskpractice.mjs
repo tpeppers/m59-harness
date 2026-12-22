@@ -76,11 +76,30 @@ export function loadCatalogue(file = process.env.M59_SPELLS || join(HERE, '..', 
 // substring, the same way the chalice code asks for 'orc tooth' and 'emerald').
 // CLASS NAME -> WHAT THE PACK CALLS IT, where the two differ. `Snack` is the edible mushroom
 // (snack.kod name_rsc): relay's reagent read as "snack" matched nothing in any pack, ever.
-const REAGENT_NAMES = { elderberry: 'elderberry', herbs: 'herb', snack: 'edible mushroom' };
+// A CLASS NAME WITH NO INNER CAPITAL HAS NO WORD BREAK TO SPLIT ON: `Yrxlsap` is the pack's "yrxl sap",
+// `orctooth` its "orc tooth", `Firesand` its "fire sand". Lew, 2026-12-22: every bramble wall practice was
+// declined "short yrxlsap (0 on hand ...)" with 270 yrxl sap in the pack.
+const REAGENT_NAMES = { elderberry: 'elderberry', herbs: 'herb', snack: 'edible mushroom',
+                        yrxlsap: 'yrxl sap', orctooth: 'orc tooth', firesand: 'fire sand' };
 export function reagentName(cls) {
-  const flat = String(cls ?? '').toLowerCase();
+  const flat = String(cls ?? '').toLowerCase().replace(/\s+/g, '');
   if (REAGENT_NAMES[flat]) return REAGENT_NAMES[flat];
   return String(cls ?? '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().trim();
+}
+
+// WHITESPACE AND CASE ARE NOT PART OF A REAGENT'S NAME. The server's spell list spells them run
+// together ("1xYrxlsap") and the pack spells them apart ("yrxl sap"), so every comparison between a
+// reagent name and a pack name goes through this, on BOTH sides.
+export const reagentKey = (name) => String(name ?? '').toLowerCase().replace(/\s+/g, '');
+
+/** A count kept in a `{reagent: n}` map, whatever spacing or case its key was written with. */
+export function keptOf(map, item) {
+  if (!map) return 0;
+  if (map[item] != null) return Number(map[item]) || 0;
+  const want = reagentKey(item);
+  let n = 0;
+  for (const [k, v] of Object.entries(map)) if (reagentKey(k) === want) n += Number(v) || 0;
+  return n;
 }
 
 // THE CATALOGUE NAMES A SPELL BY ITS SID_ CONSTANT, THE GAME BY ITS RESOURCE. They agree except
@@ -171,11 +190,12 @@ export function normalizeBuyHere(v, problems = []) {
 }
 
 /** The pack names one catalogue reagent goes by: "mushroom" is "mushroom"/"mushrooms", never "blue mushroom". */
+// Compared with whitespace removed on both sides (reagentKey): "Yrxlsap" is "yrxl sap".
 export function reagentForms(name) {
-  const w = String(name ?? '').toLowerCase().trim();
+  const w = reagentKey(name);
   return new Set([w, `${w}s`, `${w}es`, w.replace(/y$/, 'ies'), w.replace(/tooth$/, 'teeth'), w.replace(/s$/, '')]);
 }
-export const isReagent = (itemName, reagent) => reagentForms(reagent).has(String(itemName ?? '').toLowerCase().trim());
+export const isReagent = (itemName, reagent) => reagentForms(reagent).has(reagentKey(itemName));
 
 /**
  * WHAT TO BUY HERE, BEFORE ANYTHING IS ASKED OF A COUNTER. Pure.
@@ -195,7 +215,7 @@ export function buyHereWants({ practice, spells = [], exact = () => 0, reserve =
     if (!s || Number(s.ability) >= 99 || (refusedUntil.get(want.name) ?? 0) > now) continue;
     const cost = spellCost(want.name, catalogue);
     if (!cost?.reagents?.length) continue;
-    const kept = item => (reserve.reagents?.[item] || 0) + (practice.keep?.[item] || 0);
+    const kept = item => keptOf(reserve.reagents, item) + keptOf(practice.keep, item);
     for (const [item, n] of cost.reagents) {
       if (exact(item) - kept(item) >= n) continue;
       const amount = cfg.casts * n + kept(item) - exact(item);
@@ -450,7 +470,7 @@ export function choosePractice({ practice, spells = [], mana = null, have = () =
       tried.push(`${want.name}: ${cost.mana} mana would leave ${mana.value - cost.mana}, under the ${reserve.mana} reserve`);
       continue;
     }
-    const kept = (item) => (reserve.reagents[item] || 0) + (practice.keep?.[item] || 0);
+    const kept = (item) => keptOf(reserve.reagents, item) + keptOf(practice.keep, item);
     const short = cost.reagents.filter(([item, n]) => have(item) - kept(item) < n);
     if (short.length) {
       tried.push(`${want.name}: short ${short.map(([item, n]) =>
