@@ -1069,6 +1069,52 @@ export function codeExits(roomNum) {
 // Keep the timed Temple of Qor exit preference: its doors physically close.
 export const AVOID_IN_TRANSIT = new Set([802, 2506, 2507, 2508]);
 
+// A ROOM THAT HANDS YOU BACK WHERE YOU CAME IN IS NOT A ROAD — AND A PREFERENCE SAYS IT IS.
+//
+// 802 has been in AVOID_IN_TRANSIT since the day it became routable, with the argument above
+// ("It must not be a through-route"). But AVOID_IN_TRANSIT is a preference, and the last
+// resort of findPath drops it. Measured 2026-12-22 on prod: seven characters on the road to
+// the Ancient Place (579) trapped between 598 and 802, Floyd entering the temple and being
+// put back in 598 twenty times in three minutes. The plan from 598 was 598 > 802 > 589 > 579
+// whenever 599 could not be used — a caller's avoid set holding 599 (a confinement that
+// leaves Ukgoth out), or a learned 598>599 — because every 802-free alternative crossed a
+// room the caller also avoided, so the soft pass failed and the last resort took the
+// shortest. And 802's crossing is never refused by the transit model: it has no baked
+// anchor (`[exit] room 598: no baked anchor 598 -> 802`), so `transitOk` answers null,
+// "carry on", and so does `transitRefused`.
+//
+// The crossing is not merely unreliable; the game makes it impossible. `tempqor.kod`
+// opens the entrance in 598 (ceiling lift) only while 598 is `piCurrentExit`, and the one in
+// 589 (floor lift) only while 589 is, and `StandardLeaveDir` LEAVE_SOUTH sends the body to
+// `piCurrentExit`. So whichever door let you in is the door you are put out of: 598 > 802
+// always lands in 598, 589 > 802 always lands in 589 — "crossed into 598 instead of 589 —
+// confirmed by a second read", replanned from 598, and the same plan again, 25 hops. The
+// only exception is waiting inside for the ten-minute ExitsTimer flip, which nothing in
+// this repository does, and the gated-entrance hold waits OUTSIDE for its own side to open.
+//
+// So these rooms are never an INTERMEDIATE room on any pass, the permissive ones included.
+// Unlike NEVER_ENTER they are not hazards: a character may be sent to one (the disciple
+// quest, the Qor priestess) and may leave one from inside — the origin and the destination
+// are always exempt, and the destination is never refused. 802 is not a cut vertex (598 and
+// 589 join by 599, and by 597 > 587 > 576 > 578 > 579), so no pair loses reachability.
+export const NO_THROUGH_ROAD = new Map([
+  [802, 'The Temple of Qor — its exit is whichever entrance is open, which is the one you came ' +
+        'in by (tempqor.kod ExitsTimer / StandardLeaveDir); 598 > 802 > 589 cannot be walked'],
+  // THE OLD DWARVEN HALL — THE SAME SHAPE, BY GUILD DOORS INSTEAD OF A TIMER. Lew (t20),
+  // 2026-12-22 19:24-19:28Z, and Pepe twice that morning: travel 703 from 537 found the east
+  // door to 547 object_blocked at r41c50 (exhausted for the journey), and the permissive pass
+  // replanned 537 > 706 > 535 > ... flagged transit_unverified. guildh7.kod has three foyers,
+  // each with its own outer exit (SW r19c4 -> 537, NW r2c10 -> 535, NE r1c22 -> 536), and the
+  // inner doors between them open only for a member or ally (SomethingTryGo / CanEnter). The
+  // bake agrees — the three go anchors are in regions 37, 0 and 3, and transitOk(706, 537, 536)
+  // is false — but the permissive pass drops a model refusal by design, so the body went in
+  // by the SW foyer, could reach nothing but 537 again, and looped 537 <-> 706 to 25 hops. No
+  // fleet guild owns 706 (ours are 703, 713, 714); if one ever does, this entry is the thing
+  // to revisit. Not a cut vertex: 535, 536 and 537 join directly.
+  [706, 'The Old Dwarven Hall — three foyers, each with its own outer exit, joined only by guild ' +
+        'doors that open for members (guildh7.kod); 537 > 706 > 535 lands back in 537'],
+]);
+
 // ROOMS THAT KILL BY A RULE, NOT BY A FIGHT — AND THE BLOCK ON THEM IS NOT NEGOTIABLE.
 //
 // `AVOID_IN_TRANSIT` is a PREFERENCE: findPath tries to route around its listed rooms and,
@@ -1623,7 +1669,12 @@ function _findPathImpl(map, fromNum, toNum,
   // to be able to leave it, and one sent to it has to be able to arrive.
   const soft = avoid && avoid.size
     ? [...avoid].filter(r => r !== fromNum && r !== toNum) : [];
-  const skip = (soft.length || forbidden.size) ? new Set([...soft, ...forbidden]) : null;
+  // NOT A ROAD, on every pass — see NO_THROUGH_ROAD. Kept apart from `forbidden` because
+  // these are not hazards and must never be blamed as one.
+  const noThrough = [...NO_THROUGH_ROAD.keys()].filter(r => r !== Number(fromNum) &&
+                                                          r !== Number(toNum));
+  const hard = new Set([...forbidden, ...noThrough]);
+  const skip = (soft.length || hard.size) ? new Set([...soft, ...hard]) : null;
 
   // THE ORDER HERE IS THE SAFETY ARGUMENT, and it is the same one the two-pass version
   // made: every step down this list is strictly more permissive than the one above, and
@@ -1708,7 +1759,7 @@ function _findPathImpl(map, fromNum, toNum,
   // what made every avoid a preference — and it is the line Statler's route came down.
   // A soft hazard is dropped here; a NEVER_ENTER room is not, so a journey that needs one
   // comes back `found: false` and names the room rather than walking a character into it.
-  const last = bfsPath(map, fromNum, toNum, forbidden.size ? forbidden : null,
+  const last = bfsPath(map, fromNum, toNum, hard.size ? hard : null,
                        crossing, blocked, crossCost, availableFirstHops);
 
   // A HAZARD IS BLAMED ONLY WHEN IT WAS MEASURABLY IN THE WAY.
@@ -1735,8 +1786,24 @@ function _findPathImpl(map, fromNum, toNum,
   // hazards really were the obstacle and the ones ON that route are named. If it fails both
   // ways, they are irrelevant and the honest answer is the search's own reason with nothing
   // added. The extra search runs only on a failure, so the common path pays nothing.
+  //
+  // But first: AND SAY SO WHEN THE ONLY WAY LEFT WAS THROUGH A ROOM THAT IS NOT A ROAD, rather than
+  // leave the reader to suspect the graph.
+  if (!last.found && noThrough.length) {
+    const through = bfsPath(map, fromNum, toNum, forbidden.size ? forbidden : null,
+                            crossing, blocked, crossCost, availableFirstHops);
+    if (through.found) {
+      const named = [...new Set((through.hops ?? []).map(h => Number(h?.to))
+        .filter(r => noThrough.includes(r)))];
+      if (named.length)
+        return { ...last, no_through_road: named,
+                 reason: `${last.reason} without crossing ${named
+                   .map(r => `${r} (${NO_THROUGH_ROAD.get(r)})`).join('; ')}` };
+    }
+  }
   if (!last.found && forbidden.size) {
-    const unhindered = bfsPath(map, fromNum, toNum, soft.length ? new Set(soft) : null,
+    const unhindered = bfsPath(map, fromNum, toNum,
+                               (soft.length || noThrough.length) ? new Set([...soft, ...noThrough]) : null,
                                crossing, blocked, crossCost, availableFirstHops);
     if (unhindered.found) {
       const onRoute = (unhindered.hops ?? [])
