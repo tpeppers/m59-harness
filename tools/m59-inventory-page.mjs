@@ -36,6 +36,7 @@ import { guildPlan, normalisePlan } from './m59-guildwants.mjs';
 import { evictionOrder } from './m59-chest-eviction.mjs';
 import { GuildRegistry } from './m59-guild-registry.mjs';
 import { hallChoices, pickHall, hallLabel } from './m59-hall-select.mjs';
+import { packItemLabel } from './m59-prism-sides.mjs';
 
 const { label: FLEET_LABEL } = resolveFleet();
 
@@ -108,7 +109,12 @@ function itemGrid(items, empty, ctx) {
   return `<div class="itemgrid">${items.map(i => {
     const m = magicOf(i, ctx);
     const count = (i.amount ?? 1) > 1 ? ` <span class="dim">x${num(i.amount)}</span>` : '';
-    return `<span class="it">${esc(i.name)}${count}${magicTag(m)}</span>`;
+    // A PRISM PRINTS ITS SIDE COUNT, "prism (5-sided)" — the fleet row groups prisms by it and
+    // says so in `label` (m59-prism-sides.mjs). Plain "prism" means nobody has read it yet; the
+    // broker's prism sweep is already queued to look.
+    const unread = i.label !== undefined && i.sides == null
+      ? ' title="side count not read yet — the broker looks at each prism once"' : '';
+    return `<span class="it"${unread}>${esc(packItemLabel(i))}${count}${magicTag(m)}</span>`;
   }).join('')}</div>`;
 }
 

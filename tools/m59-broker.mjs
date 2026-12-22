@@ -135,6 +135,7 @@ import { addStashClaim, dibsFile as dibsBookFile } from './m59-dibs.mjs';
 import { SaveClock, IdRegistry, stampReply, judgeArgs, reresolveRefs, rewriteArgs,
          hhmmss } from './m59-idgen.mjs';
 import * as abilities from './m59-abilities.mjs';
+import { PrismSideCache, groupPackItems, isPrismName } from './m59-prism-sides.mjs';
 import { RemainingRequiredToLearnNewSkills, PointsToNextLevelOfTarget, intellectToLearn } from '../compendium/tools/learn.mjs';
 import * as bankbook from './m59-bank.mjs';
 import * as hitbook from './m59-hits.mjs';
@@ -7425,6 +7426,63 @@ function startAbilitySweep() {
   t.unref?.();
   console.error(`[abilities] re-reading one stale character every ${Math.round(ABILITY_SWEEP_MS / 1000)}s ` +
                 `(stale = older than ${Math.round(ABILITY_MAX_AGE_MS / 60000)}m)`);
+}
+
+// HOW MANY SIDES EACH CARRIED PRISM HAS (operator 2026-12-22: "prism (5-sided) x2" on /inventory).
+// The count is only in the LOOK text, so this finds prisms nobody has read, looks at them through
+// the ordinary `look_at` tool, and keeps the answer per (character, object id) — see
+// m59-prism-sides.mjs for why it is keyed that way and when an entry stops being believed (a save,
+// the prism leaving that pack, or twelve hours). In memory on purpose: a restart costs one look per
+// prism, which is cheaper than trusting ids written down before a save.
+//
+// Each tick: scan every held pack (in memory, no packet), queue the unread prisms, forget the ones
+// no longer carried, then look at up to two. A piloted character is never looked through — the
+// human owns that connection — and nothing is looked at while a save is renumbering ids.
+const prismSides = new PrismSideCache();
+const PRISM_SWEEP_MS = Number(process.env.M59_PRISM_SWEEP_MS ?? 30_000);
+const lastSaveAtOf = (c) => { try { return c?.idsAsOf?.()?.last_save_at ?? null; } catch { return null; } };
+let prismSweepBusy = false;
+function startPrismSweep() {
+  if (!(PRISM_SWEEP_MS > 0)) return;
+  const t = setInterval(async () => {
+    if (brokerQuiet() || prismSweepBusy) return;
+    prismSweepBusy = true;
+    try {
+      const carried = new Set(), seen = new Set();
+      for (const [agent, s] of sessions) {
+        const c = s.client;
+        if (!c || c.state !== 'game' || !Array.isArray(c.inventory)) continue;
+        seen.add(agent);
+        const lastSaveAt = lastSaveAtOf(c);
+        for (const o of c.inventory) {
+          if (!isPrismName(c.rsc.get(o.nameRsc))) continue;
+          carried.add(PrismSideCache.key(agent, o.id));
+          prismSides.want(agent, o.id, { lastSaveAt });
+        }
+      }
+      prismSides.prune(carried, seen);
+      const look = TOOLS.find(x => x.name === 'look_at');
+      for (const w of prismSides.due({ limit: 2 })) {
+        const s = sessions.get(w.agent);
+        const c = s?.client;
+        let saving = false;
+        try { saving = !!c?.idsAsOf?.()?.saving; } catch { /* unknown is not saving */ }
+        if (!c || c.state !== 'game' || pilotOf(w.agent) || saving) {
+          prismSides.failed(w.agent, w.id, 'not lookable now (offline, piloted or mid-save)');
+          continue;
+        }
+        try {
+          const readAt = Date.now();
+          const r = await look.run({ agent: w.agent, target: w.id });
+          if (r?.id !== w.id) { prismSides.failed(w.agent, w.id, r?.note ?? 'look answered about another id'); continue; }
+          const e = prismSides.record(w.agent, w.id, r.description, { readAt });
+          if (e) console.error(`[prisms] ${c.me?.name ?? w.agent}: prism ${w.id} has ${e.sides} sides`);
+        } catch (err) { prismSides.failed(w.agent, w.id, err?.message ?? err); }
+      }
+    } catch { /* a board nicety; never fatal */ }
+    finally { prismSweepBusy = false; }
+  }, PRISM_SWEEP_MS);
+  t.unref?.();
 }
 
 
@@ -19959,25 +20017,18 @@ const TOOLS = [
           // asserting something about an item the reader cannot see. `null` means "these are not
           // all the same", which is a fact worth having; it is the same rule the hatched meter
           // follows, one field down.
+          //
+          // PRISMS ARE GROUPED BY SIDE COUNT, not by name (operator 2026-12-22): every prism is
+          // named "prism" and the count is only in its look text, which the prism sweep reads and
+          // `prismSides` holds per object. Rows keep `name`; prism rows add `label`
+          // ("prism (5-sided)", plain "prism" until read) and `sides`. m59-prism-sides.mjs.
           pack_items: (() => {
             if (!c.inventory) return null;
-            const by = new Map();
-            for (const o of c.inventory) {
-              const name = c.rsc.get(o.nameRsc) || '';
-              if (!name) continue;
-              const row = by.get(name)
-                ?? { name, amount: 0, rarity: undefined, tag: undefined };
-              row.amount += (o.amount || 1);
-              for (const k of ['rarity', 'tag']) {
-                const v = o[k] ?? null;
-                row[k] = row[k] === undefined ? v : (row[k] === v ? v : null);
-              }
-              by.set(name, row);
-            }
-            return [...by.values()]
-              .map(r => ({ name: r.name, amount: r.amount,
-                           rarity: r.rarity ?? null, tag: r.tag ?? null }))
-              .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+            const lastSaveAt = lastSaveAtOf(c);
+            return groupPackItems(c.inventory, {
+              nameOf: o => c.rsc.get(o.nameRsc) || '',
+              sidesOf: o => prismSides.sidesFor(name, o.id, { lastSaveAt }),
+            });
           })(),
           // HOW FULL THAT PACK IS, which the count above cannot answer: twenty stacks of
           // feathers and twenty of plate are the same `carrying` and opposite answers to
@@ -22011,8 +22062,12 @@ function heroSnapshot(name) {
       stats,
       stamina: stats.stamina ?? null,
       ceiling: stats.stamina != null ? 101 + Number(stats.stamina) : null,
-      inventory: (c.inventory || []).map(o => ({
-        name: c.rsc.get(o.nameRsc), amount: o.amount || undefined, can: affordances(o.flags) })),
+      inventory: (c.inventory || []).map(o => {
+        const nm = c.rsc.get(o.nameRsc);
+        const sides = isPrismName(nm) ? prismSides.sidesFor(agent, o.id, { lastSaveAt: lastSaveAtOf(c) }) : null;
+        return { name: nm, amount: o.amount || undefined, can: affordances(o.flags),
+                 ...(sides ? { sides } : {}) };
+      }),
       max_carry: st?.policy?.maxCarry ?? null,
       food_reserve_fraction: st?.policy?.foodReserveFraction ?? null,
       max_weapons: st?.policy?.maxWeapons ?? null,
@@ -23328,6 +23383,7 @@ async function runAsSuccessor() {
       startReconciling();
       startPilotWatch();
       startAbilitySweep();
+      startPrismSweep();
       startWeaponErrands();
       startPlanDesk();
     },
@@ -23398,6 +23454,7 @@ if (argv.includes('--selftest')) {
     startReconciling();
     startPilotWatch();
     startAbilitySweep();
+    startPrismSweep();
     startWeaponErrands();
     startPlanDesk();
     if (dashboardPort != null) serveDashboard(dashboardPort);
@@ -23408,6 +23465,7 @@ if (argv.includes('--selftest')) {
     startReconciling();
     startPilotWatch();
     startAbilitySweep();
+    startPrismSweep();
     startWeaponErrands();
     startPlanDesk();
   }
