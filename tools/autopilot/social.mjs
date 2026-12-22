@@ -771,10 +771,13 @@ export class SocialPart {
    */
   reagentOnHand(name) {
     const c = this.s?.client;
-    const want = String(name).toLowerCase();
+    // Whitespace and case dropped on BOTH sides: the server's spell list says "Yrxlsap", the pack "yrxl sap"
+    // (Lew, 2026-12-22: bramble wall declined with 270 in the pack). m59-deskpractice.mjs reagentKey.
+    const want = String(name).toLowerCase().replace(/\s+/g, '');
+    if (!want) return 0;
     let n = 0;
     for (const o of (c?.inventory || [])) {
-      const nm = String(c.rsc.get(o.nameRsc) || '').toLowerCase();
+      const nm = String(c.rsc.get(o.nameRsc) || '').toLowerCase().replace(/\s+/g, '');
       if (nm.includes(want)) n += Number(o.amount ?? 1) || 1;
     }
     return n;

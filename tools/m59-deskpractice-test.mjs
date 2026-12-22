@@ -17,6 +17,7 @@ import { readToolSource } from './autopilot/source.mjs';
 import {
   PRACTICE_DEFAULTS, SERVICE_SPELLS, choosePractice, deskReserve, loadCatalogue,
   normalizePractice, offeredServices, reagentName, spellCost, pickCreatureTarget, touchedCreatures, catalogueEntry,
+  isReagent, buyHereWants,
 } from './m59-deskpractice.mjs';
 
 let pass = 0, fail = 0;
@@ -509,6 +510,42 @@ console.log('\na spell at 99 is not practised');
      JSON.stringify(all99));
   const unread = choosePractice({ practice, spells: both(null, null), mana: { value: 100, max: 120 }, have: rich, reserve });
   ok('an unread ability is practised as before', unread.cast?.name === 'purify', JSON.stringify(unread));
+}
+
+// A REAGENT NAME WITH A SPACE IN THE PACK. Lew, 2026-12-22: the server's spell list says
+// ["3xElderberry","1xYrxlsap"], the pack says "yrxl sap", and every bramble wall practice was declined
+// "short yrxlsap (0 on hand, 0 kept, needs 1)" with 270 in the pack. Whitespace and case are compared away
+// on both sides, at the catalogue name, the exact count, and the keeper's substring count.
+console.log('\nreagent names with spaces (yrxl sap):');
+{
+  const pack = [{ name: 'elderberry', amount: 45 }, { name: 'yrxl sap', amount: 270 }];
+  const rig = { s: { client: { inventory: pack.map((o, i) => ({ nameRsc: i, amount: o.amount })),
+                               rsc: { get: (i) => pack[i]?.name } } } };
+  const onHand = (item) => Autopilot.prototype.reagentOnHand.call(rig, item);
+  const cost = spellCost('bramble wall', cat);
+  const sap = cost?.reagents.find(([item]) => /yrxl/i.test(item));
+  ok('bramble wall costs 1 yrxl sap, named as the pack names it', sap?.[0] === 'yrxl sap' && sap?.[1] === 1, JSON.stringify(cost));
+  ok('reagentName("Yrxlsap") is "yrxl sap"', reagentName('Yrxlsap') === 'yrxl sap', reagentName('Yrxlsap'));
+  ok('reagentName("orctooth") is "orc tooth"', reagentName('orctooth') === 'orc tooth');
+  ok('reagentName("Firesand") is "fire sand"', reagentName('Firesand') === 'fire sand');
+  ok('the keeper counts 270 yrxl sap whichever way it is spelled',
+     onHand('yrxl sap') === 270 && onHand('Yrxlsap') === 270 && onHand('yrxlsap') === 270,
+     `${onHand('yrxl sap')}/${onHand('Yrxlsap')}/${onHand('yrxlsap')}`);
+  ok('and 45 elderberry', onHand('elderberry') === 45);
+  ok('isReagent matches "yrxl sap" to "Yrxlsap" and "dragonfly eye" to "DragonflyEye" spellings',
+     isReagent('yrxl sap', 'Yrxlsap') && isReagent('Yrxl Sap', 'yrxlsap') && isReagent('dragonfly eyes', 'dragonflyeye'));
+  const practice = normalizePractice({ spells: ['bramble wall'], keep: { yrxlsap: 10 } });
+  const reserve = deskReserve({ services: [], known: ['bramble wall'], keep: {} });
+  const spells = [{ name: 'bramble wall', targets: 0, ability: 20 }];
+  const lew = choosePractice({ practice, spells, mana: { value: 60, max: 60 }, have: onHand, reserve });
+  ok('Lew practises bramble wall with 270 yrxl sap in the pack', lew.cast?.name === 'bramble wall', JSON.stringify(lew));
+  const tight = choosePractice({ practice: normalizePractice({ spells: ['bramble wall'], keep: { yrxlsap: 270 } }),
+    spells, mana: { value: 60, max: 60 }, have: onHand, reserve });
+  ok('a keep written "yrxlsap" still holds back the "yrxl sap"', !tight.cast && /yrxl sap \(270 on hand, 270 kept, needs 1\)/.test(tight.why),
+     JSON.stringify(tight));
+  const wants = buyHereWants({ practice: normalizePractice({ spells: ['bramble wall'], buy_here: true }), spells, reserve,
+    exact: (item) => pack.filter(o => isReagent(o.name, item)).reduce((n, o) => n + o.amount, 0) });
+  ok('buy_here wants nothing: the 270 are counted exactly', wants.wants.size === 0, JSON.stringify([...wants.wants]));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
