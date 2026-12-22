@@ -71,6 +71,15 @@ pins the hook, the backfill and the board.
   the caster's stock — and the row says which of the three it got, because a two-hour-old
   figure and a live one must not render identically.
 
+  **A PRISM SAYS HOW MANY SIDES IT HAS** (operator, 2026-12-22): `/inventory` prints
+  "prism (3-sided)", "prism (5-sided) x2". Every prism is named "prism"; the count is only in its
+  LOOK text, so the broker's prism sweep (every 30s, `M59_PRISM_SWEEP_MS`, two looks a tick, never
+  through a piloted character or mid-save) looks at each unread one once and keeps the answer per
+  (character, object id) in memory, dropped on a save after the read, on the prism leaving that
+  pack, or after 12h. The fleet row's `pack_items` groups prisms by it (`label`, `sides`); a plain
+  "prism" means not read yet. The /hero pack tab shows the count too. `m59-prism-sides.mjs`,
+  pinned by `m59-prism-sides-test.mjs`.
+
   **TWO BANKS, AND `/economy` SAYS WHICH.** Ko'catan's Hungry Vaults (room 2005, account
   `kocatan`) are a separate account from the one Jasper and Tos share
   (`jasper-tos-barloque`): an island deposit cannot be drawn on the mainland. The bank column

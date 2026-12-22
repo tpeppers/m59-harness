@@ -214,7 +214,7 @@ export function renderHero(h, { localhost = false } = {}) {
       : 'The player profile has not been cached yet. Inspect it before assigning a join goal.';
 
   const items = (h.inventory || []).map(i => `
-    <tr><td>${lore(i.name)}</td>
+    <tr><td>${lore(i.name)}${i.sides ? ` (${esc(String(i.sides))}-sided)` : ''}</td>
         <td class="num dim">${i.amount ?? ''}</td>
         <td class="dim">${esc((i.can || []).join(', '))}</td></tr>`).join('');
 

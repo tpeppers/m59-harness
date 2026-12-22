@@ -2124,6 +2124,11 @@ the records it describes.
   when there are two — a write never guesses — then files it under `guild-plans/<room>.json`;
   the Economy board shows one rent per guild; and `m59-hall-chests` tells two halls' `r18c2`
   apart by `chest_id`. Scratch dirs only) and
+  `node tools/m59-prism-sides-test.mjs` (56 - a prism's side count on /inventory, "prism
+  (5-sided) x2": the parser against prism.kod's exact sentences, all three cardinals and every
+  glow ending, a non-prism text refused; prisms grouped by side count and an unread one as plain
+  "prism"; the per-(character, id) cache dropping an entry on a save after the read, on the prism
+  leaving the pack, and with age) and
   `node tools/m59-guild-registry-test.mjs` (58 — the data layer under those boards: a chest
   reading is refused without a hall ROOM NUMBER and filed under the hall it was read in, the
   same square in two halls is two chests, the flat layout reads as 714 whatever object id an old
