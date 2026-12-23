@@ -1,0 +1,648 @@
+// THE ORDER BOOK: orders for a character a PERSON is driving.
+//
+// C&C orders a bot by driving it. A person is asked instead: the order is shown on their debug
+// client, and what they do about it is reported back. This module never sends a game packet, takes
+// no lease, stops no bot and calls no acting tool. It reads and writes two small text files
+// (m59-guide-format.mjs) and answers four loopback calls. How it behaves: docs/m59-person-orders.md.
+//
+//   client  -> <dir>/guide/in/<claimed pid>.tsv   facts: "drawn", "accepted", "near"
+//   broker  -> <dir>/guide/out/<claimed pid>.tsv  the orders to draw
+//
+// THE CLIENT REPORTS FACTS; THIS FILE DECIDES STATES. No text a client wrote is passed on.
+//
+// Orders live in memory only. A broker handover ends them all: the companion that sent them is tied
+// to one broker pid, so nobody could control a carried order.
+import { promises as fsp } from 'node:fs';
+import { join } from 'node:path';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { parseGuideRequest, renderGuide, ORDER_ACTIONS } from './m59-guide-format.mjs';
+
+export const PERSON_ORDERS_SCHEMA = 'm59-orders/1';
+export const PERSON_ORDERS_PATH = '/orders/v1/';
+const TICK_MS = 250, HEARTBEAT_MS = 2000, MAX_BODY = 8192;
+const ADMIT_FRESH_MS = 3000, SILENT_MS = 15_000, LINGER_MS = 3000;
+const LIMIT_MS = { move: 180_000, attack: 180_000, regroup: 180_000, exit: 300_000, route: 45 * 60_000, cast: 60_000 };
+const NOT_SHOWN_MS = 30_000, COMMANDER_GONE_MS = 60_000, COMMANDER_GRACE_MS = 30_000;
+const UPDATE_MS = 10_000, UPDATE_SQUARES = 5, RATE = 4, SOUND_MS = 5000;
+const GONE_MS = 2000, STALL_MS = 5000, TAP_AGAIN_MS = 1500, DEATH_MS = 10_000, ROOM_KNOWN_MS = 3000;
+const CONTENTS_GRACE_MS = { attack: 15_000, cast: 3000 };
+const KEPT_ENDED = 200, KEPT_ENDED_MS = 10 * 60_000;
+const IN_ROOM = new Set(['move', 'attack', 'cast', 'hold', 'regroup']);
+const U32 = 0xffffffff;
+
+// ---------------------------------------------------------------- small checks
+const integer = (n, min = 1, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= min && n <= max;
+const label = s => typeof s === 'string' && s.length > 0 && s.length <= 256 && !/[\x00-\x1f\x7f]/.test(s);
+const nonce = s => typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s);
+const has = (o, keys) => !!o && typeof o === 'object' && !Array.isArray(o) &&
+  Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
+const sameText = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+const NO_SAFETY = Object.freeze({ harmful: false, area: false });
+
+export class OrderRefused extends Error {
+  constructor(code, message, status = 409) { super(message); this.code = code; this.status = status; }
+}
+const refuse = (code, message, status) => { throw new OrderRefused(code, message, status); };
+
+const TARGETS = {
+  move: t => has(t, ['col', 'row']) && integer(t.col, 1, 4096) && integer(t.row, 1, 4096),
+  hold: t => has(t, ['col', 'row', 'seconds']) && integer(t.col, 1, 4096) && integer(t.row, 1, 4096) && integer(t.seconds, 1, 600),
+  attack: t => has(t, ['object_id', 'name']) && integer(t.object_id, 1, U32) && label(t.name),
+  regroup: t => has(t, ['object_id', 'name']) && integer(t.object_id, 1, U32) && label(t.name),
+  route: t => has(t, ['destination_room']) && integer(t.destination_room),
+  exit: t => has(t, ['kind', 'destination_room', 'col', 'row', 'how', 'trigger']) && integer(t.destination_room) &&
+    [t.col, t.row].every(n => Number.isFinite(n) && n >= 1 && n <= 4096),
+  cast: t => has(t, ['spell_id', 'spell_name', 'object_id', 'name']) && integer(t.spell_id) && label(t.spell_name) &&
+    (t.object_id === 0 ? t.name === '' : integer(t.object_id, 1, U32) && label(t.name)),
+};
+const BINDING = ['fleet', 'broker_pid', 'agent', 'character', 'player_id', 'room', 'room_resource_id', 'room_security_u32'];
+
+function checkedOrder(value) {
+  const bad = why => refuse('bad-request', why, 400);
+  if (!has(value, ['id', 'clicked_at', 'binding', 'action', 'target'])) bad('an order has id, clicked_at, binding, action and target');
+  const { id, clicked_at, binding: b, action, target } = value;
+  if (!nonce(id) || !integer(clicked_at)) bad('invalid order id or time');
+  if (!has(b, BINDING) || !label(b.fleet) || !label(b.agent) || !label(b.character) || !integer(b.broker_pid) ||
+      !integer(b.player_id, 1, U32) || !integer(b.room) || !integer(b.room_resource_id, 1, U32) ||
+      !integer(b.room_security_u32, 0, U32)) bad('invalid binding');
+  if (!ORDER_ACTIONS.includes(action)) bad('unknown action');
+  if (!TARGETS[action](target)) refuse('bad-target', `not a valid ${action} target`);
+  return structuredClone(value);
+}
+
+// ---------------------------------------------------------------- places: fractional 1-based squares
+const centre = (col, row) => ({ col: Math.floor(col) + 0.5, row: Math.floor(row) + 0.5 });
+const placeOf = o => Number.isFinite(o?.x) && Number.isFinite(o?.y) ? { col: o.x / 64, row: o.y / 64 }
+  : Number.isFinite(o?.col) && Number.isFinite(o?.row) ? centre(o.col, o.row) : null;
+const apart = (a, b) => a && b ? Math.hypot(a.col - b.col, a.row - b.row) : null;
+
+// ---------------------------------------------------------------- the room, as the watcher sees it
+const contentsLive = look => look?.observation?.contents?.quality === 'live' && Array.isArray(look.objects);
+const selfId = look => look?.you?.object_id ?? look?.you?.id ?? null;
+// A player whose flag is missing counts as a player.
+const isPlayer = o => o.is_player !== false;
+const others = look => look.objects.filter(o => o && !o.is_self && o.id !== selfId(look));
+const canAttack = o => !isPlayer(o) && Array.isArray(o.can) && o.can.includes('attack');
+const keyOf = o => `${o.id}\t${o.name}`;
+const roomNumber = look => { const n = typeof look?.room === 'number' ? look.room : look?.room?.num; return integer(n) ? n : null; };
+
+// Which room is the character in? The client's own file is newest; the map number comes from the
+// look, and only once the look has caught up with the client. num is null until then.
+// `live` is only true for a look that shows the room the client is in.
+function whereabouts(look, rec) {
+  const wire = look?.room_wire ?? null, num = roomNumber(look), live = contentsLive(look);
+  if (rec) {
+    const agrees = wire ? wire.room_resource_id === rec.room_resource && wire.room_security_u32 === rec.room_security : live;
+    return { resource: rec.room_resource, security: rec.room_security, num: agrees ? num : null, live: live && agrees };
+  }
+  return live && wire ? { resource: wire.room_resource_id, security: wire.room_security_u32, num, live } : null;
+}
+
+const harmsBystanders = o => o.action === 'cast' && (o.safety.area || (o.safety.harmful && !o.object));
+const playersHere = look => others(look).some(isPlayer);
+
+// ---------------------------------------------------------------- the book
+export class PersonOrders {
+  #timer = null; #busy = null; #open = false; #enabled = false; #only = null; #ready = false; #now; #logged = new Map();
+  #slots = new Map(); #byId = new Map(); #asked = 0;
+
+  // dir: the client context folder (it holds guide/ and native/).
+  // facts(agent) -> { holder, claimPid, account, character, server, look, health_pct } or null
+  // Optional: agents() -> every roster agent; roomInfo(num) -> { name, room_resource }; brokerPid;
+  // isUnderworld({ num, name }); tickMs, where 0 means the caller ticks.
+  constructor({ dir, fleet, now = Date.now, facts, pidAlive, isUnderworld = r => /underworld/i.test(r?.name ?? ''),
+                log = () => {}, agents = null, roomInfo = () => null, brokerPid = process.pid, tickMs = TICK_MS }) {
+    this.dir = dir; this.fleet = fleet; this.facts = facts; this.pidAlive = pidAlive; this.isUnderworld = isUnderworld;
+    this.log = log; this.agents = agents; this.roomInfo = roomInfo; this.brokerPid = brokerPid; this.tickMs = tickMs; this.#now = now;
+  }
+
+  get enabled() { return this.#open && this.#enabled; }
+
+  start() {
+    if (this.#open) return;
+    this.#open = true; this.#asked = this.#now();
+    if (this.tickMs) {
+      this.#timer = setInterval(() => { if (!this.#busy) this.tick().catch(e => this.#say('tick', e.message)); }, this.tickMs);
+      this.#timer.unref();
+    }
+  }
+
+  // agents: the ones orders are on for; null or undefined means all of them.
+  setEnabled(on, agents = null) { this.#enabled = !!on; this.#only = Array.isArray(agents) ? new Set(agents) : null; }
+
+  // Every order has ended when this returns; the promise is the last write to the screens.
+  close(reason = 'C&C reconnecting') {
+    if (!this.#open) return Promise.resolve();
+    this.#open = false; clearInterval(this.#timer); this.#timer = null;
+    const slots = [...this.#slots.values()].filter(s => s.order);
+    for (const s of slots) this.#end(s, 'cancelled', 'closing');
+    return Promise.resolve(this.#busy).catch(() => {}).then(() => Promise.all(slots.map(s => this.#publish(s, reason))))
+      .then(() => { this.#slots.clear(); });
+  }
+
+  // ---- calls from the companion
+  async submit(value, { safety } = {}) {
+    this.#heard();
+    const order = checkedOrder(value), b = order.binding, known = this.#byId.get(order.id);
+    if (known) return this.#view(known, order.id);          // a retry of a request whose reply was lost
+    if (!this.#allows(b.agent)) refuse('off', 'orders to people are switched off');
+    if (b.fleet !== this.fleet || b.broker_pid !== this.brokerPid) refuse('changed', 'that click belongs to another broker');
+    if (order.action !== 'cast') safety = NO_SAFETY;
+    else if (typeof safety?.harmful !== 'boolean' || typeof safety?.area !== 'boolean') refuse('no-safety', 'a cast needs its safety');
+    const slot = this.#slot(b.agent);
+    // One at a time for each person, in the order they were clicked.
+    const mine = slot.lane.then(() => this.#admit(slot, order, safety));
+    slot.lane = mine.catch(() => {});
+    return mine;
+  }
+
+  state(id) {
+    this.#heard();
+    const o = this.#byId.get(id);
+    return o ? this.#view(o, id) : null;
+  }
+
+  async cancel({ id = null, agent = null } = {}) {
+    this.#heard();
+    const o = id !== null ? this.#byId.get(id) : this.#slots.get(agent)?.order;
+    // An id whose click was taken over by a newer one no longer speaks for the order.
+    if (!o || o.done || (id !== null && o.id !== id)) return { cancelled: 0 };
+    const slot = this.#slots.get(o.agent);
+    this.#end(slot, 'cancelled', '');
+    await this.#publish(slot);
+    return { cancelled: 1 };
+  }
+
+  people() {
+    this.#heard();
+    if (!this.#open) return [];
+    const out = [];
+    for (const agent of this.#roster()) {
+      const f = this.#facts(agent);
+      if (f?.holder === 'person') out.push(this.#person(agent, f));
+    }
+    return out;
+  }
+
+  // ---- one round: read each claimed client's file, judge its order, write what changed
+  tick() {
+    if (this.#busy) return this.#busy;
+    if (!this.#open) return Promise.resolve();
+    this.#busy = this.#round().finally(() => { this.#busy = null; });
+    return this.#busy;
+  }
+
+  async #round() {
+    this.#forget();
+    const agents = new Set([...this.#roster().filter(a => this.#allows(a)), ...[...this.#slots.values()].filter(s => s.order || s.out).map(s => s.agent)]);
+    await Promise.all([...agents].map(async agent => {
+      try { await this.#visit(agent); } catch (e) { this.#say('round:' + agent, e.message); }
+    }));
+  }
+
+  async #visit(agent) {
+    const f = this.#facts(agent), known = this.#slots.get(agent);
+    if (f?.holder !== 'person' && !known?.order && !known?.out) return;
+    const slot = this.#slot(agent), pid = f?.holder === 'person' ? f.claimPid : slot.order?.pid;
+    if (slot.order && !this.#allows(agent)) this.#end(slot, 'cancelled', '');
+    if (integer(pid)) await this.#read(slot, pid);
+    if (!this.#open) return;
+    this.#observe(slot, f);
+    if (slot.order) this.#judge(slot, this.#facts(agent));
+    await this.#publish(slot);
+  }
+
+  #slot(agent) {
+    let s = this.#slots.get(agent);
+    if (!s) this.#slots.set(agent, s = { agent, pid: null, rec: null, order: null, old: false, ended: [], out: null, lane: Promise.resolve(),
+      clicks: [], soundAt: -Infinity, zeroAt: -Infinity, trail: [], writing: Promise.resolve() });
+    return s;
+  }
+
+  #roster() {
+    const all = this.agents ? [...this.agents()] : this.#only ? [...this.#only] : [];
+    return all.length ? all : [...(this.#only ?? [])];
+  }
+  #allows(agent) { return this.enabled && (!this.#only || this.#only.has(agent)); }
+  #facts(agent) { try { return this.facts(agent) ?? null; } catch (e) { this.#say('facts:' + agent, e.message); return null; } }
+  #heard() { this.#asked = this.#now(); }
+  #say(key, text) {     // the same complaint at most once a minute
+    const t = this.#now();
+    if (t - (this.#logged.get(key) ?? -Infinity) < 60_000) return;
+    this.#logged.set(key, t); this.log(`[orders] ${key}: ${text}`);
+  }
+
+  // ---- files
+  async #folders() {
+    if (this.#ready) return;
+    // The client writes only when guide/in exists, so the folder is the invitation.
+    for (const d of ['in', 'out']) await fsp.mkdir(join(this.dir, 'guide', d), { recursive: true });
+    this.#ready = true;
+  }
+
+  async #read(slot, pid) {
+    if (this.enabled) await this.#folders();
+    if (slot.pid !== pid) { slot.pid = pid; slot.rec = null; slot.trail = []; }
+    let text = null;
+    try { text = await fsp.readFile(join(this.dir, 'guide', 'in', pid + '.tsv'), 'utf8'); }
+    catch (e) { if (e.code !== 'ENOENT') this.#say('read:' + slot.agent, e.code); }
+    slot.old = text === null && await this.#oldClient(pid);
+    const rec = text === null ? null : parseGuideRequest(text, this.#now());
+    // A bad or half-seen file is only silence. Silence has its own, much longer, limit.
+    if (rec && rec.pid === pid && slot.pid === pid && rec.at >= (slot.rec?.at ?? 0)) slot.rec = rec;
+  }
+
+  // Older clients write native/<pid>.tsv and no guide file: "has no order display" is not "not playing".
+  async #oldClient(pid) {
+    try { return Math.abs(this.#now() - (await fsp.stat(join(this.dir, 'native', pid + '.tsv'))).mtimeMs) < 10_000; }
+    catch { return false; }
+  }
+
+  #publish(slot, status = '') {
+    slot.writing = slot.writing.then(() => this.#write(slot, status)).catch(e => this.#say('write:' + slot.agent, e.code ?? e.message));
+    return slot.writing;
+  }
+
+  async #write(slot, status) {
+    const now = this.#now(), pid = slot.order?.pid ?? slot.out?.pid ?? slot.ended.at(-1)?.pid;
+    if (!pid) return;
+    const session = slot.order?.session ?? slot.ended.at(-1)?.session ?? slot.out?.session;
+    const ended = slot.ended.filter(o => now - o.endedAt < LINGER_MS && o.pid === pid && o.session === session).slice(-3);
+    const orders = [...ended, ...(slot.order ? [slot.order] : [])];
+    const file = join(this.dir, 'guide', 'out', pid + '.tsv');
+    if (!orders.length && !status) {
+      // One empty file clears the screen, then silence. A client that is gone gets no file at all.
+      if (!slot.out) return;
+      if (!this.pidAlive(pid)) { slot.out = null; await fsp.rm(file, { force: true }); return; }
+    }
+    const shown = orders.map(o => this.#drawn(o, now));
+    const key = JSON.stringify([pid, session, status, shown.map((o, i) => ({ ...o, left_ms: this.#deadline(orders[i]) }))]);
+    if (slot.out?.key === key && now - slot.out.at < HEARTBEAT_MS) return;
+    await this.#folders();
+    const tmp = join(this.dir, 'guide', 'out', pid + '.tmp');
+    await fsp.writeFile(tmp, renderGuide({ at: now, pid, session, status, orders: shown }));
+    await fsp.rename(tmp, file);           // a client reading it right now makes this throw: next tick retries
+    slot.out = orders.length ? { key, at: now, pid, session } : null;
+  }
+
+  #drawn(o, now) {
+    const t = o.target, at = o.action === 'exit' || o.action === 'move' || o.action === 'hold';
+    const room = 'destination_room' in t ? this.#room(t.destination_room) : null;
+    return { id: o.guideId, rev: o.rev, action: o.action, state: o.state, left_ms: o.done ? 0 : Math.max(0, this.#deadline(o) - now),
+      room_resource: o.room_resource, room_security: o.room_security, quiet: o.quiet, title: titleOf(o, room),
+      ground: at ? { col: t.col, row: t.row } : null,
+      object: o.object ? { object_id: o.object.id, name: o.object.name,
+        friendly: o.action === 'regroup' || (o.action === 'cast' && !o.safety.harmful) } : null,
+      destination: room, spell: o.action === 'cast' ? { name: t.spell_name, harmful: o.safety.harmful } : null };
+  }
+
+  #room(num) {
+    let r = null; try { r = this.roomInfo(num); } catch (e) { this.#say('room', e.message); }
+    return { name: label(r?.name) ? r.name : `room ${num}`, room_resource: integer(r?.room_resource, 0, U32) ? r.room_resource : 0 };
+  }
+
+  // ---- admission
+  async #admit(slot, click, safety) {
+    const b = click.binding, before = this.#facts(b.agent);
+    if (before?.holder !== 'person') refuse('not-person', 'no person is playing that character');
+    const pid = before.claimPid;
+    if (!integer(pid) || !this.pidAlive(pid)) refuse('no-client', 'their client is not running');
+    await this.#read(slot, pid);
+    // Everything below is one uninterrupted step, on facts read again after the waiting.
+    const now = this.#now(), f = this.#facts(b.agent), rec = slot.rec;
+    if (!this.#allows(b.agent)) refuse('off', 'orders to people are switched off');
+    if (f?.holder !== 'person') refuse('not-person', 'no person is playing that character');
+    if (slot.old) refuse('no-display', 'no order display on their client');
+    if (f.claimPid !== pid || slot.pid !== pid || !rec || now - rec.at > ADMIT_FRESH_MS || !belongs(rec, f))
+      refuse('no-client', 'not in the game yet');
+    if (!rec.caps.includes('orders')) refuse('no-display', 'no order display on their client');
+    if (!rec.display) refuse('hidden', 'orders are hidden on their screen');
+    const where = whereabouts(f.look, rec);
+    if (b.character !== f.character || rec.player_id !== b.player_id || rec.room_resource !== b.room_resource_id ||
+        rec.room_security !== b.room_security_u32 || (where.num !== null && where.num !== b.room))
+      refuse('changed', 'the character or its room changed; click again');
+    const object = this.#target(click, safety, f.look, rec, where.live);
+
+    slot.clicks = slot.clicks.filter(t => now - t < 1000);
+    if (slot.clicks.length >= RATE) refuse('rate', 'too many orders at once');
+    slot.clicks.push(now);
+
+    const next = { action: click.action, target: click.target, safety, object };
+    const o = slot.order;
+    if (o && o.pid === pid && o.session === rec.session && isUpdate(o, next, now)) this.#update(slot, click, next, now);
+    else {
+      if (o) this.#end(slot, 'replaced', '');
+      this.#create(slot, click, next, rec, now);
+    }
+    this.#byId.set(click.id, slot.order);
+    this.#judge(slot, f);
+    const mine = this.#byId.get(click.id);
+    await this.#publish(slot);
+    return this.#view(mine, click.id);
+  }
+
+  // The PvE rules. Everything a target must be, in the room as it is this moment.
+  #target(click, safety, look, rec, live) {
+    const { action, target: t } = click;
+    if (action === 'move' || action === 'hold') {
+      const size = look?.room?.size;
+      if ((size?.cols && t.col > size.cols) || (size?.rows && t.row > size.rows)) refuse('bad-target', 'that square is outside the room');
+      return null;
+    }
+    if (action === 'exit' || action === 'route') return null;
+    const own = action === 'cast' && t.object_id === click.binding.player_id;
+    if (own && t.name !== click.binding.character) refuse('bad-target', 'that is not this character');
+    if (action !== 'regroup' && !live) refuse('bad-target', 'waiting to see what is around them');
+    let object = null;
+    if (own) object = { id: rec.player_id, name: t.name, self: true, player: true, place: null };
+    else if (t.object_id) {
+      if (action === 'regroup' && t.object_id === click.binding.player_id) refuse('bad-target', 'they are that character');
+      const found = live ? others(look).filter(o => o.id === t.object_id && o.name === t.name) : [];
+      if (live && found.length !== 1) refuse('bad-target', 'that target is gone');
+      if (found[0] && action === 'regroup' && !isPlayer(found[0])) refuse('bad-target', 'that is not a player');
+      if (found[0] && (action === 'attack' || safety.harmful) && !canAttack(found[0]))
+        refuse('bad-target', isPlayer(found[0]) ? 'never at a player' : 'that cannot be attacked');
+      object = { id: t.object_id, name: t.name, self: false, player: found[0] ? isPlayer(found[0]) : true, place: placeOf(found[0]) };
+    }
+    if (own && safety.harmful) refuse('bad-target', 'never at a player');
+    if (action === 'cast' && harmsBystanders({ action, safety, object }) && playersHere(look)) refuse('players-near', 'other players are here');
+    return object;
+  }
+
+  #create(slot, click, next, rec, now) {
+    const loud = now - slot.soundAt >= SOUND_MS;
+    if (loud) slot.soundAt = now;
+    const b = click.binding;
+    slot.order = { ...next, id: click.id, guideId: click.id, agent: slot.agent, pid: rec.pid, session: rec.session, rev: 1,
+      state: 'asked', done: false, code: '', room: b.room, room_resource: b.room_resource_id, room_security: b.room_security_u32,
+      createdAt: now, clickedAt: now, expiresAt: now + this.#limit(next), quiet: !loud, distance: null,
+      shown: false, acceptedAt: null, liveAt: now, watchId: null, seenKeys: new Set(), goneAt: null, roomKey: b.room_resource_id + ':' + b.room_security_u32, changedAt: now, measured: null, anchor: null, progressAt: now, path: [] };
+  }
+
+  #update(slot, click, next, now) {
+    const o = slot.order;
+    // The click that asked before now reads "replaced"; the mark on the screen keeps its name, so
+    // what the person already answered still counts.
+    this.#byId.set(o.id, { ...o, state: 'replaced', done: true, code: '', endedAt: now });
+    const moved = JSON.stringify([o.target, o.safety]) !== JSON.stringify([next.target, next.safety]);
+    Object.assign(o, next, { id: click.id, clickedAt: now, createdAt: now, expiresAt: now + this.#limit(next), goneAt: null });
+    if (moved) { o.rev++; o.quiet = o.shown || o.quiet; o.path = []; o.anchor = null; o.progressAt = now; o.seenKeys = new Set(); o.watchId = null; }
+  }
+
+  #limit(next) { return next.action === 'hold' ? (next.target.seconds + 30) * 1000 : LIMIT_MS[next.action]; }
+  // Nobody has asked about any order for a minute: it may not outlive the commander for long.
+  // Worked out each time, so a commander who comes back gets the full time back.
+  #deadline(o) {
+    if (o.done) return o.expiresAt;
+    return this.#now() - this.#asked > COMMANDER_GONE_MS ? Math.min(o.expiresAt, this.#asked + COMMANDER_GONE_MS + COMMANDER_GRACE_MS) : o.expiresAt;
+  }
+
+  // ---- what the person is doing, order or not
+  #observe(slot, f) {
+    const now = this.#now(), rec = slot.rec;
+    if (f?.health_pct === 0) slot.zeroAt = now;
+    if (rec?.position && slot.trail.at(-1)?.at !== rec.at)
+      slot.trail.push({ at: rec.at, room: rec.room_resource, col: rec.position.x / 1024 + 1, row: rec.position.y / 1024 + 1 });
+    slot.trail = slot.trail.filter(p => now - p.at < 2500);
+  }
+
+  // ---- the judgement. First match wins; an ended order is never judged again.
+  #judge(slot, f) {
+    const o = slot.order, now = this.#now(), end = (state, code) => this.#end(slot, state, code);
+    const rec = slot.rec && slot.rec.pid === o.pid ? slot.rec : null;
+
+    // 1. Still the same person at the same client?
+    if (!this.pidAlive(o.pid)) return end('failed', 'client-gone');
+    if (f && f.holder !== 'person') return end('failed', 'control-returned');
+    if (f && f.claimPid !== o.pid) return end('failed', 'client-gone');
+    if (rec && (rec.session !== o.session || (f && !belongs(rec, f)))) return end('failed', 'client-gone');
+    if (now - (rec?.at ?? o.createdAt) > SILENT_MS) return end('failed', 'client-gone');
+    const heard = rec && now - rec.at <= 6000 ? rec : null, look = f?.look ?? null;
+
+    // 2. Still in a room where the order means something?
+    const where = whereabouts(look, heard);
+    const here = !where || (where.resource === o.room_resource && where.security === o.room_security && (where.num === null || where.num === o.room));
+    const roomKey = where ? where.resource + ':' + where.security : o.roomKey;
+    if (roomKey !== o.roomKey) { o.roomKey = roomKey; o.changedAt = now; }
+    if (!here) {
+      const known = where.num !== null, room = { num: where.num, name: known ? look?.room?.name ?? null : null };
+      const died = (known && this.isUnderworld(room)) || (slot.zeroAt <= o.changedAt + 1000 && o.changedAt - slot.zeroAt <= DEATH_MS);
+      if (known && !IN_ROOM.has(o.action) && where.num === o.target.destination_room) return end('completed', '');
+      if (died) return end('expired', 'died');
+      // Wait a moment for the room's number: it tells a death from a walk through a door.
+      if (IN_ROOM.has(o.action) && (known || now - o.changedAt >= ROOM_KNOWN_MS)) return end('expired', 'left-room');
+      if (o.action === 'exit' && known) return end('expired', 'left-room');
+    }
+    if (here && o.action === 'route' && where?.num === o.target.destination_room) return end('completed', '');
+
+    // 3. Still allowed? The same rules as at the click, for as long as the order lives.
+    if (here && where?.live) {
+      o.liveAt = now;
+      const verdict = this.#watchTarget(o, look, heard, now);
+      if (verdict) return end(...verdict);
+      if (harmsBystanders(o) && playersHere(look)) return end('failed', 'players-near');
+    } else {
+      o.goneAt = null;
+      if (here && now - o.liveAt > (CONTENTS_GRACE_MS[o.action] ?? Infinity)) return end('failed', 'contents-lost');
+    }
+
+    // 4. What the client reports. Each fact is repeated until the order goes, so nothing is missed.
+    const facts = (heard?.facts ?? []).filter(s => s.order_id === o.guideId && s.rev <= o.rev);
+    const said = fact => facts.some(s => s.fact === fact), saidNow = fact => facts.some(s => s.fact === fact && s.rev === o.rev);
+    if (saidNow('invalid')) return end('failed', 'bad-target');
+    if (said('declined')) return end('declined', '');
+    if (facts.length) o.shown = true;
+    if (said('accepted')) o.acceptedAt ??= now;
+    if (!here) return;
+    this.#measure(o, slot, look, heard, now);
+    if (saidNow('near') && (o.action === 'move' || o.action === 'regroup' || (o.action === 'exit' && o.target.destination_room === o.room)))
+      return end('completed', '');
+    // Only a cast or a hold can be finished by saying so. Everything else needs evidence.
+    if (saidNow('done') && (o.action === 'cast' || o.action === 'hold') && o.acceptedAt !== null && now - o.acceptedAt >= TAP_AGAIN_MS)
+      return end('completed', '');
+    if (o.action === 'hold' && o.shown && now >= o.createdAt + o.target.seconds * 1000 && o.measured && o.distance <= 2) return end('completed', '');
+
+    // 5. How it is going.
+    const engaged = o.action === 'attack' && ((heard?.target?.object_id === o.object.id) || (o.measured && o.distance <= 2));
+    const closer = o.measured && ['move', 'exit', 'regroup'].includes(o.action) && o.path.some(p => now - p.at <= 3000 && p.d - o.distance >= 3);
+    if (engaged) o.progressAt = now;
+    if (o.state === 'doing') { if (now - o.progressAt >= STALL_MS) o.state = 'stalled'; }
+    else if (o.state === 'stalled') { if (o.progressAt === now) o.state = 'doing'; }
+    else if (engaged || closer) { o.state = 'doing'; o.progressAt = now; }
+    else if (o.acceptedAt !== null) o.state = 'accepted';
+    else if (said('seen')) o.state = 'seen';
+
+    // 6. Out of time.
+    if (!o.shown && now - o.createdAt >= NOT_SHOWN_MS) return end('failed', 'not-shown');
+    if (now >= this.#deadline(o)) return end('expired', 'time');
+  }
+
+  // Follow the ordered object through this look. Returns an ending, or nothing.
+  // SAVES RENUMBER OBJECTS, and a death beside a second rat looks almost the same. A new id is
+  // believed only when the character's own id changed too, or the candidate was not here before.
+  #watchTarget(o, look, rec, now) {
+    if (!o.object) return null;
+    if (o.object.self) { const id = rec?.player_id ?? selfId(look); if (integer(id) && id !== o.object.id) { o.object.id = id; o.rev++; o.quiet = true; } return null; }
+    const here = others(look), mine = selfId(look), saved = o.watchId !== null && mine !== null && mine !== o.watchId;
+    let hit = here.find(x => x.id === o.object.id && x.name === o.object.name) ?? null;
+    if (!hit || saved) {
+      const near = here.filter(x => x.name === o.object.name && (o.object.player ? isPlayer(x)
+        : (apart(placeOf(x), o.object.place) ?? Infinity) <= 2) && (saved || o.object.player || !o.seenKeys.has(keyOf(x))));
+      if (near.length > 1) return ['failed', 'target-changed'];
+      if (near.length === 1) hit = near[0];
+      else if (saved) return ['failed', 'target-changed'];
+    }
+    o.watchId = mine ?? o.watchId;
+    o.seenKeys = new Set(here.map(keyOf));
+    if (!hit) {
+      o.goneAt ??= now;
+      if (now - o.goneAt < GONE_MS) return null;
+      return o.action === 'attack' ? ['completed', ''] : ['failed', 'target-changed'];
+    }
+    o.goneAt = null;
+    if ((o.action === 'attack' || o.safety.harmful) && !canAttack(hit)) return ['failed', 'bad-target'];
+    if (hit.id !== o.object.id) { o.object.id = hit.id; o.rev++; o.quiet = true; }
+    o.object.player = isPlayer(hit);
+    o.object.place = placeOf(hit) ?? o.object.place;
+    return null;
+  }
+
+  // Distance to the mark, from whichever position is newer: the client's or the watcher's.
+  #measure(o, slot, look, rec, now) {
+    const goal = o.object ? (o.object.self ? null : o.object.place) : 'col' in o.target ? centre(o.target.col, o.target.row) : null;
+    const seen = look?.observation?.position, watcher = seen?.quality === 'live' && Number.isFinite(seen.at_ms) ? seen.at_ms : -Infinity;
+    const own = rec?.position ? rec.at : -Infinity, at = Math.max(own, watcher);
+    const me = own >= watcher && rec?.position ? { col: rec.position.x / 1024 + 1, row: rec.position.y / 1024 + 1 } : placeOf(look?.you);
+    const d = now - at <= 3000 ? apart(goal, me) : null;
+    o.measured = d !== null;
+    // Not knowing where they are is not evidence that they stopped.
+    if (d === null) { o.progressAt = Math.max(o.progressAt, o.state === 'doing' ? now : 0); return; }
+    o.distance = Math.round(d * 10) / 10;
+    o.path = o.path.filter(p => now - p.at <= 3000); o.path.push({ at: now, d });
+    if (o.anchor === null || d > o.anchor) o.anchor = d;
+    else if (o.anchor - d >= 1) { o.anchor = d; o.progressAt = now; }
+  }
+
+  #end(slot, state, code) {
+    const o = slot.order;
+    if (!o) return;
+    o.state = state; o.code = code; o.done = true; o.endedAt = this.#now();
+    slot.order = null; slot.ended.push(o);
+  }
+
+  #forget() {
+    const now = this.#now();
+    for (const s of this.#slots.values()) s.ended = s.ended.filter(o => now - o.endedAt < SILENT_MS);
+    const ended = [...this.#byId].filter(([, o]) => o.done);
+    ended.forEach(([id, o], i) => { if (now - o.endedAt > KEPT_ENDED_MS || i < ended.length - KEPT_ENDED) this.#byId.delete(id); });
+  }
+
+  // ---- views
+  #view(o, id = o.id) {
+    return { id, agent: o.agent, action: o.action, state: o.state, done: o.done, code: o.code, distance: o.distance,
+      expires_at: this.#deadline(o), executed: false };
+  }
+
+  #person(agent, f) {
+    const now = this.#now(), slot = this.#slots.get(agent), look = f.look ?? null, rec = slot?.rec && slot.pid === f.claimPid && now - slot.rec.at <= 6000 && belongs(slot.rec, f) ? slot.rec : null;
+    const live = rec ? whereabouts(look, rec).live : contentsLive(look);
+    const display = !this.#allows(agent) ? 'off' : !rec ? (slot?.old && slot.pid === f.claimPid ? 'no-display' : 'no-client')
+      : !rec.caps.includes('orders') ? 'no-display' : rec.display ? 'ready' : 'hidden';
+    const seen = look?.observation?.position?.at_ms, at = Math.max(Number.isFinite(seen) && seen > 0 ? seen : -Infinity, rec?.position ? rec.at : -Infinity);
+    const chosen = rec?.target && live ? others(look).find(o => o.id === rec.target.object_id) : null;
+    const me = rec?.position ? { col: rec.position.x / 1024 + 1, row: rec.position.y / 1024 + 1 } : placeOf(look?.you);
+    const fighting = chosen && canAttack(chosen) && (apart(placeOf(chosen), me) ?? Infinity) <= 3;
+    const steps = (slot?.trail ?? []).filter(p => p.room === rec?.room_resource && now - p.at < 2500);
+    const moving = steps.length > 1 && apart(steps[0], steps.at(-1)) >= 0.5;
+    const activity = !rec ? 'idle' : !rec.front ? 'away' : rec.idle_s >= 30 ? 'idle' : fighting ? 'fighting' : moving ? 'moving' : 'standing';
+    const last = slot?.order ?? slot?.ended.at(-1) ?? null;
+    return { agent, character: String(f.character ?? ''), session: rec?.session ?? '', display, contents: live ? 'live' : 'none',
+      position_age_ms: at > -Infinity ? Math.max(0, now - at) : null, activity,
+      // The broker's own name for the thing, never the client's text.
+      activity_target: activity === 'fighting' ? chosen.name : '',
+      health_pct: Number.isFinite(f.health_pct) ? f.health_pct : null,
+      order: last ? this.#view(last) : null };
+  }
+}
+
+function belongs(rec, f) {
+  return sameText(rec.account, f.account) && sameText(rec.server, f.server) && rec.character === f.character;
+}
+
+// A second click is the SAME order when it asks for the same thing, or shifts a walk. Accepting an
+// attack on one creature is not accepting an attack on another, so a new target is a new order.
+function isUpdate(o, next, now) {
+  if (o.action !== next.action) return false;
+  if (o.action === 'move' || o.action === 'hold')
+    return now - o.clickedAt <= UPDATE_MS || apart(centre(o.target.col, o.target.row), centre(next.target.col, next.target.row)) <= UPDATE_SQUARES;
+  if (o.object || next.object) return o.object?.id === next.object?.id && o.target.spell_id === next.target.spell_id;
+  return JSON.stringify(o.target) === JSON.stringify(next.target);
+}
+
+function titleOf(o, room) {
+  switch (o.action) {
+    case 'move': return 'Move here';
+    case 'hold': return 'Stay here';
+    case 'exit': return 'Take this exit';
+    case 'attack': return `Attack ${o.object.name}`;
+    case 'cast': return `Cast ${o.target.spell_name}`;
+    default: return `Go to ${o.action === 'regroup' ? o.object.name : room.name}`;
+  }
+}
+
+// ---------------------------------------------------------------- POST /orders/v1/{submit,state,cancel,people}
+// "Loopback only" is not enough here: the operator gateway and the friend gate both forward to
+// loopback. So every call carries the token, and a browser page or a forwarded request is refused.
+// Returns a promise of false when the path is not one of ours.
+export async function servePersonOrders(req, res, { orders, local, token }) {
+  const path = String(req.url ?? '').split('?')[0];
+  if (!path.startsWith(PERSON_ORDERS_PATH)) return false;
+  const reply = (status, body) => {
+    const text = JSON.stringify(body);
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text)});
+    res.end(text); return true;
+  };
+  const no = (status, code, error) => { req.resume(); return reply(status, { error, code }); };
+  const h = req.headers;
+  if (!local || h.origin !== undefined || h['x-m59-operator'] !== undefined || h.forwarded !== undefined || h['x-forwarded-for'] !== undefined)
+    return no(403, 'forbidden', 'orders are taken only from the companion on this computer');
+  if (!tokenMatches(h.authorization, token)) return no(401, 'forbidden', 'the order token is missing or wrong');
+  if (!orders?.enabled) return no(409, 'off', 'orders to people are switched off');
+  if (req.method !== 'POST') return no(405, 'bad-request', 'POST only');
+  if (!/^application\/json\s*(;|$)/i.test(h['content-type'] ?? '')) return no(415, 'bad-request', 'JSON only');
+  const chunks = []; let size = 0;
+  try {
+    for await (const c of req) {
+      size += c.length;
+      if (size <= MAX_BODY) chunks.push(c);              // read on, so that the answer can be delivered
+      else if (size > 64 * MAX_BODY) return true;        // and hang up on anyone who does not stop
+    }
+  } catch { return true; }                               // the caller hung up
+  if (size > MAX_BODY) return reply(413, { error: 'over 8 KB', code: 'bad-request' });
+  let body = null;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* refused below */ }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'not a JSON object', code: 'bad-request' });
+  try {
+    switch (path.slice(PERSON_ORDERS_PATH.length)) {
+      case 'submit':
+        if (body.schema !== PERSON_ORDERS_SCHEMA) refuse('bad-request', `schema must be ${PERSON_ORDERS_SCHEMA}`, 400);
+        return reply(200, await orders.submit(body.order, { safety: body.safety }));
+      case 'state': return reply(200, orders.state(body.id) ?? refuse('unknown', 'no such order', 404));
+      case 'cancel':
+        if ((typeof body.id === 'string') === (typeof body.agent === 'string')) refuse('bad-request', 'give an id or an agent', 400);
+        return reply(200, await orders.cancel(typeof body.id === 'string' ? { id: body.id } : { agent: body.agent }));
+      case 'people': return reply(200, { people: orders.people() });
+      default: return reply(404, { error: 'no such call', code: 'unknown' });
+    }
+  } catch (e) {
+    if (e instanceof OrderRefused) return reply(e.status, { error: e.message, code: e.code });
+    orders.log?.(`[orders] ${path}: ${e.message}`);
+    return reply(500, { error: 'the order book failed', code: 'failed' });
+  }
+}
+
+function tokenMatches(header, token) {
+  if (typeof token !== 'string' || token.length < 16 || typeof header !== 'string') return false;
+  const hash = s => createHash('sha256').update(s).digest();
+  return timingSafeEqual(hash(header), hash(`Bearer ${token}`));
+}
