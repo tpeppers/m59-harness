@@ -193,8 +193,14 @@ function sealedChannel(sock, reader, sendKey, recvKey) {
 
 // ------------------------------------------------------------------ serve (home)
 
+// THE ROSTER HOLDS THE PASSWORDS, and a JSON error quotes the text around the fault. So what went wrong is
+// never said beyond this, neither to the far side nor in the log.
+function readRoster(stateFile) {
+  try { return JSON.parse(readFileSync(stateFile, 'utf8')) ?? {}; }
+  catch (e) { throw new Error(`the roster cannot be read${typeof e.code === 'string' ? ` (${e.code})` : ': it is not valid JSON'}`); }
+}
 function rosterEntry(stateFile, name) {
-  const s = JSON.parse(readFileSync(stateFile, 'utf8'));
+  const s = readRoster(stateFile);
   const low = String(name).toLowerCase();
   for (const [agent, e] of Object.entries(s)) {
     const c = e?.credentials;
@@ -300,7 +306,7 @@ async function serve(argv) {
 }
 
 function rosterServer(stateFile) {
-  const c = Object.values(JSON.parse(readFileSync(stateFile, 'utf8'))).find(e => e?.credentials)?.credentials ?? {};
+  const c = Object.values(readRoster(stateFile)).find(e => e?.credentials)?.credentials ?? {};
   return { host: c.host || '127.0.0.1', port: Number(c.port || 5959) };
 }
 // ITS OWN PLACE FOR ITS ADVERT (M59_EVIDENCE_DIR), or the fleet terminal would find it there and send
@@ -311,11 +317,13 @@ function proxyCommand(p, stateFile) {
     `--server ${s.host}:${s.port} --observe --gate-control ${p.gate} --attach ${p.attach} --fleet-state ${resolve(stateFile)}`;
 }
 
+// The far side gets one of these sentences and nothing else; what exactly went wrong is for the log here.
 async function whyNot(gate, key, agent) {
-  const c = gate.entry(agent)?.creds;
+  const at = async (sentence, f) => { try { return await f(); } catch (e) { gate.log('check', agent + ':', e.message); throw new Error(sentence); } };
+  const c = (await at('the roster cannot be read there', () => gate.entry(agent)))?.creds;
   if (!c) return `no character ${agent} in the roster`;
-  await checkProxy(gate.proxy, { host: c.host || '127.0.0.1', port: Number(c.port || 5959) });
-  const row = pilotRow(await gate.broker('pilot', { action: 'status' }, 4000), agent);
+  await at('the second proxy is not ready there', () => checkProxy(gate.proxy, { host: c.host || '127.0.0.1', port: Number(c.port || 5959) }));
+  const row = await at('the broker does not answer there', async () => pilotRow(await gate.broker('pilot', { action: 'status' }, 4000), agent));
   const mine = row && [...gate.sessions].some(s => s.key === key && s.pid === row.pid);
   return row && !mine ? `${agent} is already held here` : null;
 }
@@ -604,7 +612,7 @@ function revoke(argv) {
 function checkFolder(argv) {
   if (!argv[1] || argv[1].startsWith('--')) throw new Error('check-folder <client folder> --fleet <name>');
   const { stateFile } = resolveFleet(argv);
-  const bad = checkClientFolder(resolve(argv[1]), Object.values(JSON.parse(readFileSync(stateFile, 'utf8'))).map(e => e?.credentials));
+  const bad = checkClientFolder(resolve(argv[1]), Object.values(readRoster(stateFile)).map(e => e?.credentials));
   for (const b of bad) console.log(b);
   console.log(bad.length ? `NOT safe to give away: ${bad.length} thing(s) to remove` : 'nothing of this computer in it');
   if (bad.length) process.exitCode = 1;

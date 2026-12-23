@@ -397,7 +397,10 @@ export class PersonOrders {
     // what the person already answered still counts.
     this.#byId.set(o.id, { ...o, state: 'replaced', done: true, code: '', endedAt: now });
     const moved = JSON.stringify([o.target, o.safety]) !== JSON.stringify([next.target, next.safety]);
-    Object.assign(o, next, { id: click.id, clickedAt: now, createdAt: now, expiresAt: now + this.#limit(next), goneAt: null });
+    // The binding was checked just now, so the newest click also says where the person is.
+    const b = click.binding;
+    Object.assign(o, next, { id: click.id, clickedAt: now, createdAt: now, expiresAt: now + this.#limit(next), goneAt: null,
+      room: b.room, room_resource: b.room_resource_id, room_security: b.room_security_u32 });
     if (moved) { o.rev++; o.quiet = o.shown || o.quiet; o.path = []; o.anchor = null; o.progressAt = now; o.seenKeys = new Set(); o.watchId = null; }
   }
 
@@ -465,17 +468,19 @@ export class PersonOrders {
     if (said('declined')) return end('declined', '');
     if (facts.length) o.shown = true;
     if (said('accepted')) o.acceptedAt ??= now;
-    if (!here) return;
-    this.#measure(o, slot, look, heard, now);
-    if (saidNow('near') && (o.action === 'move' || o.action === 'regroup' || (o.action === 'exit' && o.target.destination_room === o.room)))
+    // Away from the order's own room (most of a route) nothing can be measured or reached, but the answer
+    // and the clock still count: steps 5 and 6 are for every room.
+    if (here) this.#measure(o, slot, look, heard, now);
+    else { o.measured = false; o.distance = null; o.progressAt = now; }
+    if (here && saidNow('near') && (o.action === 'move' || o.action === 'regroup' || (o.action === 'exit' && o.target.destination_room === o.room)))
       return end('completed', '');
     // Only a cast or a hold can be finished by saying so. Everything else needs evidence.
     if (saidNow('done') && (o.action === 'cast' || o.action === 'hold') && o.acceptedAt !== null && now - o.acceptedAt >= TAP_AGAIN_MS)
       return end('completed', '');
-    if (o.action === 'hold' && o.shown && now >= o.createdAt + o.target.seconds * 1000 && o.measured && o.distance <= 2) return end('completed', '');
+    if (here && o.action === 'hold' && o.shown && now >= o.createdAt + o.target.seconds * 1000 && o.measured && o.distance <= 2) return end('completed', '');
 
     // 5. How it is going.
-    const engaged = o.action === 'attack' && ((heard?.target?.object_id === o.object.id) || (o.measured && o.distance <= 2));
+    const engaged = here && o.action === 'attack' && ((heard?.target?.object_id === o.object.id) || (o.measured && o.distance <= 2));
     const closer = o.measured && ['move', 'exit', 'regroup'].includes(o.action) && o.path.some(p => now - p.at <= 3000 && p.d - o.distance >= 3);
     if (engaged) o.progressAt = now;
     if (o.state === 'doing') { if (now - o.progressAt >= STALL_MS) o.state = 'stalled'; }
@@ -573,6 +578,8 @@ export class PersonOrders {
       // The broker's own name for the thing, never the client's text.
       activity_target: activity === 'fighting' ? chosen.name : '',
       health_pct: Number.isFinite(f.health_pct) ? f.health_pct : null,
+      // Seconds since they last touched anything, by their client: "idle" above only starts at 30.
+      idle_s: rec ? rec.idle_s : null,
       order: last ? this.#view(last) : null };
   }
 }

@@ -759,6 +759,8 @@ _verify2.mjs
 # Local integration performance samples; no live fleet telemetry in git.
 /substrate/perf/
 /substrate/client-context/
+# The friend gate's second proxy writes its own advert here (docs/m59-friend-play.md).
+/substrate/friend-proxy/
 
 # WHAT MANA NODES A CHARACTER HAS MELDED, and how each one was reached. Per-character and
 # per-machine: it names characters, and a stranger cloning this repository has none of them.

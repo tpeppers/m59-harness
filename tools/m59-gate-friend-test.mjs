@@ -259,7 +259,7 @@ const broker = http.createServer((req, res) => {
     if (B.hold && a.action === B.hold.action) await B.hold.until;
     let r = {};
     if (a.action === 'status') r = { piloted: [...B.held].map(([agent, p]) => ({ agent, ...p, alive: p.alive ?? alivePid(p.pid) })) };
-    if (a.action === 'claim') { if (B.claims) { B.held.set(a.agent, { pid: a.pid }); r = { claimed: true, ...(B.echo ? { operator_speech: a.operator_speech } : {}) }; } else r = { error: 'no' }; }
+    if (a.action === 'claim') { if (B.claims) { B.held.set(a.agent, { pid: a.pid, ...(B.echo ? { operator_speech: a.operator_speech } : {}) }); r = { claimed: true, ...(B.echo ? { operator_speech: a.operator_speech } : {}) }; } else r = { error: 'no' }; }
     if (a.action === 'release') B.held.delete(a.agent);
     if (a.action === 'watch') r = B.watch;
     res.end(JSON.stringify({ result: { content: [{ text: JSON.stringify(r) }] } }));
@@ -417,6 +417,29 @@ test('the broker starts afresh and is told again; somebody at home takes over an
   B.held.clear(); await until('claimed again', () => called('claim').length === 2, 12_000); assert.equal(called('claim')[1].pid, pid);
   B.held.set('t4', { pid: process.pid }); await until('hung up', () => c.over, 12_000); await wait(800);
   assert.equal(called('release').length, 0); assert.equal(B.held.get('t4').pid, process.pid); B.held.clear(); await idle();
+});
+test('a broker that comes back and takes the friend for the operator is corrected, or the friend is out', async () => {
+  const c = await plays(), pid = called('claim')[0].pid; await wait(200);
+  B.held.set('t4', { pid, operator_speech: true });
+  await until('claimed again', () => called('claim').length === 2, 12_000);
+  assert.deepEqual([called('claim')[1].pid, called('claim')[1].operator_speech, B.held.get('t4').operator_speech], [pid, false, false]);
+  await wait(6000); assert.equal(called('claim').length, 2, 'once is enough'); assert.equal(c.over, false);
+  B.echo = false; B.held.set('t4', { pid });                 // an old broker, after a rollback
+  await until('hung up', () => c.over, 12_000); B.echo = true; await until('released', () => called('release').length); await idle();
+  assert.match(W.gateProc.text, /takes what they say for an instruction/);
+});
+test('a damaged roster: the friend and the log learn that it is damaged, not what is in it', async () => {
+  const good = readFileSync(W.roster, 'utf8'), secret = 'Zebra-Lamp-fixture', env = { ...process.env, M59_GATE_HOME: join(W.tmp, 'far-home') };
+  for (const bad of [good.replace('"pw-fixture"', secret), good.replace('"pw-fixture"', `\u201c${secret}\u201d`), good.slice(0, 40)]) {
+    writeFileSync(W.roster, bad);
+    const r = await gateConnector({ target: `127.0.0.1:${W.gate}`, agent: 't4', dir: W.far, home: env.M59_GATE_HOME, env });
+    assert.equal(r.ok, false); assert.match(r.why, /the roster cannot be read there/); assert.ok(!r.why.includes('Zebra'), r.why);
+    const c = await logsIn(); await until('hung up', () => c.over);
+  }
+  writeFileSync(W.roster, good);
+  assert.match(W.gateProc.text, /the roster cannot be read: it is not valid JSON/);
+  for (const k of W.kids) assert.ok(!/Zebra|Unexpected token/.test(k.text));
+  const c = await plays(); c.s.destroy(); await until('released', () => called('release').length); await idle();
 });
 test('revoked when the second proxy has just died: still ends, still gives back', async () => {
   const c = await plays(); W.proxyProc.kill(); await revoke(); await until('hung up', () => c.over); await idle(); await lend(); await startProxy();

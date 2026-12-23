@@ -56,9 +56,11 @@ Tools: `tools/m59-gate.mjs` (keys, line, commands), `tools/m59-gate-friend.mjs` 
 |---|---|
 | The friend closes the client, or their internet goes | the bot is back after the session is gone; at most about 40 s if the line just goes silent |
 | The gate or its window is closed or crashes | the stand-in process ends with it, and the claim too |
-| The broker restarts | play goes on; the claim is made again within 5 s |
+| The broker restarts or crashes | play goes on; the claim is made again within 5 s. What the friend says stays ordinary chat: their keeper remembers it, and the gate checks it every 5 s |
+| The broker goes back to an old release | the friend is out within about 5 s, because it would obey them. Stop the gate first |
 | You log in with the character at home | the friend is disconnected and your claim is left alone |
 | The second proxy stops | everybody on it is disconnected; no login until it runs |
+| The roster file is damaged | no login, no `L` through the gate. Neither the friend nor the log is told what is in it |
 | `authorized_peers.json` is damaged | nobody is admitted, and those inside are out after about 4 s |
 
 **No live view although they play?** The keeper tries again after 15 s, then every minute.

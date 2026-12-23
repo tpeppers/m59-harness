@@ -37,7 +37,7 @@ A lease never vouches for a local pid, nor a process for a relayed one. On this 
 | `asked` | stored |
 | `seen` | the client drew it, with its window in front |
 | `accepted` | the person pressed the answer key |
-| `doing` | 3 squares closer within 3 s; for an attack, the creature is selected or within 2 squares |
+| `doing` | 3 squares closer within 3 s; for an attack, the creature is selected or within 2 squares. The words for an attack are "near the target" within 3 squares and "targeting it" beyond |
 | `stalled` | was `doing`, nothing for 5 s. Goes back to `doing` on progress |
 | `completed` | see below |
 | `declined` | the person said no |
@@ -51,7 +51,7 @@ A lease never vouches for a local pid, nor a process for a relayed one. On this 
 | move, regroup | the client says it is within 1.5 squares | 180 s |
 | attack | the creature has been gone from a live room for 2 s | 180 s |
 | exit | they are in the destination room | 300 s |
-| route | they are in the destination room, any way they like | 45 min |
+| route | they are in the destination room, any way they like. The answer and the clock count in every room on the way | 45 min |
 | cast | they answer again, 1.5 s or more after accepting | 60 s |
 | hold | they answer again, or its time ends with them within 2 squares | its time + 30 s |
 
@@ -106,6 +106,9 @@ header is refused.
 | 400, 405, 413, 415 `bad-request`; 401, 403 `forbidden` | the request itself is wrong |
 
 Sending the same order id again returns the order. It does not make a second one.
+
+In `/people`, `idle_s` is the seconds since the person last touched anything, `null` when not known. C&C adds
+"player idle" to an order that was seen from 10 s on; `activity` says `idle` only from 30 s.
 
 ## Wiring it into the broker
 

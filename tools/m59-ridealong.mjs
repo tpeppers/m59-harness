@@ -86,7 +86,8 @@ export class RidealongControls {
         throw Error('the current local pilot claim must belong to this exact client pid');
       if (!await io.stop(agent)) throw Error('previous keeper did not stop; refusing a second keeper');
       const rec = { ...want, proxy_pid: Number(proxy.pid) || null,
-        phase: 'starting', since: Date.now(), keeper_was_running: pilot.keeperWasRunning };
+        phase: 'starting', since: Date.now(), keeper_was_running: pilot.keeperWasRunning,
+        operator_speech: pilot.operatorSpeech !== false };
       this.records.set(agent, rec); changed = true;
       if (!await io.start(agent)) throw Error('attached keeper did not start');
       if (!await io.ready(agent, want)) throw Error('attached keeper did not confirm this player and proxy');
@@ -137,7 +138,8 @@ export class RidealongControls {
       touched = true;
       if (!await io.stop(agent)) throw Error('previous keeper did not stop; refusing a second keeper');
       const rec = { ...want, mode: 'watch', proxy_pid: Number(proxy.pid) || null,
-        phase: 'starting', since: Date.now(), keeper_was_running: pilot.keeperWasRunning };
+        phase: 'starting', since: Date.now(), keeper_was_running: pilot.keeperWasRunning,
+        operator_speech: pilot.operatorSpeech !== false };
       this.records.set(agent, rec); changed = true;
       if (!await io.start(agent)) throw Error('watching keeper did not start');
       if (!await io.ready(agent, want)) throw Error('watching keeper did not confirm this player and proxy');
@@ -167,7 +169,7 @@ export class RidealongControls {
       verifyRidealongProxy(want, await io.proxyStatus(want), io.credentials(agent), { requireGate: false });
       // This MUST precede the stop. Otherwise the reconciler can reconnect between dropping
       // the attachment and returning the proxy gate, bumping the native client off the server.
-      io.claim(agent, want.client_pid, { keeperWasRunning: rec?.keeper_was_running ?? true });
+      io.claim(agent, want.client_pid, { keeperWasRunning: rec?.keeper_was_running ?? true, operatorSpeech: rec?.operator_speech });
       if (rec && !await io.stop(agent)) throw Error('attached keeper did not stop; pilot claim retained');
       this.records.delete(agent);
       return { ok: true, reclaimed: true, ...this.status(agent) };
@@ -183,7 +185,7 @@ export class RidealongControls {
       // Gate expiry or a dead desk returns control to the native client immediately.
       // Hold its identity before touching the attachment, just as explicit reclaim does.
       if (this.io.pidAlive(rec.client_pid))
-        this.io.claim(agent, rec.client_pid, { keeperWasRunning: rec.keeper_was_running ?? true });
+        this.io.claim(agent, rec.client_pid, { keeperWasRunning: rec.keeper_was_running ?? true, operatorSpeech: rec.operator_speech });
       rec.phase = 'suspended'; rec.keeper_ready = false; rec.reason = why;
       if (!await this.io.stop(agent)) return false;
       this.records.delete(agent);

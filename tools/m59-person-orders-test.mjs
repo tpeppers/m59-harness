@@ -110,6 +110,32 @@ test('hold: time over at the place completes; elsewhere it runs out', async () =
   }
 });
 
+test('a route goes on in the rooms between: the answer counts, and so does the clock', async () => {
+  const away = async w => { w.room.num = 11; w.client.room_resource = 1011; await w.run(250); };
+  let w = world(), v = await w.submit('route', { destination_room: 12 });
+  w.say('shown'); w.say('seen'); await w.run(250); w.is(v.id, 'seen');
+  await away(w); w.is(v.id, 'seen'); w.say('accepted'); await w.run(250); w.is(v.id, 'accepted');
+  w.say('near', 0.5); w.say('done'); await w.run(2000); w.is(v.id, 'accepted');       // neither is arriving
+  // The same route again, clicked in this room: the answer stays, the order now belongs here.
+  const again = await w.submit('route', { destination_room: 12 }, undefined, { room: 11, room_resource_id: 1011 });
+  assert.equal(again.state, 'accepted'); w.is(v.id, 'replaced'); assert.equal(w.screen().orders[0].room_resource, 1011);
+  w.room.num = 12; w.client.room_resource = 1012; await w.run(500); w.is(again.id, 'completed');
+
+  w = world(); v = await w.submit('route', { destination_room: 12 }); w.say('shown'); await away(w);
+  await w.run(45 * 60_000 - 1000); assert.equal(w.book.state(v.id).done, false); await w.run(2000); w.is(v.id, 'expired', 'time');
+  w = world(); v = await w.submit('route', { destination_room: 12 }); await away(w); await w.run(31_000); w.is(v.id, 'failed', 'not-shown');
+  w = world(); v = await w.submit('route', { destination_room: 12 }); w.say('shown'); await away(w);
+  w.alone = true; await w.run(91_000); w.is(v.id, 'expired', 'time');                 // the commander is gone
+});
+
+test('what the client draws for a cast on oneself, and how long they have touched nothing', async () => {
+  const w = world(), v = await w.submit('cast', MEND, KIND), o = w.screen().orders[0];
+  assert.deepEqual([o.title, o.object, o.spell, o.ground], ['Cast test mend', { object_id: SELF, name: 'Test Rowan', friendly: true }, { name: 'test mend', harmful: false }, null]);
+  assert.equal(v.state, 'asked'); assert.equal(w.book.people()[0].idle_s, 0);
+  w.client.idle_s = 20; await w.run(250); assert.deepEqual([w.book.people()[0].idle_s, w.book.people()[0].activity], [20, 'standing']);
+  w.client.writing = false; await w.run(6500); assert.equal(w.book.people()[0].idle_s, null);
+});
+
 test('declined, cancelled, and cancelled by agent', async () => {
   const w = world(), a = await w.submit('move', MOVE);
   w.say('declined'); await w.run(250); w.is(a.id, 'declined');
@@ -375,7 +401,7 @@ test('people: what each person is doing, in the broker\'s own words', async () =
   const w = world(); await w.run(250);
   const [p] = w.book.people();
   assert.deepEqual(p, { agent: 't1', character: 'Test Rowan', session: 'feedface01', display: 'ready', contents: 'live', position_age_ms: 0,
-    activity: 'standing', activity_target: '', health_pct: 80, order: null });
+    activity: 'standing', activity_target: '', health_pct: 80, idle_s: 0, order: null });
   await w.run(1000, w.walk(0.5)); assert.equal(w.book.people()[0].activity, 'moving');
   w.client.target = { object_id: 900, name: 'client text' }; await w.run(3000);
   assert.deepEqual([w.book.people()[0].activity, w.book.people()[0].activity_target], ['fighting', 'Giant Rat']);

@@ -989,7 +989,7 @@ async function launchOnce(row, { viaProxy = false, extraEnv = null, creds: given
     // the gate either: the gate pilot-claims for exactly the session itself.)
     ...(REMOTE || GATE ? [] : [
     `$body = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pilot",'`
-      + `+ '"arguments":{"action":"claim","agent":"${row.agent}","pid":' + $p.Id + '}}}'`,
+      + `+ '"arguments":{"action":"claim","agent":"${row.agent}","operator_speech":true,"pid":' + $p.Id + '}}}'`,
     `try { Invoke-RestMethod -Uri 'http://127.0.0.1:${PORT}/' -Method Post `
       + `-ContentType 'application/json' -Body $body -TimeoutSec 10 | Out-Null; `
       + `Write-Output "claimed ${row.agent} for pid $($p.Id)" } `

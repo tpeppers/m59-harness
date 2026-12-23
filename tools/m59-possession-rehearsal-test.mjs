@@ -157,6 +157,20 @@ for (const [name, ms, on] of [['30 seconds', 30_000, true], ['5 minutes', 300_00
   if (survived) { away.say({ cmd: 'obey', how: 'follow' }); await watched('t3'); await ready('t3'); await ends(accepted(await order('t3', 'move', { col: 26, row: 32 })), 'completed'); }
   else { assert.ok(f.filter(x => x.t > t + 70_000 && x.holder !== 'keeper').length === 0, 'the bot kept it'); await backHome('t3'); await plug(-90_000); away = await friend(-90_000); await watched('t3'); }
 });
+step('away: the broker crashes and starts again; the friend plays on and never becomes the operator', async () => {
+  const speech = async () => { const r = (await rig.mcp('pilot', { action: 'status' }).catch(() => null))?.piloted?.find(p => p.agent === 't3'); return r && r.operator_speech; }, from = Date.now();
+  assert.equal(await speech(), false); const old = (await rig.health()).pid; process.kill(old, 'SIGKILL'); await until(() => !alive(old), 5000, 'the broker killed');
+  await rig.startBroker(); await until(async () => await speech() !== undefined, 60_000, 'the friend held again');
+  // It answers before it has found all its characters again.
+  await until(() => rig.read(...rig.agents).then(v => rig.agents.every(a => v.looks[a]?.you), () => false), 60_000, 'all of them known again');
+  const heard = new Set(), look = async ms => { for (const end = Date.now() + ms; Date.now() < end; await sleep(250)) heard.add(await speech()); };
+  await watched('t3'); await look(12_000);
+  const pid = (await rig.mcp('pilot', { action: 'status' })).attached.find(a => a.agent === 't3').attached.pid; process.kill(pid);
+  await look(4000); await watched('t3', 150_000); await look(2000); heard.delete(undefined);
+  assert.deepEqual([...heard], [false], 'at no moment'); assert.equal(away.child.exitCode, null); assert.equal(bumps('t3', from), 0);
+  await until(async () => (await rig.health()).person_orders, 8000, 'orders'); await ready('t3');
+  away.say({ cmd: 'obey', how: 'follow' }); await ends(accepted(await order('t3', 'move', { col: 30, row: 32 })), 'completed');
+});
 step('away: the bot is back when they leave, and "revoke" ends it within five seconds', async () => {
   await away.leave(); let t = Date.now(); await backHome('t3'); measured.away_keeper_back_ms = Date.now() - t;
   away = await friend(-90_000); await watched('t3'); t = Date.now(); const r = await cli(['revoke', 'robin'], homeEnv()); assert.equal(r.code, 0, r.text); await until(() => away.child.exitCode !== null, 8000, 'out'); measured.revoked_after_ms = Date.now() - t;

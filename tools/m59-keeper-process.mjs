@@ -452,7 +452,9 @@ const session = new Session(agent, {
 const attachmentView = () => keeperAttachment ? { agent,
   client_pid: keeperAttachment.client_pid, attach_port: keeperAttachment.port,
   gate_control: keeperAttachment.gate_control, player: session.client?.selfId ?? keeperAttachment.player,
-  ...(keeperAttachment.watch === true ? { watch: true } : {}) } : null;
+  ...(keeperAttachment.watch === true ? { watch: true } : {}),
+  // Not used here. A broker that starts afresh learns from it whether this person's speech is an order.
+  ...(typeof keeperAttachment.operator_speech === 'boolean' ? { operator_speech: keeperAttachment.operator_speech } : {}) } : null;
 // `save game` renumbers the player object. Every subsequent attach must use the last
 // player ID actually observed on this shared connection, not the original launch ID.
 const refreshAttachment = () => {

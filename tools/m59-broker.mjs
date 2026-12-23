@@ -173,6 +173,7 @@ import {
 } from './runtime/account-leases.mjs';
 import { KeeperLiveness, validateKeeperSample, keeperCooperativeWait } from './runtime/keeper-liveness.mjs';
 import { startLoopStallMonitor } from './runtime/loop-stalls.mjs';
+import { OldestFirst } from './runtime/oldest-first.mjs';
 import { JobBoard } from './m59-jobboard.mjs';
 import { processStartTimes } from './runtime/process-identity.mjs';
 import { pilotLeaseMs, newPilotLease, pilotHeld, renewPilotLease, describePilotLease,
@@ -891,27 +892,20 @@ function taughtAbility(name, kind = null) {
   return seen.size === 1 ? [...seen.values()][0] : null;
 }
 
-// THE FLEET ROW'S LEARNING VIEW, AT MOST A MINUTE OLD. learningView recomputes the whole
+// THE FLEET ROW'S LEARNING VIEW, A MINUTE OR TWO OLD AT MOST. learningView recomputes the whole
 // PlayerCanLearn arithmetic for every character on every `fleet` call: 0.9-2.3s per call on
 // 2026-10-22, enough to push /health past the 3s keeper-liveness deadline so writes to healthy
 // keepers were refused ("keeper identity could not be verified"). A planner queue moves on a
 // purchase, not by the second. Only the fleet row uses this; buy_next_planned_skills still
 // asks learningView directly so a purchase is never decided on a stale view.
-const LEARNING_VIEW_TTL_MS = 60_000;
-const learningViewCache = new Map();
-let learningViewRenewed = 0;
+//
+// KEPT FRESH BY ITS OWN TIMER, NOT BY THE BOARD: the single oldest one every 1.5 s. Views made together
+// went stale together, and one board a minute stood still for seconds; renewing "the first stale row a
+// board meets" instead left the rows further down hours old. See runtime/oldest-first.mjs.
+const learningViews = new OldestFirst({ ttlMs: 60_000 });
 function learningViewCached(c, agent = null) {
   const name = c?.me?.name;
-  if (!name) return learningView(c, agent);
-  const hit = learningViewCache.get(name);
-  if (hit && Date.now() - hit.at < LEARNING_VIEW_TTL_MS) return hit.view;
-  // ONE OLD VIEW AT A TIME. A fleet whose views were all made together went stale together, and one
-  // board a minute stood still for seconds making them all again. Until its turn a row keeps the last one.
-  if (hit && Date.now() - learningViewRenewed < 500) return hit.view;
-  const view = learningView(c, agent);
-  if (hit) learningViewRenewed = Date.now();
-  learningViewCache.set(name, { at: Date.now(), view });
-  return view;
+  return name ? learningViews.get(name, () => learningView(c, agent)) : learningView(c, agent);
 }
 
 // THE INTELLECT PlayerCanLearn READS, NOT THE ONE THE STATUS BAR SHOWS. PlayerCanLearn prices with GetRawIntellect
@@ -5417,6 +5411,13 @@ let brokerUptimeStarted = false;
 let brokerOwnershipDropped = false;
 let brokerOwnershipHandlersInstalled = false;
 let brokerStopping = false;
+// The learning summaries' own clock (learningViewCached).
+setInterval(() => {
+  if (!learningViews.kept.size || brokerStopping) return;
+  const live = new Map();
+  for (const [agent, s] of sessions) { const c = s?.client; if (c?.me?.name) live.set(c.me.name, () => learningView(c, agent)); }
+  try { learningViews.renew(live); } catch (e) { console.error(`[learning] a summary could not be made: ${e.message}`); }
+}, 1500).unref();
 let brokerShutdownPromise = null;
 // THE LIVE HANDOVER (runtime/broker-handover.mjs). `handoverHold` is what makes a request
 // that arrives while the fleet changes hands wait rather than fail; `brokerRetired` is this
@@ -6565,7 +6566,9 @@ const jobBoard = new JobBoard({
 if (successorOf()) jobBoard.persist = false;
 { const t = setInterval(() => { try { jobBoard.sweep(); } catch { /* never fatal */ } }, 60_000); t.unref?.(); }
 const ridealongAttachment = r => ({ agent: r.agent, port: r.attach_port, player: r.player,
-  client_pid: r.client_pid, gate_control: r.gate_control, ...(r.mode === 'watch' ? { watch: true, self: true } : {}) });
+  client_pid: r.client_pid, gate_control: r.gate_control, ...(r.mode === 'watch' ? { watch: true, self: true } : {}),
+  // Whose speech counts outlives this broker only here: the keeper carries it and says it again.
+  operator_speech: r.operator_speech !== false });
 const ridealongProxyStatus = r => fetch(`http://127.0.0.1:${r.gate_control}/status`, {
   signal: AbortSignal.timeout(3000),
 }).then(async response => {
@@ -6613,7 +6616,7 @@ const ridealong = new RidealongControls({
       if (live && validateKeeperSample(live, { agent: a, character: fleetState.get(a)?.credentials?.character,
           pid: kp.pid }).ok && sameRidealong(want, live.ridealong) && live.connected && live.in_game)
         return true;
-      if (!recordedKeeperAlive(kp)) return false;
+      if (!recordedKeeperAlive(kp) || !pidAlive(want.client_pid)) return false;   // nobody left to attach to
       await new Promise(r => setTimeout(r, 250));
     } while (Date.now() < deadline);
     return false;
@@ -6657,11 +6660,14 @@ async function recoverRidealong(agent, clientPid, credentials) {
   console.error(`[pilot] ${agent} recovered registered ridealong pid ${live.pid}; native client pid ${clientPid} watches`);
   return true;
 }
+// After a crash the only memory of a friend's claim is what their keeper was started with. One that does
+// not say is treated as a friend: the owner can claim again, a friend must never become the operator.
+const rememberedSpeech = r => r.operator_speech === true;
 async function restoreAdoptedRidealong(agent, live) {
   if (!live?.ridealong || ridealong.records.has(agent)) return;
   const r = live.ridealong, watch = r.watch === true;
   const rec = { ...r, ...(watch ? { mode: 'watch' } : {}), phase: 'closing', keeper_ready: false, since: Date.now(),
-    keeper_was_running: !!savedStandingOrders(agent) };
+    keeper_was_running: !!savedStandingOrders(agent), operator_speech: rememberedSpeech(r) };
   ridealong.records.set(agent, rec);
   try {
     const proxy = await ridealongProxyStatus(r);
@@ -6669,13 +6675,13 @@ async function restoreAdoptedRidealong(agent, live) {
     verifyRidealongProxy(r, proxy, rosterEntry(agent)?.credentials ?? {}, { requireGate: !watch });
     if (pidAlive(r.client_pid)) {
       // Watched means a person is playing. Without the claim this reads as a keeper-driven character.
-      if (watch && !piloted.has(agent)) claimPilot(agent, r.client_pid, { keeperWasRunning: rec.keeper_was_running });
+      if (watch && !piloted.has(agent)) claimPilot(agent, r.client_pid, { keeperWasRunning: rec.keeper_was_running, operatorSpeech: rec.operator_speech });
       rec.phase = 'active'; rec.keeper_ready = !!(live.connected && live.in_game);
       return;
     }
   } catch { /* the ordinary watch stops the attachment after restoring native protection */ }
   if (pidAlive(r.client_pid)) {
-    claimPilot(agent, r.client_pid, { keeperWasRunning: rec.keeper_was_running });
+    claimPilot(agent, r.client_pid, { keeperWasRunning: rec.keeper_was_running, operatorSpeech: rec.operator_speech });
     rec.phase = 'suspended';
   }
 }
@@ -6706,6 +6712,12 @@ async function suspendRidealong(agent, why) {
   const done = await ridealong.suspend(agent, why);
   if (done && !piloted.has(agent)) reconcileSoon(agent);
   return done;
+}
+// A transfer that failed half way dropped its own record. If the client left in the meantime, its claim
+// ended while the record was still there, so nobody has asked for the keeper yet.
+function afterControlTransfer(agent, r) {
+  if (r?.ok === false && !r.early && agent) reconcileSoon(agent);
+  return r;
 }
 async function maintainRidealongs() {
   for (const [agent, rec] of ridealong.records) {
@@ -6846,6 +6858,8 @@ setPilotLookup(() => {
 // Clients whose claim said `operator_speech: false`: a friend playing a lent character. Kept by pid,
 // because a claim is dropped and made again as control passes between the friend and the keeper.
 const friendPilots = new Set();
+// A process number is used again. Without this the owner's own client could inherit a friend's.
+function forgetDeadFriends() { for (const pid of friendPilots) if (!pidAlive(pid)) friendPilots.delete(pid); }
 
 function claimPilot(agent, pid, { character = null, keeperWasRunning: claimedRunning = null, lease = null,
                                   operatorSpeech = null } = {}) {
@@ -6891,6 +6905,8 @@ function claimPilot(agent, pid, { character = null, keeperWasRunning: claimedRun
   if (pid && operatorSpeech === false) friendPilots.add(pid);
   else if (pid && operatorSpeech === true) friendPilots.delete(pid);
   const speech = operatorSpeech ?? (pid ? !friendPilots.has(pid) : true);
+  const attached = ridealong.records.get(agent);
+  if (attached && attached.client_pid === pid) attached.operator_speech = speech;   // what the next keeper is told
   releasedAt.delete(agent);
   piloted.set(agent, { pid, since: Date.now(), objectId, ...(speech ? {} : { operatorSpeech: false }),
                        character: character ?? s?.client?.me?.name ?? null, keeperWasRunning,
@@ -6906,7 +6922,7 @@ function releasePilot(agent, why = 'released') {
   const p = piloted.get(agent);
   if (!p) return null;
   piloted.delete(agent);
-  if (p.pid && !pidAlive(p.pid)) friendPilots.delete(p.pid);
+  forgetDeadFriends();
   if (p.lease?.guide_pid) forgetGuide({ dir: PLAN_DESK_DIR, pid: p.lease.guide_pid });
   releasedAt.set(agent, Date.now());
   pilotWatchFastUntil = Date.now() + PILOT_FAST_FOR_MS;
@@ -7265,6 +7281,7 @@ function startPilotWatch() {
     const now = Date.now();
     if (now >= pilotWatchFastUntil && now >= lastTick && now - lastTick < PILOT_POLL_MS - 50) return;
     lastTick = now;
+    forgetDeadFriends();
     // ALWAYS, and it costs nothing: this is a signal 0, not a process spawn. A claim
     // whose client has exited must be released whether or not the watch is armed.
     for (const [agent, p] of [...piloted]) {
@@ -20594,7 +20611,7 @@ const TOOLS = [
     run: async (a) => {
       if (a.action === 'attach') {
         if (SESSION_DRIVER !== 'keeper-process') return { ok: false, error: 'ridealong requires the keeper-process session driver' };
-        return ridealong.attach(a);
+        return afterControlTransfer(a.agent, await ridealong.attach(a));
       }
       if (a.action === 'reclaim') return ridealong.reclaim(a);
       // LIVE READS WHILE A PERSON PLAYS: the character's own keeper attaches to their proxied
@@ -20602,7 +20619,7 @@ const TOOLS = [
       if (a.action === 'watch') {
         if (SESSION_DRIVER !== 'keeper-process') return { ok: false, error: 'watching requires the keeper-process session driver' };
         if (process.env.M59_PILOT_WATCH === '0') return { ok: false, disabled: true, error: 'M59_PILOT_WATCH=0 on this broker' };
-        return ridealong.watch(a);
+        return afterControlTransfer(a.agent, await ridealong.watch(a));
       }
       if (a.action === 'control_status') {
         if (!a.agent || typeof a.fleet_state !== 'string' ||

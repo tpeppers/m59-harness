@@ -336,9 +336,17 @@ export class GateSession {
           const row = pilotRow(status, this.agent);
           // Somebody at home took the character, or the broker started afresh and knows of nobody.
           if (row && row.pid !== this.pid) { this.claimed = false; return void this.close('somebody at home took the character'); }
-          if (!row) {
-            this.claimed = false; this.log('the broker had lost the claim; claiming again');
-            try { await this.#claim(); } catch (e) { if (this.claimed || !/fetch|timeout|abort|ECONN/i.test(e.message)) return void this.close(e.message); }
+          // A broker that starts afresh takes the claim back from the watching keeper. One that does not know
+          // that this is a friend, or an old one after a rollback, would obey what they say.
+          const obeyed = row && !this.gate.policyFor(this.key).speech && row.operator_speech !== false;
+          if (!row || obeyed) {
+            this.log(obeyed ? 'the broker takes what they say for an instruction; claiming again' : 'the broker had lost the claim; claiming again');
+            const had = this.claimed; this.claimed = false;
+            try { await this.#claim(); }
+            catch (e) {
+              if (this.claimed || !/fetch|timeout|abort|ECONN/i.test(e.message)) return void this.close(e.message);
+              this.claimed = had; this.claimAt = 0;          // not reached: again in a second
+            }
           }
         }
       }

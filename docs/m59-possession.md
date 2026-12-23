@@ -61,6 +61,8 @@ In this order. Every step was rehearsed offline with its way back; the rehearsal
 | 4. New client, companion, viewer, **then** `orders: true` | an old viewer calls "declined" an error and gives up after 120 s | `orders: false` takes the marks off the screens |
 | 5. Second proxy and gate, for other computers | [`m59-friend-play.md`](m59-friend-play.md) | stop the gate: everybody is out and the keepers return |
 
+- **Before going back to the old broker, stop the friend gate.** The old release does not know that a
+  friend's speech is no instruction. A gate that is still running notices within about 5 s and ends the session.
 - **Before going back to the old broker, let a person who has just sat down get their watching keeper**
   (about ten seconds). The old release logs a keeper in over somebody whose watcher is not up yet. This
   one does not.
@@ -96,7 +98,7 @@ C&C's own drawing or a full fleet over hours.
 |---|---|
 | `m59-watch-self-test`, `m59-live-observation-test`, `m59-room3d-test`, `m59-person-orders-test`, `m59-guide-format-test` | one part each |
 | `m59-possession-broker-test` | the broker, with stand-in keepers: 26 characters, one of them hung |
-| `m59-possession-rehearsal-test` | everything but the game and the C++ client; two computers and a bad line; `--long` adds a five-minute cut |
+| `m59-possession-rehearsal-test` | everything but the game and the C++ client; two computers, a bad line and a broker that crashes under a friend; `--long` adds a five-minute cut |
 | `m59-possession-measure` | the numbers above; not a test |
 | `tests/m59/m59_person_orders_e2e_test.mjs` in m59-cnc | the same, with C&C's order companion |
 

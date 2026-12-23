@@ -56,14 +56,14 @@ const look = () => { const w = world(); if (!attach && w.person) connected = fal
   if (connected && (!seen || !attach || attach.self)) { if (!seen || w.x !== seen.x || w.y !== seen.y || w.room !== seen.room) selfAt = Date.now(); seen = { ...w }; }
   else if (connected) seen = { ...w, x: seen.x, y: seen.y };
   return seen ?? w; };
-if (attach) { sock = net.connect(attach.port, '127.0.0.1', () => { sock.write(JSON.stringify(attach) + '\\n'); connected = inGame = true; look(); });
+if (attach && world().deaf) {} else if (attach) { sock = net.connect(attach.port, '127.0.0.1', () => { sock.write(JSON.stringify(attach) + '\\n'); connected = inGame = true; look(); });
   sock.on('error', () => {}); sock.on('close', () => { connected = false; }); }
 else setTimeout(login, world().login_ms ?? 200);
 setInterval(look, 50);
 const wire = w => ({ resolved_room_num: w.room, room_resource_id: w.rsc, room_security_u32: w.room * 3 });
 const body = o => ({ id: o.id, name: o.name, x: o.x, y: o.y, col: o.x >> 6, row: o.y >> 6, degrees: 0, angle: 0, flags: o.player ? 12 : 8, is_player: !!o.player, can_attack: true });
 const head = () => ({ agent, character: world().character, pid: process.pid, in_game: inGame, connected, connection_revision: revision,
-  ridealong: attach ? { agent, client_pid: attach.client_pid, attach_port: attach.port, gate_control: attach.gate_control, player: world().id, ...(attach.watch ? { watch: true } : {}) } : null });
+  ridealong: attach ? { agent, client_pid: attach.client_pid, attach_port: attach.port, gate_control: attach.gate_control, player: world().id, ...(attach.watch ? { watch: true } : {}), operator_speech: attach.operator_speech } : null });
 http.createServer(async (req, res) => {
   while (world().hang) await new Promise(r => setTimeout(r, 50));
   let text = ''; try { for await (const c of req) text += c; } catch { return; }   // the broker gave up on it
@@ -349,7 +349,7 @@ test('a live handover while a person plays: the row stays, the order ends', asyn
   assert.equal(r.ok, true, JSON.stringify(r));
   const after = (await health()).pid; brokers.add(after); assert.notEqual(after, before);
   await sleep(300); clearInterval(looking);
-  assert.match(status?.status ?? '', /reconnecting/); assert.equal(status.orders[0].state, 'cancelled');
+  assert.match(status?.status ?? '', /reconnecting/); assert.equal(status.orders.find(o => o.id === order.order.id)?.state, 'cancelled');   // older ones may still be fading
   await until(async () => (await health()).person_orders, 7000, 'orders on the new broker');
   assert.notEqual(readFileSync(TOKEN_FILE, 'utf8').trim(), token); assert.equal((await call('people', {}, { token })).status, 401);
   assert.equal((await call('state', { id: order.order.id })).status, 404, 'nothing was carried');
@@ -384,6 +384,15 @@ test('a claim with no watcher that ends is picked up at once too', async () => {
   await sleep(31_000); const from = Date.now(); await c.leave();
   await until(async () => isLive((await read('a5')).looks.a5), 12_000, 'its keeper'); S.back_unwatched = Date.now() - from;
   assert.equal(events('start', 'a5').length, n, 'the same keeper, logged in again'); assert.ok(events('rejoin', 'a5').length >= 1); noBump('an unwatched exit');
+});
+
+test('the client exits while its watching keeper is still starting: the bot comes back at once all the same', async () => {
+  put('a9', { deaf: true }); const c = enter('a9'); await claim(c); const asked = watch(c);
+  await until(() => events('start', 'a9').at(-1)?.attach, 10_000, 'a watcher that never gets through');
+  put('a9', { deaf: false }); const from = Date.now(); await c.leave();
+  const r = await asked; assert.equal(r.ok, false, JSON.stringify(r)); assert.ok(!r.early);
+  await until(async () => isLive((await read('a9')).looks.a9), 15_000, 'its keeper'); S.back_unready = Date.now() - from;
+  assert.equal(events('start', 'a9').at(-1).attach, null); noBump('an exit during the start');
 });
 
 test('a friend\'s speech is chat; the owner\'s is an instruction', async () => {
@@ -424,6 +433,9 @@ test('a cold start beside a watched person: still watched, still theirs', async 
   assert.deepEqual([...new Set(events('start').map(e => e.pid))].filter(alive), [], 'and its keepers');
   writeRoster(['a1', 'a2', 'a3']); await startBroker(); await until(async () => isLive((await read('a2').catch(() => null))?.looks.a2), 60_000, 'a small fleet');
   const c = S.c2 = enter('a2', { guide: true }); await claim(c); assert.equal((await watch(c)).ok, true);
+  // Beside the owner, a friend. Whose speech counts must survive the crash, and the end of the watcher.
+  const f = enter('a3'); await claim(f, { operator_speech: false }); assert.equal((await watch(f)).ok, true);
+  const speech = async a => (await tool('pilot', { action: 'status' })).piloted?.find(p => p.agent === a)?.operator_speech;
   const watcher = events('start', 'a2').at(-1).pid, old = (await health()).pid;
   process.kill(old, 'SIGKILL'); await until(() => !alive(old), 5000, 'the broker killed');
   put('a2', { x: people.a2.x + 60 });
@@ -431,7 +443,14 @@ test('a cold start beside a watched person: still watched, still theirs', async 
   await until(async () => { const v = await read('a2').catch(() => null); return v && v.control.a2.holder === 'person' && isLive(v.looks.a2) && v.looks.a2.you.x === people.a2.x; }, 40_000, 'the watched row');
   const st = (await tool('pilot', { action: 'status' })).attached.find(a => a.agent === 'a2');
   assert.equal(st.watching, true, JSON.stringify(st)); assert.equal(st.automated, false); assert.equal(events('start', 'a2').at(-1).pid, watcher, 'the same watcher');
-  await sleep(6000); assert.ok(isLive((await read('a2')).looks.a2), 'and it stays'); noBump('a cold start');
+  await until(async () => await speech('a3') !== undefined, 20_000, 'the friend held again');
+  assert.deepEqual([await speech('a2'), await speech('a3')], [true, false], 'the owner is the owner, the friend is not');
+  await sleep(6000); assert.ok(isLive((await read('a2')).looks.a2), 'and it stays'); assert.equal(await speech('a3'), false);
+  const theirs = events('start', 'a3').at(-1); assert.equal(theirs.attach.operator_speech, false); process.kill(theirs.pid);
+  await until(async () => !(await tool('pilot', { action: 'status' })).attached.some(a => a.agent === 'a3'), 40_000, 'the dead watcher forgotten');
+  assert.equal(await speech('a3'), false, 'nor after the watcher is gone');
+  assert.equal((await watch(f)).ok, true); assert.deepEqual([await speech('a3'), events('start', 'a3').at(-1).attach.operator_speech], [false, false]);
+  noBump('a cold start'); await f.leave();
 });
 
 test('a handover that fails gives the orders back', async () => {
@@ -477,7 +496,7 @@ try {
       if (name === tests[0][0]) break;                       // no fleet, so nothing below means anything
     }
   }
-  console.log(`\nmeasured: ${JSON.stringify({ hung_keeper: S.hung, click_to_screen_ms: S.shown, take_control_to_live_ms: S.takeover, leave_to_keeper_live_ms: S.back, unwatched_leave_ms: S.back_unwatched, handover_held_ms: S.handover, polls_cut_by_handover: S.cut ?? 0, frames: S.frames })}`);
+  console.log(`\nmeasured: ${JSON.stringify({ hung_keeper: S.hung, click_to_screen_ms: S.shown, take_control_to_live_ms: S.takeover, leave_to_keeper_live_ms: S.back, unwatched_leave_ms: S.back_unwatched, leave_during_watcher_start_ms: S.back_unready, handover_held_ms: S.handover, polls_cut_by_handover: S.cut ?? 0, frames: S.frames })}`);
 } catch (e) { failed++; console.log(`  FAIL setup: ${e.stack}`); }
 finally {
   await S.s?.stop?.();
