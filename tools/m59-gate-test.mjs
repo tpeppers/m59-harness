@@ -113,8 +113,10 @@ try {
 
   const play = async (port, user) => {
     const s = net.connect(port, '127.0.0.1'); let got = '';
-    s.on('data', d => got += d); s.on('error', () => {});
+    s.on('data', d => got += d.toString('latin1')); s.on('error', () => {});
     await new Promise(r => s.once('connect', r));
+    // The gate asks who it is, as the server does: the real client says nothing before that.
+    await until(() => got.length >= 8 || s.destroyed, 3000); got = got.slice(8);
     s.write(frame(login(user, 'm59-gate'), 1));
     await until(() => got.length > 0 || s.destroyed, 3000);
     return { s, got: () => got };

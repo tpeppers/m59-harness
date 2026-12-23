@@ -100,6 +100,22 @@ export function rewriteLogin(payload, account, password) {
   const p = parseLogin(payload);
   return p && Buffer.concat([payload.subarray(0, p.userAt), pbuf(Buffer.from(account, 'latin1')), pbuf(mdpass(password))]);
 }
+// THE CLIENT DOES NOT SPEAK FIRST. It waits for this question (clientd3d/server.c HandleGetLogin) and the
+// server asks it the moment a connection opens. The gate opens no connection before it knows who is
+// there, so the gate asks, and the server's own question, a moment later, is not passed on: a client
+// asked twice logs in twice.
+const AP_GETLOGIN = 21;
+class AskedAlready {
+  constructor() { this.buf = Buffer.alloc(0); this.done = false; }
+  push(chunk) {
+    if (this.done) return chunk;
+    this.buf = Buffer.concat([this.buf, chunk]);
+    if (this.buf.length < HEADER + 1) return Buffer.alloc(0);
+    this.done = true;
+    const asked = this.buf.readUInt16LE(0) === 1 && this.buf[HEADER] === AP_GETLOGIN;
+    return this.buf.subarray(asked ? HEADER + 1 : 0);
+  }
+}
 export function frame(payload, epoch) {
   const out = Buffer.alloc(HEADER + payload.length);
   out.writeUInt16LE(payload.length, 0); out.writeUInt16LE(zlib.crc32(payload) & 0xffff, 2); out.writeUInt16LE(payload.length, 4);
@@ -226,6 +242,8 @@ export class GateSession {
     gate.sessions.add(this);
     sock.on('close', () => this.close('the far side hung up'));
   }
+  // Once the line is open: ask who it is.
+  ask() { this.send(frame(Buffer.from([AP_GETLOGIN]), 0)); }
   log(...a) { this.gate.log(this.from, this.name, ...a); }
   get alive() { return !this.closing && !this.sock.destroyed; }
   get pid() { return this.standIn?.pid ?? null; }
@@ -283,7 +301,8 @@ export class GateSession {
     this.#still();
     this.state = 'dialling';
     const up = this.up = net.connect(gate.proxy.listen, '127.0.0.1');
-    up.on('data', b => { if (!this.closing) { this.view.push(b); this.send(b); } });
+    const asked = new AskedAlready();
+    up.on('data', d => { if (this.closing) return; const b = asked.push(d); if (b.length) { this.view.push(b); this.send(b); } });
     up.on('close', () => this.close('the game connection ended'));
     up.on('error', () => {});
     await new Promise((yes, no) => { up.once('connect', yes); up.once('close', () => no(new Error('the second proxy closed the connection'))); });

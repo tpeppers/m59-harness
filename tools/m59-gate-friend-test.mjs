@@ -234,11 +234,13 @@ const free = () => new Promise(r => { const s = net.createServer().listen(0, '12
 const alivePid = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const PEERS = join(W.tmp, 'private', 'gate', 'authorized_peers.json');
 
-// A game server: says yes to a login, then puts the player into a room.
+// A game server: asks who it is, as blakserv does the moment a connection opens (synched.c), says yes to a
+// login, then puts the player into a room.
 const G = { conns: [], bytes: () => Buffer.concat(G.conns.flatMap(c => c.got)) };
 const game = net.createServer(s => {
   const c = { s, got: [], open: true }; G.conns.push(c);
   s.on('error', () => {}).on('close', () => { c.open = false; });
+  s.write(frame(Buffer.from([21]), 0));
   s.on('data', d => {
     if (c.got.push(d) !== 1) return;
     const n = (...x) => Buffer.concat(x.map(u32));
@@ -281,10 +283,14 @@ const logsIn = async (user = 't4') => {
   const s = net.connect(W.near, '127.0.0.1'), c = { s, got: Buffer.alloc(0), over: false };
   s.on('data', d => { c.got = Buffer.concat([c.got, d]); }).on('error', () => {}).on('close', () => { c.over = true; });
   await new Promise(r => s.once('connect', r));
+  // The client says nothing until it is asked (clientd3d/server.c HandleGetLogin), and is asked once.
+  await until('the question', () => c.got.length >= 8 || c.over);
+  if (c.over && !c.got.length) return c;                     // turned away at the door
+  assert.deepEqual(c.got, frame(Buffer.from([21]), 0));
   s.write(frame(login(user), 1));
   return c;
 };
-const plays = async () => { const c = await logsIn(); await until('in the game', () => c.got.length > 60); return c; };
+const plays = async () => { const c = await logsIn(); await until('in the game', () => c.got.length > 60); assert.equal(c.got[8 + 7], 25, 'asked once: the next word is the login answer'); return c; };
 const idle = async () => { await until('the character is free again', () => B.held.size === 0); await until('the game connection is gone', () => G.conns.every(c => !c.open)); G.conns.length = B.calls.length = 0; B.cancels = 0; };
 
 test('the road is built: a key, the gate, the connector', async () => {

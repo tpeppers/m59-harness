@@ -341,6 +341,7 @@ function handle({ sock, ch, key, policy, req, from, log, gate }) {
     // there, and a refusal closes the connection before one byte of it has reached the server.
     const s = new GateSession(gate, { key, name, from, sock, send: b => ch.send(b) });
     ch.sendJson({ ok: true });
+    s.ask();
     return ch.pipeTo(d => s.fromFar(d), () => s.close('the sealed line ended'));
   }
   const line = { key, service, sock };
