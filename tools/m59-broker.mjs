@@ -146,6 +146,9 @@ import {normalizeSafeLegPolicy} from './m59-safelegs.mjs';
 import { resolveFleet, rosterGameEndpoint, ledgerDirFor } from './m59-fleetpath.mjs';
 import { liveDesk } from './m59-plan-desk.mjs';
 import { PLAN_RELAY_PATH, servePlanRelay } from './m59-plan-relay.mjs';
+import { LiveObservation, clientReader, indexRooms } from './m59-live-observation.mjs';
+import { PersonOrders, servePersonOrders, PERSON_ORDERS_PATH } from './m59-person-orders.mjs';
+import { roomPoint } from './m59-room3d.mjs';
 import { readBook, observeShop, npcInfo, whoSells, roomInfo, recent as recentNpcs, WANDERERS } from './m59-worldbook.mjs';
 import { LootPolicyControls } from './m59-loot-policy-controls.mjs';
 import {
@@ -4118,11 +4121,33 @@ class KeeperProxy {
   // does: the keeper answers out of its protocol client's own memory and sends no packet.
   // What is being crossed is a process boundary that did not exist when that was written.
   async _roomViewCached() {
-    const now = Date.now();
-    if (this._roomViewAt && now - this._roomViewAt < 250) return this._roomView;
-    const rv = await this.roomView();
-    if (rv) { this._roomView = rv; this._roomViewAt = now; }
-    return this._roomView;
+    if (this._roomViewAt && Date.now() - this._roomViewAt < 250) return this._roomView;
+    // ONE REQUEST AT A TIME. A reader may stop waiting for a slow keeper (brokerRtsRead) and ask
+    // again a moment later; without this a hung one would collect fifteen seconds of requests.
+    const route = this._routeKey();
+    if (this._roomViewInFlight?.route === route) return this._roomViewInFlight.promise;
+    const request = { route };
+    request.promise = this.roomView().then(rv => {
+      if (rv && this._roomViewInFlight === request && !this._liveness.disposed) {
+        this._roomView = rv; this._roomViewAt = Date.now();   // when it ARRIVED: that is its age
+      }
+      return this._roomView;
+    }).finally(() => { if (this._roomViewInFlight === request) this._roomViewInFlight = null; });
+    this._roomViewInFlight = request;
+    return request.promise;
+  }
+
+  // The look for a live observation (`possessionFacts`), from the caches alone. Same as `view()`, except
+  // that a room view NEWER than the state settles which room this is. The state is polled every two
+  // seconds and would otherwise throw away the first pictures of every room somebody walks into.
+  observedView() {
+    const rv = this._roomView, s = this._state;
+    if (!rv) return { error: 'the keeper has not sent a room view yet' };
+    const stateFrom = this._stateAt - (Number(s?.as_of_ms) || 0);
+    const newer = s?.room && rv.room_num != null && rv.room_num !== s.room.num && this._roomViewAt >= stateFrom;
+    return keeperView(newer ? { ...s, room: { num: rv.room_num, name: rv.room_name ?? null }, room_wire: rv.room_wire } : s, rv,
+      num => (num != null ? worldMap?.rooms?.[num] ?? null : null),
+      { stateAt: this._stateAt, roomViewAt: this._roomViewAt });
   }
 
   // SYNCHRONOUS, BECAUSE `arrivalReport` CALLS IT THAT WAY AND ALWAYS HAS.
@@ -5468,6 +5493,7 @@ async function beginBrokerShutdown(reason = 'shutdown', exitCode = 0) {
   reconcileTimer = null;
 
   brokerShutdownPromise = (async () => {
+    await closeOrders();
     let reconcileSettled = true;
     if (reconcileInFlight) {
       reconcileSettled = await Promise.race([
@@ -5895,7 +5921,21 @@ async function resumeFleet({ adopting = false } = {}) {
     if (s instanceof KeeperProxy) dropAutopilot(agent);
   }
   saveFleetState();
+  // A handover makes these itself, after it has counted what it adopted.
+  if (!adopting) await ensurePilotedSessions();
   if (held.size) await confirmHeldOnline(held);
+}
+
+// A PLAYED CHARACTER KEEPS ITS ROW. Nothing is logged in for one at a start or a handover, so nothing was
+// registered, and it vanished from every reader that walks `sessions`. A KeeperProxy logs nobody in.
+async function ensurePilotedSessions() {
+  const made = [];
+  for (const agent of [...piloted.keys()]) {
+    if (sessions.has(agent) || !agentIndices.has(agent) || !inAnyRoster(agent) || !pilotOf(agent)) continue;
+    try { await session(agent).initialize(); made.push(agent); }
+    catch (e) { console.error(`[pilot] ${agent}: no row while it is played (${e.message})`); }
+  }
+  return made;
 }
 
 // ---------------------------------------------------- standing down for a person
@@ -6099,6 +6139,9 @@ async function reconcileFleet() {
     if (pendingSuccessors.has(agent)) continue;
     if (ridealong.transitions.has(agent) || (ridealong.records.has(agent) &&
         ridealong.records.get(agent).phase !== 'active')) continue;
+    // A WATCHER sits on a person's connection. It ends through ridealong.suspend, which calls this
+    // sweep itself once the connection is closed (reconcileSoon); logging in before that bumps them.
+    if (ridealong.records.get(agent)?.mode === 'watch') continue;
     // Being played by a person. Not missing — occupied. Rejoining would take the
     // character out from under a hand that is on the keys, and the login would bump
     // them straight out of the world.
@@ -6453,6 +6496,11 @@ const pilotGraveyard = createLeaseGraveyard();
 const HUMAN_DESK_REFRESH_MS = 30_000;
 let humanDeskStore = null;
 const PILOT_POLL_MS = Number(process.env.M59_PILOT_POLL_MS || 4000);
+// A CHARACTER THAT CHANGES HANDS IS WATCHED CLOSELY FOR A MOMENT: a released claim still has to be
+// followed by the proxy closing, the watcher stopping and the keeper logging in, each a tick apart.
+const PILOT_FAST_FOR_MS = 20_000;
+let pilotWatchFastUntil = 0;
+const releasedAt = new Map();  // agent -> when its last claim ended; gone once a keeper has it, or a claim
 
 const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -6494,7 +6542,7 @@ const jobBoard = new JobBoard({
 if (successorOf()) jobBoard.persist = false;
 { const t = setInterval(() => { try { jobBoard.sweep(); } catch { /* never fatal */ } }, 60_000); t.unref?.(); }
 const ridealongAttachment = r => ({ agent: r.agent, port: r.attach_port, player: r.player,
-  client_pid: r.client_pid, gate_control: r.gate_control, ...(r.mode === 'watch' ? { watch: true } : {}) });
+  client_pid: r.client_pid, gate_control: r.gate_control, ...(r.mode === 'watch' ? { watch: true, self: true } : {}) });
 const ridealongProxyStatus = r => fetch(`http://127.0.0.1:${r.gate_control}/status`, {
   signal: AbortSignal.timeout(3000),
 }).then(async response => {
@@ -6562,7 +6610,8 @@ async function recoverRidealong(agent, clientPid, credentials) {
         !keeperOwnershipIsGuarded(agent, live.pid)) return null;
     try {
       const proxy = await ridealongProxyStatus(live.ridealong);
-      verifyRidealongProxy(live.ridealong, proxy, credentials);
+      // A watcher never holds the gate: the person does.
+      verifyRidealongProxy(live.ridealong, proxy, credentials, { requireGate: live.ridealong.watch !== true });
       return { port, live, proxy };
     } catch { return null; }
   }));
@@ -6571,23 +6620,33 @@ async function recoverRidealong(agent, clientPid, credentials) {
   const { port, live, proxy } = matches[0];
   keeperProcesses.set(agent, { pid: live.pid, port, startedAt: Date.now(), adopted: true });
   keeperPorts.set(agent, port);
-  ridealong.records.set(agent, { ...live.ridealong, proxy_pid: Number(proxy.pid) || null,
+  const watch = live.ridealong.watch === true;
+  // A live handover carried this record already; a cold start did not.
+  if (watch && ridealong.records.get(agent)?.mode === 'watch') return false;
+  ridealong.records.set(agent, { ...live.ridealong, ...(watch ? { mode: 'watch' } : {}), proxy_pid: Number(proxy.pid) || null,
     phase: 'active', keeper_ready: !!(live.connected && live.in_game), since: Date.now(),
     keeper_was_running: !!savedStandingOrders(agent, credentials) });
+  if (watch) {
+    // The PERSON is playing and this keeper only listens, so the caller still claims the character.
+    console.error(`[pilot] ${agent} keeps its watching keeper pid ${live.pid}; native client pid ${clientPid} plays`);
+    return false;
+  }
   console.error(`[pilot] ${agent} recovered registered ridealong pid ${live.pid}; native client pid ${clientPid} watches`);
   return true;
 }
 async function restoreAdoptedRidealong(agent, live) {
   if (!live?.ridealong || ridealong.records.has(agent)) return;
-  const r = live.ridealong;
-  const rec = { ...r, phase: 'closing', keeper_ready: false, since: Date.now(),
+  const r = live.ridealong, watch = r.watch === true;
+  const rec = { ...r, ...(watch ? { mode: 'watch' } : {}), phase: 'closing', keeper_ready: false, since: Date.now(),
     keeper_was_running: !!savedStandingOrders(agent) };
   ridealong.records.set(agent, rec);
   try {
     const proxy = await ridealongProxyStatus(r);
     rec.proxy_pid = Number(proxy.pid) || null;
-    verifyRidealongProxy(r, proxy, rosterEntry(agent)?.credentials ?? {});
+    verifyRidealongProxy(r, proxy, rosterEntry(agent)?.credentials ?? {}, { requireGate: !watch });
     if (pidAlive(r.client_pid)) {
+      // Watched means a person is playing. Without the claim this reads as a keeper-driven character.
+      if (watch && !piloted.has(agent)) claimPilot(agent, r.client_pid, { keeperWasRunning: rec.keeper_was_running });
       rec.phase = 'active'; rec.keeper_ready = !!(live.connected && live.in_game);
       return;
     }
@@ -6619,6 +6678,12 @@ async function syncRidealong(agent) {
   }
   return rec.keeper_ready;
 }
+// End a record; if that leaves nobody holding the character, its own keeper comes back now.
+async function suspendRidealong(agent, why) {
+  const done = await ridealong.suspend(agent, why);
+  if (done && !piloted.has(agent)) reconcileSoon(agent);
+  return done;
+}
 async function maintainRidealongs() {
   for (const [agent, rec] of ridealong.records) {
     if (ridealong.transitions.has(agent)) continue;
@@ -6630,7 +6695,13 @@ async function maintainRidealongs() {
       if (!pidAlive(rec.client_pid) && rec.proxy_pid && pidAlive(rec.proxy_pid)) {
         rec.phase = 'closing'; continue;
       }
-      await ridealong.suspend(agent, 'proxy status unavailable');
+      // A watcher drives nothing, so one poll that failed (this broker was busy, say) is no reason to
+      // take the picture away from everybody: it gets the same grace as one that went deaf.
+      if (rec.mode === 'watch' && pidAlive(rec.client_pid)) {
+        rec.deaf_since ??= Date.now();
+        if (Date.now() - rec.deaf_since < 15_000) continue;
+      }
+      await suspendRidealong(agent, 'proxy status unavailable');
       continue;
     }
     const row = ridealongSession(rec, status);
@@ -6639,7 +6710,7 @@ async function maintainRidealongs() {
       // The native process can exit a moment before its proxy socket closes. Never
       // begin an independent login during that interval.
       if (row) { rec.phase = 'closing'; continue; }
-      await ridealong.suspend(agent, 'native client exited and proxy connection closed');
+      await suspendRidealong(agent, 'native client exited and proxy connection closed');
       continue;
     }
     // A save can briefly leave one source of player identity behind the other.
@@ -6654,14 +6725,18 @@ async function maintainRidealongs() {
     // person's, never the watcher's, so it is not checked. A watcher that has stopped listening is
     // stopped; the plan desk asks for another on its next tick, and the pilot claim never lapses.
     if (rec.mode === 'watch') {
-      if (row?.attached?.agent === agent && row.attached.watch) { delete rec.deaf_since; continue; }
+      if (row?.attached?.agent === agent && row.attached.watch) {
+        delete rec.deaf_since;
+        if (rec.keeper_ready) rec.phase = 'active';   // restored while one of the two was still unsure
+        continue;
+      }
       if (row?.gate?.holder === `keeper:${agent}`) continue;   // a release to the keeper is under way
       rec.deaf_since ??= Date.now();
-      if (Date.now() - rec.deaf_since >= 15_000) await ridealong.suspend(agent, 'watching keeper is no longer attached');
+      if (Date.now() - rec.deaf_since >= 15_000) await suspendRidealong(agent, 'watching keeper is no longer attached');
       continue;
     }
     if (!row || row.gate?.holder !== `keeper:${agent}`)
-      await ridealong.suspend(agent, 'native client gate released or expired');
+      await suspendRidealong(agent, 'native client gate released or expired');
   }
 }
 // A claim is held by ONE of two things: a local client pid, or a heartbeat lease from a client on
@@ -6719,7 +6794,7 @@ function pilotOf(agent) {
 function pilotedSpeaker(objectId) {
   for (const agent of [...piloted.keys()]) {
     const p = pilotOf(agent);
-    if (p && p.objectId != null && p.objectId === objectId) return { agent, pilot: p };
+    if (p && p.operatorSpeech !== false && p.objectId != null && p.objectId === objectId) return { agent, pilot: p };
   }
   return null;
 }
@@ -6738,14 +6813,19 @@ function pilotedSpeaker(objectId) {
 setPilotLookup(() => {
   for (const agent of [...piloted.keys()]) {
     const p = pilotOf(agent);
-    if (!p) continue;
+    if (!p || p.operatorSpeech === false) continue;      // a friend is not told the fleet's debug tells
     const name = p.character ?? sessions.get(agent)?.client?.me?.name ?? null;
     if (name) return { agent, character: name, objectId: p.objectId ?? null, since: p.since };
   }
   return null;
 });
 
-function claimPilot(agent, pid, { character = null, keeperWasRunning: claimedRunning = null, lease = null } = {}) {
+// Clients whose claim said `operator_speech: false`: a friend playing a lent character. Kept by pid,
+// because a claim is dropped and made again as control passes between the friend and the keeper.
+const friendPilots = new Set();
+
+function claimPilot(agent, pid, { character = null, keeperWasRunning: claimedRunning = null, lease = null,
+                                  operatorSpeech = null } = {}) {
   const s = sessions.get(agent);
   const objectId = s?.client?.selfId ?? null;
   const keeper = autopilotIfAny(agent);
@@ -6785,7 +6865,11 @@ function claimPilot(agent, pid, { character = null, keeperWasRunning: claimedRun
   // A claim that REPLACES a lease ends it: its holder's next heartbeat is told so, and stops.
   if (prior?.lease && prior.lease.id !== lease?.id)
     pilotGraveyard.bury(agent, prior.lease, `superseded by a newer claim${lease ? ` from ${lease.holder}` : ` by pid ${pid}`}`, Date.now());
-  piloted.set(agent, { pid, since: Date.now(), objectId,
+  if (pid && operatorSpeech === false) friendPilots.add(pid);
+  else if (pid && operatorSpeech === true) friendPilots.delete(pid);
+  const speech = operatorSpeech ?? (pid ? !friendPilots.has(pid) : true);
+  releasedAt.delete(agent);
+  piloted.set(agent, { pid, since: Date.now(), objectId, ...(speech ? {} : { operatorSpeech: false }),
                        character: character ?? s?.client?.me?.name ?? null, keeperWasRunning,
                        ...(lease ? { lease } : {}) });
   console.error(`[pilot] ${agent} claimed by ${lease ? `a remote lease from ${lease.holder} (${Math.round(lease.ms / 1000)}s)` : `pid ${pid}`}` +
@@ -6799,6 +6883,9 @@ function releasePilot(agent, why = 'released') {
   const p = piloted.get(agent);
   if (!p) return null;
   piloted.delete(agent);
+  if (p.pid && !pidAlive(p.pid)) friendPilots.delete(p.pid);
+  releasedAt.set(agent, Date.now());
+  pilotWatchFastUntil = Date.now() + PILOT_FAST_FOR_MS;
   // EVERY way a lease claim ends comes through here -- its holder, a bare request, an operator,
   // a lapse noticed by the pilot watch -- so this is the one place to remember it ended.
   if (p.lease) pilotGraveyard.bury(agent, p.lease, why, Date.now());
@@ -6859,7 +6946,7 @@ function releasePilot(agent, why = 'released') {
   if (pendingSuccessors.has(agent)) {
     console.error(`[pilot] ${agent}: a pending successor takes over now`);
     setImmediate(tickPendingSuccessors);
-  }
+  } else reconcileSoon(agent);
   return p;
 }
 
@@ -7146,9 +7233,14 @@ function startPilotWatch() {
   // start can outlast a 4s tick — without this, a slow scan would have a second started
   // on top of it and the spawns would pile up, which is the failure the whole change is
   // meant to remove rather than move.
-  let looking = false;
+  let looking = false, lastTick = -Infinity;
   const t = setInterval(() => {
     if (brokerQuiet()) return;
+    // The timer runs at most once a second so that a release can be followed closely; otherwise
+    // the round below keeps its own, slower time.
+    const now = Date.now();
+    if (now >= pilotWatchFastUntil && now >= lastTick && now - lastTick < PILOT_POLL_MS - 50) return;
+    lastTick = now;
     // ALWAYS, and it costs nothing: this is a signal 0, not a process spawn. A claim
     // whose client has exited must be released whether or not the watch is armed.
     for (const [agent, p] of [...piloted]) {
@@ -7164,7 +7256,7 @@ function startPilotWatch() {
     maintainRidealongs().then(() => autoClaimLocalClient())
       .catch(e => console.error(`[pilot] auto-claim: ${e.message}`))
       .finally(() => { looking = false; });
-  }, PILOT_POLL_MS);
+  }, Math.min(PILOT_POLL_MS, 1000));
   t.unref?.();
 }
 
@@ -7176,6 +7268,18 @@ function runReconcile() {
   if (reconcileInFlight) return reconcileInFlight;
   reconcileInFlight = reconcileFleet().finally(() => { reconcileInFlight = null; });
   return reconcileInFlight;
+}
+
+// A CHARACTER NOBODY HOLDS ANY MORE, PUT BACK NOW rather than on the next 45 s sweep. Every guard is the
+// sweep's own (dormancy, a waiting successor, a spectate keeper, backoff). Deferred, because a claim
+// is often found dead from inside the sweep; and a sweep already under way may have passed this one.
+function reconcileSoon(agent) {
+  const idle = () => REJOIN && !brokerStopping && !piloted.has(agent) && !ridealong.records.has(agent);
+  if (!idle()) return;
+  setImmediate(async () => {
+    await reconcileInFlight?.catch(() => {});
+    if (idle()) runReconcile().catch(e => console.error(`[rejoin] after ${agent} was released: ${e.message}`));
+  });
 }
 
 function scheduleReconcile(delayMs) {
@@ -20454,6 +20558,7 @@ const TOOLS = [
         holder: { type: 'string', description: 'claim with lease_ms: which machine and tool is playing, for the log, e.g. "steamdeck m59-tui"' },
         lease_id: { type: 'string', description: 'renew/release: the lease_id the claim returned. A renew of an ENDED lease (released, lapsed, superseded) answers released:true and is never re-claimed -- stop heartbeating. claim with a lease_id only continues that lease while it is live' },
         character: { type: 'string', description: 'name to expect in speech; defaults to the session\'s' },
+        operator_speech: { type: 'boolean', description: 'claim: false for a friend playing a lent character -- what they say is ordinary chat, never an instruction to the fleet, and the fleet\'s debug tells are not sent to them. Default true' },
         why: { type: 'string', description: 'for rearm: what launched a client, for the log' },
         fleet_state: { type: 'string', description: 'attach/reclaim/watch/control_status: exact absolute roster identity' },
         attach_port: { type: 'number', description: 'attach/reclaim/watch: loopback proxy keeper attachment port' },
@@ -20563,7 +20668,7 @@ const TOOLS = [
         try { lease = newPilotLease({ holder: a.holder, ms: pilotLeaseMs(a.lease_ms), now: Date.now() }); }
         catch (e) { return { error: e.message }; }
         if (!sessions.has(a.agent) && !rosterEntry(a.agent)) return { error: `${a.agent} is not in this fleet` };
-        const r = claimPilot(a.agent, null, { character: a.character, lease });
+        const r = claimPilot(a.agent, null, { character: a.character, lease, operatorSpeech: a.operator_speech ?? null });
         return { ...r, claimed: true,
                  note: `keeper stopped and the reconciler will leave it alone while ${lease.holder} renews ` +
                        `(every ${Math.round(lease.ms / 3000)}s is right). It ends by itself ${Math.round(lease.ms / 1000)}s ` +
@@ -20571,10 +20676,12 @@ const TOOLS = [
       }
       if (!a.pid) return { error: 'pid is required for claim — the claim is the process, not the name' };
       if (!pidAlive(a.pid)) return { error: `pid ${a.pid} is not running; refusing to claim on a dead process` };
-      const r = claimPilot(a.agent, a.pid, { character: a.character });
-      return { ...r, claimed: true,
-               note: 'keeper stopped and the reconciler will leave it alone. Speech from this ' +
-                     'character now counts as instruction, until pid ' + a.pid + ' exits.' };
+      const r = claimPilot(a.agent, a.pid, { character: a.character, operatorSpeech: a.operator_speech ?? null });
+      const speech = piloted.get(a.agent)?.operatorSpeech !== false;
+      return { ...r, claimed: true, operator_speech: speech,
+               note: 'keeper stopped and the reconciler will leave it alone. Speech from this character ' +
+                     (speech ? 'now counts as instruction, until pid ' + a.pid + ' exits.'
+                             : 'is ordinary chat: this claim is for a friend.') };
     },
   },
   {
@@ -21020,6 +21127,7 @@ const RTS_READ_MAX_BYTES = 8 * 1024 * 1024;
 const RTS_READ_MAX_INVENTORY_ITEMS = 512;
 const RTS_READ_FLEET_CACHE_MS = 1000;
 let rtsReadFleetCache = null;
+let rtsReadFleetPending = null;
 
 // The game endpoint is safe operational identity, not a credential. Publishing it
 // lets a write-capable loopback adapter prove that the sessions it is about to drive
@@ -21267,6 +21375,10 @@ function brokerHealth() {
     root: BROKER_ROOT,
     fleet: FLEET || 'default',
     plan_desk: planDeskHealth(),
+    // Which characters are drawn from the live observation, and whether people can be sent orders.
+    possession: { observation: possessionFlags().observation, agents: possessionFlags().agents.length,
+                  self_forward: possessionFlags().self_forward },
+    ...(personOrders.enabled ? { person_orders: { v: 1, token_file: ORDERS_TOKEN_FILE } } : {}),
     state: STATE_FILE,
     // A STAGED START STILL WAITING: `held` characters are warm and out of the world until
     // `dormancy` start_all. `requested` is this process's flag; the holds outlive it on disk.
@@ -21402,9 +21514,204 @@ function cleanRtsReadAgent(value) {
   return /^[A-Za-z0-9_-]{1,64}$/.test(agent) ? agent : null;
 }
 
-async function brokerRtsFleetState(now = Date.now()) {
+// ---------------------------------------------------------------- possession
+//
+// ONE PICTURE AND ONE WAY TO GIVE AN ORDER, WHOEVER IS PLAYING THE CHARACTER. The thinking is in two
+// modules that need no broker: m59-live-observation.mjs (what a row says, and how old it is) and
+// m59-person-orders.mjs (orders shown to a person; docs/m59-person-orders.md). This is their wiring.
+//
+// IT IS SWITCHED BY A FILE, <client context>/possession-<fleet>.json, read again every 5 s:
+//   { "observation": "off" | "trial" | "on", "agents": [], "self_forward": true, "orders": false }
+// `trial`: only the characters in `agents`. No file: all off. A broken file changes nothing and is
+// logged. `self_forward: false` ignores the watcher's position, so the person's client file is used.
+// Orders need the observation, so `orders` does nothing while that is off.
+const POSSESSION_FILE = join(PLAN_DESK_DIR, `possession-${FLEET || 'default'}.json`);
+const POSSESSION_OFF = Object.freeze({ observation: 'off', agents: Object.freeze([]), self_forward: true, orders: false });
+const POSSESSION_FLAGS_MS = 5000;
+const RTS_KEEPER_WAIT_MS = 400;        // how long one frame waits for a keeper before it uses what it has
+const RETURNING_MS = 60_000;           // how long a released character counts as "its keeper is coming"
+let possessionNow = POSSESSION_OFF, possessionReadAt = 0, possessionTrouble = null;
+
+function parsePossessionFlags(text) {
+  const v = JSON.parse(text.replace(/^\uFEFF/, ''));       // PowerShell writes a mark at the front
+  const { observation = 'off', agents = [], self_forward = true, orders = false } = v;
+  if (Array.isArray(v) || !['off', 'trial', 'on'].includes(observation)) throw Error('observation must be off, trial or on');
+  if (!Array.isArray(agents) || agents.some(a => typeof a !== 'string')) throw Error('agents must be a list of names');
+  if (typeof self_forward !== 'boolean' || typeof orders !== 'boolean') throw Error('self_forward and orders must be true or false');
+  return Object.freeze({ observation, agents: Object.freeze([...agents]), self_forward, orders });
+}
+
+function possessionFlags() {
+  const now = Date.now();
+  if (Math.abs(now - possessionReadAt) < POSSESSION_FLAGS_MS) return possessionNow;
+  possessionReadAt = now;
+  let next = possessionNow, trouble = null;
+  try { next = parsePossessionFlags(readFileSync(POSSESSION_FILE, 'utf8')); }
+  catch (e) {
+    if (e?.code === 'ENOENT') next = POSSESSION_OFF;
+    else trouble = e?.message ?? String(e);
+  }
+  if (trouble && trouble !== possessionTrouble)
+    console.error(`[possession] ${POSSESSION_FILE} is not usable (${trouble}); keeping ${JSON.stringify(possessionNow)}`);
+  if (JSON.stringify(next) !== JSON.stringify(possessionNow)) console.error(`[possession] flags are now ${JSON.stringify(next)}`);
+  possessionTrouble = trouble;
+  return possessionNow = next;
+}
+const possessionOn = agent => {
+  const f = possessionFlags();
+  return f.observation === 'on' || (f.observation === 'trial' && f.agents.includes(agent));
+};
+
+const liveObservation = new LiveObservation({ roomsByResource: indexRooms(worldMap),
+  readClient: clientReader({ dir: PLAN_DESK_DIR, pidAlive }), selfForward: () => possessionFlags().self_forward });
+
+// One small file, asked about for every character in every frame.
+let dormantNow = {}, dormantReadAt = 0;
+function dormantCached(agent) {
+  const now = Date.now();
+  if (Math.abs(now - dormantReadAt) >= 1000) {
+    dormantReadAt = now;
+    try { dormantNow = dormancyStore().all() ?? {}; } catch { dormantNow = {}; }
+  }
+  return dormantNow[agent] ?? null;
+}
+
+// Is this character's keeper being stopped, started, or about to be started? A war restart counts only
+// once the old keeper is out: until then it plays on, and its picture is true.
+const changingHands = agent => ridealong.transitions.has(agent) || pendingSuccessors.activating(agent) ||
+  keeperSpawning.has(agent) || (keeperHandoffs.has(agent) && !sessions.get(agent)?.inGame);
+
+/** What this broker knows about who holds a character and how good its keeper's picture is. */
+function possessionFacts(agent) {
+  const s = sessions.get(agent), pilot = pilotOf(agent), person = humanHeld(agent), now = Date.now();
+  const credentials = rosterEntry(agent)?.credentials ?? {};
+  const proxied = s instanceof KeeperProxy ? s : null, rv = proxied?._roomView ?? null;
+  // A keeper that says whose picture it is speaks for itself. An older one is judged by the sample
+  // this broker takes of it anyway, where `connected` missing has always meant yes.
+  const legacyKeeper = !Object.hasOwn(rv ?? {}, 'connected');
+  const status = proxied ? proxied._routedStatus() ?? proxied._liveness.status({ processAlive: proxied._processAlive() }) : null;
+  const connected = legacyKeeper ? !!status && status.inGame && status.connected !== false : rv.connected === true;
+  const inGame = legacyKeeper ? status?.inGame === true : rv.in_game === true;
+  const currentKeeperPid = proxied?.driver?.pid ?? keeperProcesses.get(agent)?.pid ?? null;
+  const keeperHasIt = connected && inGame && !!currentKeeperPid && (legacyKeeper || rv.pid === currentKeeperPid);
+  const since = releasedAt.get(agent), record = ridealong.records.get(agent);
+  // With a record it is still the watcher on the person's closing connection that answers.
+  if (since !== undefined && ((keeperHasIt && !record) || now - since > RETURNING_MS) && !changingHands(agent)) releasedAt.delete(agent);
+  const dormant = pilot ? null : dormantCached(agent);
+  return { holder: person ? 'person' : 'keeper', watchActive: record?.mode === 'watch' && record.phase === 'active',
+    transferring: changingHands(agent) || releasedAt.has(agent) || (keeperHandoffs.has(agent) && !keeperHasIt),
+    claimPid: pilot?.pid ?? null, lease: pilot?.lease ?? null,
+    account: credentials.account ?? null, character: credentials.character ?? null,
+    server: `${credentials.host || HOST}:${credentials.port || PORT}`,
+    connected, inGame, keeperPid: legacyKeeper ? null : rv.pid, currentKeeperPid,
+    roomViewAt: proxied?._roomViewAt || null, selfPosAt: rv?.self_pos_at ?? null, selfForward: rv?.self_forward === true,
+    loggedOff: !pilot && (leftOnPurpose.has(agent) || (!!dormant && !dormancyVerdict(dormant, { pilotHeld: false }).wake)),
+    legacyKeeper };
+}
+
+// What each keeper says, asked of all of them at once. With the observation on, a frame does not wait
+// more than `waitMs`: a slow keeper is given its last picture, whose age the observation then judges,
+// and its answer lands in the cache when it comes.
+async function rtsLooks(agents, until) {
+  const looks = Object.create(null);
+  let timer = null;
+  const late = until == null ? null : new Promise(r => { timer = setTimeout(r, Math.max(0, until - Date.now()), 'late'); });
+  await Promise.all(agents.map(async agent => {
+    const s = sessions.get(agent);
+    if (!s) { looks[agent] = { error: 'agent session is absent' }; return; }
+    // AWAITED, BECAUSE A KEEPER-BACKED SESSION ANSWERS THIS OVER HTTP.
+    //
+    // `KeeperProxy.perception()` is async — it reads the keeper's room view — and this line
+    // used to assign the promise. `JSON.stringify` renders a Promise as `{}`, so the
+    // endpoint returned `looks: { t1: {}, ... }` for the whole fleet with status 200 and no
+    // error anywhere: a renderer got a well-formed frame in which nobody had a position.
+    try {
+      if (!late || !(s instanceof KeeperProxy)) { looks[agent] = await s.perception(); return; }
+      if (!changingHands(agent)) await Promise.race([s._roomViewCached().catch(() => null), late]);
+      looks[agent] = s.observedView();
+    } catch (error) {
+      looks[agent] = { error: String(error?.message || error).slice(0, 240) };
+    }
+  }));
+  clearTimeout(timer);
+  return looks;
+}
+
+// ---- orders to a person
+const ORDERS_TOKEN_FILE = join(PLAN_DESK_DIR, 'guide', `orders-${FLEET || 'default'}.token`);
+const ordersToken = randomBytes(32).toString('hex');
+let ordersTokenWritten = false, possessionTimer = null;
+
+const personOrders = new PersonOrders({
+  dir: PLAN_DESK_DIR, fleet: FLEET || 'default', pidAlive, log: line => console.error(line),
+  agents: () => [...fleetState.keys()],
+  roomInfo: num => { const r = worldMap?.rooms?.[num]; return r ? { name: r.name, room_resource: r.roomRsc } : null; },
+  facts: agent => {
+    if (!fleetState.has(agent)) return null;
+    if (!humanHeld(agent)) return { holder: 'keeper' };
+    const facts = possessionFacts(agent), s = sessions.get(agent);
+    const raw = s instanceof KeeperProxy ? s.observedView() : { error: 'no keeper' };
+    const look = liveObservation.compose({ [agent]: raw }, () => facts)[agent];
+    const hp = s?._state?.hp, known = Date.now() - (s?._stateAt ?? 0) < 10_000 && hp?.max > 0 && Number.isFinite(hp.value);
+    return { ...facts, look: look.error ? null : look, health_pct: known ? Math.round(100 * hp.value / hp.max) : null };
+  },
+});
+
+function writeOrdersToken() {
+  if (ordersTokenWritten) return true;
+  try {
+    mkdirSync(dirname(ORDERS_TOKEN_FILE), { recursive: true });
+    writeFileSync(ORDERS_TOKEN_FILE, ordersToken + '\n', { mode: 0o600 });
+    return ordersTokenWritten = true;
+  } catch (e) { console.error(`[orders] no token file, so no orders: ${e.message}`); return false; }
+}
+
+// Applied by the broker that OWNS the fleet, never by a warm successor or a retired one.
+function applyPossession() {
+  const f = possessionFlags(), wanted = f.orders && f.observation !== 'off';
+  personOrders.setEnabled(wanted && writeOrdersToken(), f.observation === 'on' ? null : f.agents);
+}
+
+function startPossession() {
+  personOrders.start();
+  applyPossession();
+  if (possessionTimer) return;
+  possessionTimer = setInterval(() => {
+    if (brokerQuiet() || brokerStopping) return;
+    applyPossession();
+    if (!personOrders.enabled) return;
+    // The book judges orders four times a second whether or not C&C is reading: keep the picture of
+    // each character a person is playing, and nobody else's, that fresh.
+    for (const agent of piloted.keys()) {
+      const s = sessions.get(agent);
+      if (!(s instanceof KeeperProxy) || !possessionOn(agent) || changingHands(agent) || !humanHeld(agent)) continue;
+      s._roomViewCached().catch(() => null);
+      s._refreshState().catch(() => null);
+    }
+  }, 250);
+  possessionTimer.unref?.();
+}
+
+// Orders end with this broker: C&C's companion is tied to its pid. Bounded, so that a folder that has
+// stopped answering cannot hold up a handover.
+const closeOrders = () => Promise.race([personOrders.close(), new Promise(r => setTimeout(r, 2000))])
+  .catch(e => console.error(`[orders] closing: ${e.message}`));
+
+async function brokerRtsFleetState(now = Date.now(), until = null) {
   if (rtsReadFleetCache && now - rtsReadFleetCache.at <= RTS_READ_FLEET_CACHE_MS)
     return rtsReadFleetCache.value;
+  if (until != null) {
+    // The board waits five seconds for a keeper that has stopped answering. Draw this frame with the
+    // last board; the one being built is used as soon as it is ready.
+    rtsReadFleetPending ??= byName.get('fleet').run({})
+      .then(value => { rtsReadFleetCache = { at: now, value }; return value; })
+      .finally(() => { rtsReadFleetPending = null; });
+    if (!rtsReadFleetCache) return rtsReadFleetPending;
+    rtsReadFleetPending.catch(() => {});
+    let timer;
+    const last = new Promise(r => { timer = setTimeout(() => r(rtsReadFleetCache.value), Math.max(0, until - Date.now())); });
+    return Promise.race([rtsReadFleetPending, last]).finally(() => clearTimeout(timer));
+  }
   // This is the fleet tool's in-memory implementation, not an MCP call. Its slower
   // supervisory fields do not need a 10Hz refresh, so keep them for one second while
   // positions, facing, vitals, objects and equipment below remain frame-current.
@@ -21429,7 +21736,12 @@ async function brokerRtsRead(url) {
     throw error;
   }
 
-  const fleet = await brokerRtsFleetState();
+  const observing = possessionFlags().observation !== 'off';
+  const until = observing ? Date.now() + RTS_KEEPER_WAIT_MS : null;
+  // Ask the keepers while the board is being built, so that both share the one wait.
+  if (observing) for (const [agent, s] of sessions)
+    if (s instanceof KeeperProxy && !changingHands(agent)) { s._roomViewCached().catch(() => null); s._refreshState().catch(() => null); }
+  const fleet = await brokerRtsFleetState(Date.now(), until);
   const rows = Array.isArray(fleet?.fleet) ? fleet.fleet : [];
   const available = rows.map(row => cleanRtsReadAgent(row?.agent)).filter(Boolean);
   const agents = requested.length ? requested.filter(agent => available.includes(agent)) : available;
@@ -21450,36 +21762,33 @@ async function brokerRtsRead(url) {
     fleet: rows.filter(row => agents.includes(row?.agent)),
   };
 
-  const looks = Object.create(null);
+  const looks = await rtsLooks(agents, until);
   const equipment = Object.create(null);
   const spells = Object.create(null);
   const inventory = Object.create(null);
   const control = Object.create(null);
   const commerce = Object.create(null);
+  if (observing) {
+    const observed = liveObservation.compose(looks, possessionFacts);
+    // In a trial the others are still composed, as witnesses, and still shown as before.
+    for (const agent of agents) {
+      const s = sessions.get(agent);
+      if (possessionOn(agent)) looks[agent] = observed[agent];
+      else if (s instanceof KeeperProxy) looks[agent] = s.view();
+    }
+  }
   for (const agent of agents) {
-    const s = sessions.get(agent);
+    const s = sessions.get(agent), holder = humanHeld(agent) ? 'person' : 'keeper';
     if (!s) {
-      looks[agent] = { error: 'agent session is absent' };
       equipment[agent] = { error: 'agent session is absent' };
       spells[agent] = { error: 'agent session is absent' };
       inventory[agent] = { error: 'agent session is absent' };
-      control[agent] = { lease_state: 'blocked', blocked_reason: 'agent session is absent' };
+      control[agent] = { holder, lease_state: 'blocked', blocked_reason: 'agent session is absent' };
       commerce[agent] = { error: 'agent session is absent' };
       continue;
     }
     // Every read below comes from the protocol client's cache. It submits nothing to the
     // pacer and therefore cannot move, speak, fight, refresh inventory, or otherwise act.
-    // AWAITED, BECAUSE A KEEPER-BACKED SESSION ANSWERS THIS OVER HTTP.
-    //
-    // `KeeperProxy.perception()` is async — it reads the keeper's room view — and this line
-    // used to assign the promise. `JSON.stringify` renders a Promise as `{}`, so the
-    // endpoint returned `looks: { t1: {}, ... }` for the whole fleet with status 200 and no
-    // error anywhere: a renderer got a well-formed frame in which nobody had a position.
-    try {
-      looks[agent] = await s.perception();
-    } catch (error) {
-      looks[agent] = { error: String(error?.message || error).slice(0, 240) };
-    }
     try {
       equipment[agent] = s.need().equipment();
     } catch (error) {
@@ -21552,6 +21861,7 @@ async function brokerRtsRead(url) {
       else if (!commanderKeeper(agent)?.running) blocked = 'keeper is stopped';
       else if (commanderKeeper(agent)?.inert) blocked = 'keeper is already inert for another controller';
       control[agent] = {
+        holder,
         lease_state: lease ? 'active' : blocked ? 'blocked' : 'available',
         lease_id: lease?.leaseId ?? null,
         owner: lease?.clientOwner ?? null,
@@ -21562,7 +21872,7 @@ async function brokerRtsRead(url) {
         blocked_reason: blocked,
       };
     } catch (error) {
-      control[agent] = { lease_state: 'blocked', blocked_reason: String(error?.message || error).slice(0, 240) };
+      control[agent] = { holder, lease_state: 'blocked', blocked_reason: String(error?.message || error).slice(0, 240) };
     }
     try {
       const c = s.need();
@@ -21666,6 +21976,9 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
     // desk folder, the desk's reply back. Loopback-only, so remote means the operator gateway.
     if (req.method === 'POST' && req.url === PLAN_RELAY_PATH)
       return servePlanRelay(req, res, { dir: PLAN_DESK_DIR, local: brokerLoopbackRequest(req) });
+    // ORDERS TO A PERSON WHO IS PLAYING, from C&C's companion on this machine (docs/m59-person-orders.md).
+    if (req.url.startsWith(PERSON_ORDERS_PATH))
+      return servePersonOrders(req, res, { orders: personOrders, local: brokerLoopbackRequest(req), token: ordersToken });
     if(req.method==='GET'&&(req.url==='/rts/v1/intent'||req.url.startsWith('/rts/v1/intent?'))){
       const reply=(status,value)=>{const body=JSON.stringify(value);res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','content-length':Buffer.byteLength(body)});res.end(body);};
       if(!brokerRtsReadAuthorized(req))return reply(403,{error:'authorized loopback intent read required'});
@@ -22527,8 +22840,8 @@ function serveDashboard(port, { handle = null } = {}) {
         room: h?.room?.name ?? rv.room_name ?? '',
         roomNum: h?.room?.num ?? h?.room?.id ?? rv.room_num ?? null,
         cols, rows,
-        objects: (objects ?? []).map(o => ({ x: o.col - 1, z: o.row - 1, t: o.is_self ? 0 : o.is_player ? 1 : 2, n: o.name, id: o.id ?? null })),
-        self: self ? { x: self.col - 1, z: self.row - 1 } : null,
+        objects: (objects ?? []).map(o => ({ ...roomPoint(o, cols, rows), t: o.is_self ? 0 : o.is_player ? 1 : 2, n: o.name, id: o.id ?? null })),
+        self: self ? roomPoint(self, cols, rows) : null,
         facing: h?.position?.facing_degrees ?? null,
         target: goapState?.target ?? null,
         safe_spots: safeSpotsOut,
@@ -23065,6 +23378,8 @@ function buildHandoverSnapshot() {
   // before addressing it. Without this every pending successor would be an orphan the moment the
   // predecessor retired, and its character would resume on the old keeper.
   put('pendingSuccessors', pendingSuccessors.exportSnapshot());
+  put('friendPilots', friendPilots);
+  put('releasedAt', releasedAt);
   put('rejoinState', rejoinState);
   put('leftOnPurpose', leftOnPurpose);
   put('forgotten', forgotten);
@@ -23110,6 +23425,8 @@ function restoreHandoverSnapshot(s) {
     console.error(`[handover] ${n} pending successor(s) carried: ${s.pendingSuccessors.map(r => r.agent).join(', ')}`);
     ensurePendingSuccessorWatch();
   }
+  refill(friendPilots, s.friendPilots);
+  refill(releasedAt, s.releasedAt);
   refill(rejoinState, s.rejoinState);
   refill(leftOnPurpose, s.leftOnPurpose);
   refill(forgotten, s.forgotten);
@@ -23168,6 +23485,7 @@ function runBrokerHandover() {
     async freeze() {
       handoverHold.begin();
       brokerStopping = true;
+      await closeOrders();
       suspendKeeperLivenessSweep();
       if (reconcileTimer !== null) clearTimeout(reconcileTimer);
       reconcileTimer = null;
@@ -23179,6 +23497,7 @@ function runBrokerHandover() {
     },
     unfreeze() {
       brokerStopping = false;
+      startPossession();
       beat?.resume();
       ensureKeeperLivenessSweep();
       if (REJOIN) scheduleReconcile(RECONCILE_MS);
@@ -23342,6 +23661,10 @@ async function runAsSuccessor() {
                         'the roster is corrected');
         } else unadopted_live.push(agent);
       }
+      await ensurePilotedSessions();
+      // Have a picture of everybody before the first reader arrives. Bounded: readers are being held.
+      if (possessionFlags().observation !== 'off')
+        await rtsLooks([...sessions.keys()], Date.now() + 1000);
       if (fault === 'adopt') unadopted_live.push('(M59_HANDOFF_FAULT=adopt rehearsal)');
       // EVERY RUNNING JOB RE-VERIFIED BEFORE THE COMMIT: owner alive, same start time, heartbeat fresh. A mismatch is
       // reported in the receipt (and the job reads orphaned), not a reason to refuse the fleet -- the predecessor's
@@ -23386,6 +23709,7 @@ async function runAsSuccessor() {
       startPrismSweep();
       startWeaponErrands();
       startPlanDesk();
+      startPossession();
     },
   }, {
     warmMs: Number(process.env.M59_HANDOFF_WARM_MS || 240_000),
@@ -23457,6 +23781,7 @@ if (argv.includes('--selftest')) {
     startPrismSweep();
     startWeaponErrands();
     startPlanDesk();
+    startPossession();
     if (dashboardPort != null) serveDashboard(dashboardPort);
   } else {
     serveStdio();
