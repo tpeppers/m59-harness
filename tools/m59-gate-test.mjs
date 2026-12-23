@@ -65,7 +65,8 @@ const homeA = join(tmp, 'home-a'), homeB = join(tmp, 'home-b');
 const roster = join(tmp, 'roster.json');
 
 const logins = [];
-const game = net.createServer(s => s.on('error', () => {}).on('data', d => { logins.push(Buffer.from(d)); s.write('WELCOME'); }));
+// It asks who it is as soon as somebody connects, like the real one.
+const game = net.createServer(s => { s.on('error', () => {}).on('data', d => { logins.push(Buffer.from(d)); s.write('WELCOME'); }); s.write(frame(Buffer.from([21]), 0)); });
 const gamePort = await new Promise(r => game.listen(0, '127.0.0.1', () => r(game.address().port)));
 // It stands for the second proxy as well: every login goes through that. The real one is in m59-gate-friend-test.mjs.
 const proxy = http.createServer((q, res) => res.end(JSON.stringify({ listen: gamePort, attach_port: 4, server: { host: '127.0.0.1', port: gamePort }, sessions: [] })));
