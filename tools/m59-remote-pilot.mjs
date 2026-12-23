@@ -237,6 +237,8 @@ export async function carryOrders({ broker, agent, account, dir, held, fetchImpl
     const r = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(4000),
       body: JSON.stringify({ agent, lease_id: held.leaseId, pid: remotePid(last, slot), age_ms: f.age_ms, text: f.text }) });
     const j = await r.json().catch(() => null);
+    // The gateway's own 502 while the broker restarts says nothing about the broker's age.
+    if (r.status >= 500 && !j) throw new Error(`no answer from the broker (${r.status})`);
     if (r.status === 404 || r.status === 405 || !j || j.jsonrpc) throw Object.assign(new Error('that broker does not take orders for a person yet'), { old: true });
     if (!j.ok) throw new Error(j.error);
     return j;

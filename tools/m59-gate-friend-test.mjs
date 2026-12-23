@@ -201,9 +201,9 @@ test('the lease route: only the live lease of that character', async () => {
 test('the same road from the holder: orders reach the client, and stop with the lease', async () => {
   const home = folder(), far = folder(), pilot = { pid: null, lease: { id: 'L1', until: Date.now() + 60_000 } }, held = { leaseId: 'L1' }, said = [];
   let old = false;
-  const srv = http.createServer((q, r) => old ? r.end(JSON.stringify({ jsonrpc: '2.0', error: {} })) : q.url === GUIDE_RELAY_PATH ? serveGuideRelay(q, r, { dir: home, local: true, pilotOf: () => pilot, identity: () => WHO }) : r.writeHead(404).end());
+  const srv = http.createServer((q, r) => down ? r.writeHead(502, { 'content-type': 'text/plain' }).end('nothing is serving 127.0.0.1:1\n') : old ? r.end(JSON.stringify({ jsonrpc: '2.0', error: {} })) : q.url === GUIDE_RELAY_PATH ? serveGuideRelay(q, r, { dir: home, local: true, pilotOf: () => pilot, identity: () => WHO }) : r.writeHead(404).end());
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
-  let over = false; const pauses = [];
+  let over = false, down = false; const pauses = [];
   const done = carryOrders({ broker: `http://127.0.0.1:${srv.address().port}/`, agent: 't4', account: 't4', dir: far, held, say: m => said.push(m), until: () => over, sleep: ms => { pauses.push(ms); return wait(20); } });
   try {
     writeFileSync(join(far, 'guide', 'in', '55.tsv'), renderGuideRequest(CLIENT({ pid: 55, account: 't4' })));
@@ -211,6 +211,8 @@ test('the same road from the holder: orders reach the client, and stop with the 
     await until('the file at home', () => readIn(home, pid));
     writeFileSync(join(home, 'guide', 'out', pid + '.tsv'), renderGuide(VIEW(pid)));
     await until('the order', () => existsSync(join(far, 'guide', 'out', '55.tsv')));
+    down = true; await until('the gateway answers for a broker that is restarting', () => said.some(m => /no answer from the broker \(502\)/.test(m)));
+    assert.ok(!pauses.includes(60_000), 'a restart is not an old broker'); down = false;
     old = true; await until('an old broker is asked once a minute', () => pauses.includes(60_000)); old = false;
     pilot.lease.until = 0; await until('refused', () => said.some(m => /does not hold/.test(m)));
     held.leaseId = null; await wait(100); const n = said.length; await wait(200); assert.equal(said.length, n);
