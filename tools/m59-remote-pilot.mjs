@@ -245,7 +245,7 @@ export async function carryOrders({ broker, agent, account, dir, held, fetchImpl
   } });
   while (!until()) {
     let pause = 250;
-    if (held.leaseId) try { await relay.tick(); said = null; } catch (e) { if (said !== e.message) say(`orders: ${said = e.message}`); pause = e.old ? 60_000 : 2000; }
+    if (held.leaseId) try { await relay.tick(); said = null; } catch (e) { if (said !== e.message) say(`orders: ${said = e.message}`); pause = e.old ? 60_000 : 500; }     // soon: a click needs a file 3 s old or less
     await sleep(pause);
   }
 }

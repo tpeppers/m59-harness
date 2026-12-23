@@ -18,9 +18,10 @@
 // its file is, measured on its own clock, and the receiver takes that from its own time. Only one
 // exchange is under way at a time, so a line that stalls for a minute cannot deliver a minute of old
 // files afterwards that all look new.
-import { promises as fsp, existsSync } from 'node:fs';
+import { promises as fsp } from 'node:fs';
 import { join } from 'node:path';
 import { parseGuideRequest, renderGuideRequest, parseGuide, renderGuide, GUIDE_FRESH_MS } from './m59-guide-format.mjs';
+import { writeWhole } from './runtime/write-whole.mjs';
 import { REMOTE_CLIENT_PID as REMOTE_PID_BASE } from './m59-person-orders.mjs';
 
 export const GUIDE_RELAY_PATH = '/guide/v1/exchange';
@@ -28,18 +29,13 @@ const MAX_BODY = 65536;
 const goodAge = n => Number.isSafeInteger(n) && n >= 0 && n <= GUIDE_FRESH_MS;
 const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
 
-async function writeWhole(file, text) {
-  await fsp.writeFile(file + '.tmp', text);
-  await fsp.rename(file + '.tmp', file);        // throws while a reader has it open; the next round retries
-}
-
 // ---------------------------------------------------------------- at home
 // One exchange: what the far client wrote goes in, the newest orders for it come back.
 // who: { server, account, character, player } and player, when known, { id, room_object, room_resource,
 // room_security } from the game connection itself, which outranks what the far side says.
 export async function exchangeGuide({ dir, pid, who, text = null, age_ms = 0, now = Date.now }) {
   // The broker makes this folder when orders are switched on. Without it nothing is written.
-  const on = existsSync(join(dir, 'guide', 'in'));
+  const on = await fsp.access(join(dir, 'guide', 'in')).then(() => true, () => false);   // never existsSync: a busy disk held the broker for 7 s in it
   if (!on) return { ok: true, on, text: null, age_ms: null };
   const rec = typeof text === 'string' && goodAge(age_ms) ? parseGuideRequest(text, null) : null;
   if (rec) {

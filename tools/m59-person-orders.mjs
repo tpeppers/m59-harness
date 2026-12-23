@@ -16,6 +16,7 @@ import { promises as fsp } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseGuideRequest, renderGuide, ORDER_ACTIONS } from './m59-guide-format.mjs';
+import { writeWhole } from './runtime/write-whole.mjs';
 
 export const PERSON_ORDERS_SCHEMA = 'm59-orders/1';
 export const PERSON_ORDERS_PATH = '/orders/v1/';
@@ -291,9 +292,7 @@ export class PersonOrders {
     const key = JSON.stringify([pid, session, status, shown.map((o, i) => ({ ...o, left_ms: this.#deadline(orders[i]) }))]);
     if (slot.out?.key === key && now - slot.out.at < HEARTBEAT_MS) return;
     await this.#folders();
-    const tmp = join(this.dir, 'guide', 'out', pid + '.tmp');
-    await fsp.writeFile(tmp, renderGuide({ at: now, pid, session, status, orders: shown }));
-    await fsp.rename(tmp, file);           // a client reading it right now makes this throw: next tick retries
+    await writeWhole(file, renderGuide({ at: now, pid, session, status, orders: shown }), { tmp: join(this.dir, 'guide', 'out', pid + '.tmp') });
     slot.out = orders.length ? { key, at: now, pid, session } : null;
   }
 

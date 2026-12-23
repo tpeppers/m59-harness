@@ -108,6 +108,7 @@ even a hundred times as much is little for any line that can carry a video call.
 | 1 of 100 messages held for 2 s | the slowest orders take 2 to 2.5 s; p95 was 0.7, 1.0 and 2.0 s in three runs, so **the 1.5 s target is not always met** |
 | clock 90 s wrong, either way | no difference. Files carry their age, never a time |
 | cut for 5 s | nothing lost; the order goes on |
+| on the lease road, a message held for 2 s | a click just then can be refused with "not in the game yet", because their file is over 3 s old. Click again |
 | cut for 30 s | they stay in the game. The order ends after 15 s ("stopped playing") and has to be given again |
 | cut for 5 min | the bot has the character after about 38 s and keeps it. When the line is back they log in again |
 | they close the client | the bot is back after 4 to 5 s |

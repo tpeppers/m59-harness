@@ -50,9 +50,13 @@ async function follows(p, agent, seconds = 12) {
   assert.ok(ages.length >= moves.length * 0.6, `${ages.length} of ${moves.length} moves seen`);
   return { moves: moves.length, seen: ages.length, age_p50: percentile(ages, .5), age_p95: percentile(ages, .95), update_p50: percentile(gaps, .5), update_p90: percentile(gaps, .9) };
 }
-async function toScreen(p, agent, n = 15) {
+// A click is refused while the person's own file is over 3 s old (section 4.5), which one held message on the
+// lease road can cause. Then C&C says "not in the game yet" and one clicks again: this does, and counts it.
+let refused = 0;
+const again = async (f, ms = 5000) => { const end = Date.now() + ms; for (;;) { const o = await f(); if (o.status === 200) return o; assert.equal(o.code, 'no-client', JSON.stringify(o)); refused++; assert.ok(Date.now() < end, `still refused after ${ms} ms: ${JSON.stringify(o)}`); await sleep(500); } };
+async function toScreen(p, agent, n = 15, click = async f => accepted(await f())) {
   const t = [];
-  for (let i = 0; i < n; i++) { const col = 14 + i, o = accepted(await order(agent, 'move', { col, row: 20 + (i % 2) * 14 }));
+  for (let i = 0; i < n; i++) { const col = 14 + i, o = await click(() => order(agent, 'move', { col, row: 20 + (i % 2) * 14 }));
     await until(() => p.events.some(e => e.what === 'mark' && e.t >= o.at && e.ground?.col === col), 15_000, 'the mark on their screen', 10); t.push(p.events.find(e => e.what === 'mark' && e.t >= o.at && e.ground?.col === col).t - o.at); await sleep(300); }
   await book('cancel', { agent }); return { p50: percentile(t, .5), p95: percentile(t, .95), max: Math.max(...t) };
 }
@@ -191,9 +195,9 @@ carryOrders({broker:b,agent:'t3',account:'${rig.who.t3.account}',dir:${JSON.stri
   await until(async () => { const r = await row('t3'); return r.you && r.observation?.position.source === 'client'; }, 40_000, 'their own position'); assert.equal(rig.live(await row('t3')), false, 'the creatures are not known on this road');
   p.say({ cmd: 'obey', how: 'follow' }); let o; await until(async () => (o = await order('t3', 'move', { col: 30, row: 32 })).status === 200, 20_000, `taken: ${JSON.stringify(o)}`, 1100); await ends(o, 'completed');
   assert.notEqual((await order('t3', 'attack', { object_id: rig.game.rooms.get(rig.game.people.t3.room).creatures[0].id, name: 'giant rat' })).status, 200, 'attack is not offered here');
-  const b = { ...web.bytes }, c = { ...web.chunks }, t = Date.now(); measured.lease_road_click_to_screen = await toScreen(p, 't3', 15); const s = (Date.now() - t) / 1000;
+  const b = { ...web.bytes }, c = { ...web.chunks }, t = Date.now(); measured.lease_road_click_to_screen = await toScreen(p, 't3', 15, again); assert.ok(refused <= 5, `${refused} clicks refused`); measured.lease_road_clicks_refused = refused; const s = (Date.now() - t) / 1000;
   measured.lease_line_per_second = { up_bytes: Math.round((web.bytes.up - b.up) / s), down_bytes: Math.round((web.bytes.down - b.down) / s), up_messages: +((web.chunks.up - c.up) / s).toFixed(1) };
-  web.cut(5000); await sleep(7000); assert.equal(await holder('t3'), 'person'); await ends(accepted(await order('t3', 'move', { col: 26, row: 32 })), 'completed');
+  web.cut(5000); await sleep(7000); assert.equal(await holder('t3'), 'person'); refused = 0; const back = Date.now(), o2 = await again(() => order('t3', 'move', { col: 26, row: 32 })); measured.lease_road_cut_5_s = { refused, taken_after_ms: 2000 + Date.now() - back }; await ends(o2, 'completed');
   const left = Date.now(); await p.leave(); await until(() => hold.exitCode !== null, 40_000, 'the lease given back'); await backHome('t3'); measured.lease_keeper_back_ms = Date.now() - left;
 });
 
