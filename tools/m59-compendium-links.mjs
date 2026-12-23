@@ -18,5 +18,8 @@ export function compendiumOrigin(host, override = process.env.M59_COMPENDIUM) {
 
 export const compendiumBase = () => requestOrigin.getStore() ?? compendiumOrigin();
 
+// The same page drawn in another thread (m59-board-worker.mjs), which is told the origin.
+export const withCompendiumOrigin = (origin, draw) => requestOrigin.run(origin, draw);
+
 export const withCompendiumRequest = handler => (req, res) =>
   requestOrigin.run(compendiumOrigin(req.headers.host), () => handler(req, res));

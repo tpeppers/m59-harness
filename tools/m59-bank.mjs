@@ -72,6 +72,7 @@
 // documentation and no counter.
 
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { readKeptText } from './runtime/kept-text.mjs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -171,7 +172,7 @@ export function emptyBook(character) {
 }
 
 export function loadBook(character) {
-  try { return { ...emptyBook(character), ...JSON.parse(readFileSync(fileFor(character), 'utf8')) }; }
+  try { return { ...emptyBook(character), ...JSON.parse(readKeptText(fileFor(character))) }; }
   catch { return emptyBook(character); }
 }
 

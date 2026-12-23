@@ -123,7 +123,13 @@ export function canLearn({ have, ...rest }) {
 //   known:     [{name, kind:'skill'|'spell', school, level, ability}]
 //   catalogue:[{name, kind, school, level, required_karma?, learnable?, for_sale?}]
 // The caller enriches the wire rows from planner.json; no game metadata is guessed here.
-const learnNorm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Kept per name: the same few hundred names of the catalogue were cleaned again for every pair compared.
+const learnNormed = new Map();
+const learnNorm = s => {
+  const text = String(s ?? ''); let n = learnNormed.get(text);
+  if (n === undefined) { if (learnNormed.size > 5000) learnNormed.clear(); learnNormed.set(text, n = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()); }
+  return n;
+};
 const learnKind = r => r?.kind === 'skill' ? 'skill' : r?.kind === 'spell' ? 'spell' : null;
 const learnSchool = r => learnNorm(r?.school ?? r?.discipline);
 const boundedPrevSlots = n => Math.max(1, Math.min(3, Number(n) || 0));

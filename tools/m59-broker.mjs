@@ -252,17 +252,14 @@ import { planRuns, planProvisioning } from './m59-lootrun.mjs';
 import { planCharacter, STAT_ORDER, STAT_PRESETS } from './m59-newchar.mjs';
 import { recordSample, recordEvent, summarise as ledgerSummary, readLedger, deathReport, timeReport, spellReport, killsIn, attachHooks as ledgerAttachHooks } from './m59-ledger.mjs';
 import { recentDeathsIn, DEATH_WINDOW_MS } from './m59-death-tally.mjs';
-import { renderDashboard } from './m59-dashboard.mjs';
 import { narrowToWho } from './m59-page-chrome.mjs';
 import { withCompendiumRequest } from './m59-compendium-links.mjs';
 import { renderDeaths, renderTougher, deathReportJSON } from './m59-deaths-page.mjs';
-import { renderTravel } from './m59-travel-page.mjs';
-import { renderEconomy } from './m59-economy-page.mjs';
 import { renderTownTrips } from './m59-towntrips-page.mjs';
-import { renderInventory } from './m59-inventory-page.mjs';
 import { communicationsReport, renderCommunications, fleetCommunications } from './m59-communications-page.mjs';
 import { renderSkills } from './m59-skills-page.mjs';
 import { renderPlayersOffThread } from './m59-players-worker.mjs';
+import { renderBoard } from './m59-board-worker.mjs';
 import { renderPvp } from './m59-pvp-page.mjs';
 import { renderFaction, factionReport } from './m59-faction-page.mjs';
 import { renderMaximums, maximumsReport } from './m59-maximums-page.mjs';
@@ -19838,8 +19835,7 @@ const TOOLS = [
       // Once for the whole fleet, not once per row, and from the ledger rather than from
       // each keeper — see killsIn(). A keeper's own kills_30m is wiped every time the
       // supervisor restarts it, which is about once a minute.
-      // A minute-old count, not the default five seconds: on a miss this parses the whole
-      // day's ledger (tens of MB by afternoon), and `fleet` is polled by many callers.
+      // A minute-old count, not the default five seconds: `fleet` is polled by many callers.
       const recentKills = killsIn(undefined, 60_000);
       // Keeper tallies reset whenever a keeper process is rolled.  Post-mortems are written
       // at the death boundary and survive that restart, so they are the board's durable
@@ -21997,7 +21993,6 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
       const url = new URL(req.url, 'http://x');
       const hours = Number(url.searchParams.get('hours')) || 24;
       try {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         // Live, not from the ledger: a pilot claim taken since the last five-minute
         // sample would not be in it, and that is exactly when you are looking.
         const holding = [...piloted.keys()]
@@ -22007,7 +22002,9 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
           .filter(Boolean);
         const live = await TOOLS.find(t => t.name === 'fleet')?.run({});
         const communications = await fleetCommunications({ stateFile: STATE_FILE, params: url.searchParams, local: brokerLoopbackRequest(req) });
-        return res.end(renderDashboard({ hours, piloted: holding, live: live?.fleet ?? null, communications, communicationPath: '/fleet' }));
+        const html = await renderBoard('dashboard', { hours, piloted: holding, live: live?.fleet ?? null, communications, communicationPath: '/fleet' });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(html);
       } catch (e) {
         res.writeHead(500, { 'content-type': 'text/plain' });
         return res.end('dashboard failed: ' + e.message);
@@ -23074,9 +23071,11 @@ function serveDashboard(port, { handle = null } = {}) {
         // `?who=` narrows it to one of them, so the cards and the treemaps agree with the
         // filtered rows (m59-page-filter.mjs).
         const characters = narrowToWho(fleetCharacters(), url.searchParams.get('who'));
+        const travel = url.pathname !== '/travel' ? null
+          : await renderBoard('travel', { hours, characters, sort: url.searchParams.get('sort') ?? 'crossings' });
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(url.pathname === '/deaths' ? renderDeaths({ hours, characters, impact: url.searchParams.get('impact') ?? 'all' })
-                     : url.pathname === '/travel' ? renderTravel({ hours, characters, sort: url.searchParams.get('sort') ?? 'crossings' })
+                     : url.pathname === '/travel' ? travel
                      : url.pathname === '/skills' ? renderSkills({ hours, characters })
                      : renderTougher({ hours, characters }));
       } catch (e) {
@@ -23112,10 +23111,11 @@ function serveDashboard(port, { handle = null } = {}) {
       const tool = TOOLS.find(t => t.name === 'fleet');
       Promise.resolve(tool ? tool.run({}) : null)
         .then(out => out?.fleet ?? null, () => null)
-        .then(live => {
+        .then(async live => {
+          const html = await renderBoard('economy', { hours, live, characters: narrowToWho(fleetCharacters(), url.searchParams.get('who')),
+                                                      view: url.searchParams.get('view') });
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(renderEconomy({ hours, live, characters: narrowToWho(fleetCharacters(), url.searchParams.get('who')),
-                                  view: url.searchParams.get('view') }));
+          res.end(html);
         })
         .catch(e => {
           res.writeHead(500, { 'content-type': 'text/plain' });
@@ -23134,9 +23134,10 @@ function serveDashboard(port, { handle = null } = {}) {
       const tool = TOOLS.find(t => t.name === 'fleet');
       Promise.resolve(tool ? tool.run({}) : null)
         .then(out => out?.fleet ?? null, () => null)
-        .then(live => {
+        .then(async live => {
+          const html = await renderBoard('inventory', { hours, live, characters: narrowToWho(fleetCharacters(), url.searchParams.get('who')), hall: url.searchParams.get('hall') });
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(renderInventory({ hours, live, characters: narrowToWho(fleetCharacters(), url.searchParams.get('who')), hall: url.searchParams.get('hall') }));
+          res.end(html);
         })
         .catch(e => {
           res.writeHead(500, { 'content-type': 'text/plain' });
@@ -23285,9 +23286,10 @@ function serveDashboard(port, { handle = null } = {}) {
     try {
       const hours = Number(url.searchParams.get('hours')) || 24;
       const live = await TOOLS.find(t => t.name === 'fleet')?.run({});
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       const communications = await fleetCommunications({ stateFile: STATE_FILE, params: url.searchParams, local: isLocal(req) });
-      res.end(renderDashboard({ hours, localhost: isLocal(req), live: live?.fleet ?? null, communications, communicationPath: url.pathname === '/fleet' ? '/fleet' : '/' }));
+      const html = await renderBoard('dashboard', { hours, localhost: isLocal(req), live: live?.fleet ?? null, communications, communicationPath: url.pathname === '/fleet' ? '/fleet' : '/' });
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(html);
     } catch (e) {
       res.writeHead(500, { 'content-type': 'text/plain' });
       res.end('dashboard failed: ' + e.message);

@@ -23,6 +23,7 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fleetName, ledgerDirFor } from './m59-fleetpath.mjs';
+import { LedgerTail } from './runtime/ledger-tail.mjs';
 import { deathImpact, emptyDeathCounts, withDeathCosts } from './m59-death-impact.mjs';
 
 // Per-fleet, because this is keyed by character name and names are only unique
@@ -406,6 +407,23 @@ export function recordSample(rows = []) {
 // The ledger's own filename shape, named once so the reader and the writer cannot drift.
 const LEDGER_FILE = /^fleet-\d{4}-\d{2}-\d{2}\.jsonl$/;
 
+// The day files a window can have rows in, oldest first. Two days of files covers any 24-hour window regardless
+// of when it started; three is the most anything reads.
+//
+// AND A FILE WHOSE WHOLE DAY ENDED BEFORE THE CUTOFF IS NOT OPENED. Files are named by UTC
+// day (`dayFile` above), so one dated before the cutoff's UTC day holds no row the
+// window wants. Without this, every 30-minute read JSON-parsed all three days: 2026-10-21
+// that was ~134 MB per `fleet` call (killsIn caches only 5s), and the broker's loop
+// blocked 3-6s some 580 times an hour, starving every driver on it.
+function dayFilesFor(dir, { cutoff, now }) {
+  const firstDay = new Date(cutoff).toISOString().slice(0, 10);
+  const lastDay = new Date(now).toISOString().slice(0, 10);
+  return readdirSync(dir).filter(f => LEDGER_FILE.test(f) && f.slice(6, 16) <= lastDay).sort().slice(-3)
+    .filter(f => f.slice(6, 16) >= firstDay);
+}
+
+// Reads and parses every row of every day file in the window. Right for a report somebody asked for, wrong for
+// anything a running broker does on a timer: that is what LedgerTail (killsIn) and m59-board-worker.mjs are for.
 export function readLedger({ sinceMs = 24 * 3600 * 1000, dir = DIR, now = Date.now() } = {}) {
   // AN ABSENT DIRECTORY IS NOT AN EMPTY ONE, and this used to answer the same for both.
   //
@@ -419,17 +437,7 @@ export function readLedger({ sinceMs = 24 * 3600 * 1000, dir = DIR, now = Date.n
   if (!source.exists) return { samples: [], events: [], source };
   const cutoff = now - sinceMs;
   const samples = [], events = [];
-  // Two days of files covers any 24-hour window regardless of when it started.
-  //
-  // AND A FILE WHOSE WHOLE DAY ENDED BEFORE THE CUTOFF IS NOT OPENED. Files are named by UTC
-  // day (`ledgerFile` above), so one dated before the cutoff's UTC day holds no row the
-  // window wants. Without this, every 30-minute read JSON-parsed all three days: 2026-10-21
-  // that was ~134 MB per `fleet` call (killsIn caches only 5s), and the broker's loop
-  // blocked 3-6s some 580 times an hour, starving every driver on it.
-  const firstDay = new Date(cutoff).toISOString().slice(0, 10);
-  const lastDay = new Date(now).toISOString().slice(0, 10);
-  const files = readdirSync(dir).filter(f => LEDGER_FILE.test(f) && f.slice(6, 16) <= lastDay).sort().slice(-3)
-    .filter(f => f.slice(6, 16) >= firstDay);
+  const files = dayFilesFor(dir, { cutoff, now });
   source.files = files.length;
   for (const f of files) {
     for (const line of readFileSync(join(dir, f), 'utf8').split('\n')) {
@@ -504,17 +512,31 @@ export function countKills(events = [], from = 0) {
   return by;
 }
 
-// For callers that are not already holding the ledger — the broker's fleet row builder,
-// which runs on every tool call. readLedger parses whole day files, so the answer is
-// memoised for a few seconds: this is a thirty-minute window, and a five-second-old
-// count of it is not a lie worth re-reading a megabyte to avoid. `maxAgeMs` is how stale
-// an answer the caller will accept; a test passes 0 and gets the file.
+// For callers that are not already holding the ledger — the broker's fleet row builder, which runs on every
+// tool call. It reads each line of the ledger ONCE, ever (runtime/ledger-tail.mjs): parsing the day's file again
+// for every new answer was part of what kept the live broker standing still, 243 s of it on 2026-12-22 and 23. The count is the one
+// countKills(readLedger(...)) gives, which m59-ledger-tail-test.mjs holds it to. `maxAgeMs` is how stale an
+// answer the caller will accept; a test passes 0 and gets the file.
+const slimKill = o => o.kind === 'killed' && o.type === 'event'
+  ? { t: o.t, kind: o.kind, character: o.character, creature: o.creature, human: o.human } : null;
+export function killCounter(dir = DIR) {
+  const tail = new LedgerTail({ words: ['killed'], keep: slimKill });
+  const count = ({ ms = KILL_WINDOW_MS, now = Date.now() } = {}) => {
+    if (!existsSync(dir)) return new Map();
+    const cutoff = now - ms, paths = dayFilesFor(dir, { cutoff, now }).map(f => join(dir, f));
+    // A shorter window after a longer one keeps the longer one's days, up to the three that anything reads.
+    tail.keepOnly([...tail.files.keys(), ...paths].filter((p, i, all) => all.indexOf(p) === i).sort().slice(-3));
+    return countKills(tail.read(paths).filter(e => !(e.t < cutoff)), cutoff);
+  };
+  count.stats = tail.stats;
+  return count;
+}
+const countFromFile = killCounter();
 let killCache = { at: 0, ms: 0, by: new Map() };
 export function killsIn(ms = KILL_WINDOW_MS, maxAgeMs = 5000) {
   const now = Date.now();
   if (killCache.ms === ms && now - killCache.at < maxAgeMs) return killCache.by;
-  const { events } = readLedger({ sinceMs: ms });
-  killCache = { at: now, ms, by: countKills(events, now - ms) };
+  killCache = { at: now, ms, by: countFromFile({ ms, now }) };
   return killCache.by;
 }
 

@@ -4,10 +4,11 @@
 // profile text, so the broker records that observation by character name. The cache
 // is evidence, not an order: desired join goals stay in DUM and never overwrite it.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { factionFromProfile, soldierFromInventory, FACTION_LOYALTY_GRACE_MS }
   from './m59-factions.mjs';
+import { readKeptText } from './runtime/kept-text.mjs';
 
 const safe = value => String(value ?? 'unknown').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '') || 'unknown';
 
@@ -48,7 +49,7 @@ export class FactionStatusCache {
     const path = this.path(character);
     if (!existsSync(path)) return null;
     try {
-      const value = JSON.parse(readFileSync(path, 'utf8'));
+      const value = JSON.parse(readKeptText(path));
       if (value?.character !== character || !['duke', 'princess', 'rebel', 'neutral', 'unknown'].includes(value?.faction))
         return null;
       return { character, faction: value.faction, soldier: value.soldier === true,

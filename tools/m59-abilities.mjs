@@ -30,7 +30,8 @@
 // One file per CHARACTER, not per agent: the agent name is which slot of the fleet
 // is driving, and it is reassigned. The character is the thing that has the skills.
 
-import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { readKeptText } from './runtime/kept-text.mjs';
 import { fileURLToPath } from 'node:url';
 import {fastReplayReads,waitForReplayRead} from './m59-lab-readiness.mjs';
 
@@ -56,7 +57,7 @@ export function emptyBook(character) {
 }
 
 export function loadBook(character) {
-  try { return { ...emptyBook(character), ...JSON.parse(readFileSync(fileFor(character), 'utf8')) }; }
+  try { return { ...emptyBook(character), ...JSON.parse(readKeptText(fileFor(character))) }; }
   catch { return emptyBook(character); }
 }
 

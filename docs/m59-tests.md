@@ -1378,7 +1378,12 @@ the records it describes.
   rather than handed to an arrival report as fact) and
   `node tools/m59-chat-test.mjs` (128) and
   `node tools/m59-rest-test.mjs` (38) and
-  `node tools/m59-ledger-test.mjs` (25),
+  `node tools/m59-ledger-test.mjs` (37),
+  `node tools/m59-ledger-tail-test.mjs` (10: the board's kill count reads each ledger line once and equals the
+  whole-file reader on made-up days; `--measure` prints both costs),
+  `node tools/runtime/kept-text-test.mjs`,
+  `node tools/m59-board-worker-test.mjs` (9: the four history boards drawn in a worker are the same pages; these
+  four files together: `npm run test:broker-stalls`),
   `node tools/m59-ledger-space-test.mjs` (9 — **the one that asks what a ledger field
   MEANS**, which nothing else here does. A room identifier has two spaces: the server's
   room OBJECT id and the map NUMBER. On 2026-09-08 the `looted` emitter shipped writing
