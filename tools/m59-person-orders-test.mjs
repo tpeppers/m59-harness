@@ -305,6 +305,13 @@ test('control returned to the keeper ends it, and a bot is never asked', async (
   assert.deepEqual(w.book.people(), []);
 });
 
+test('a read that misses the file while the client replaces it does not make it an old client', async () => {
+  const w = world(); await w.run(500); await w.submit('move', MOVE);
+  writeFileSync(join(w.dir, 'native', PID + '.tsv'), 'x'); utimesSync(join(w.dir, 'native', PID + '.tsv'), w.now / 1000, w.now / 1000);
+  w.client.writing = false; rmSync(join(w.dir, 'guide', 'in', PID + '.tsv'));
+  assert.equal(w.book.people()[0].display, 'ready'); const v = await w.submit('move', { col: 40, row: 40 }); assert.equal(v.state, 'asked');
+});
+
 test('an old client, a hidden display, no client, switched off', async () => {
   let w = world(); w.client.writing = false; await w.refused('no-client', 'move', MOVE);
   writeFileSync(join(w.dir, 'native', PID + '.tsv'), 'x'); utimesSync(join(w.dir, 'native', PID + '.tsv'), w.now / 1000, w.now / 1000);

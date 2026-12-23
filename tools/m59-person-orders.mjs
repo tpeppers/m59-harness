@@ -257,7 +257,8 @@ export class PersonOrders {
     let text = null;
     try { text = await fsp.readFile(join(this.dir, 'guide', 'in', pid + '.tsv'), 'utf8'); }
     catch (e) { if (e.code !== 'ENOENT') this.#say('read:' + slot.agent, e.code); }
-    slot.old = text === null && await this.#oldClient(pid);
+    // While the client replaces its file, one read can miss it. A client that has written one is not an old one.
+    slot.old = text === null && !slot.rec && await this.#oldClient(pid);
     const rec = text === null ? null : parseGuideRequest(text, this.#now());
     // A bad or half-seen file is only silence. Silence has its own, much longer, limit.
     if (rec && rec.pid === pid && slot.pid === pid && rec.at >= (slot.rec?.at ?? 0)) slot.rec = rec;
