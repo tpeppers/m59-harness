@@ -131,6 +131,7 @@ waives: [...] }` is the escape hatch. Everything else: [`.claude/rules/fleetscri
 | about to | read |
 |---|---|
 | install, set up, make a fleet (`node tools/setup.mjs doctor`, then `all 10`) | [`docs/INSTALL.md`](docs/INSTALL.md), [`.claude/rules/operations-safety.md`](.claude/rules/operations-safety.md) |
+| a character a person plays: its row, orders to people; friends and the Deck | [`docs/m59-possession.md`](docs/m59-possession.md), [`docs/m59-friend-play.md`](docs/m59-friend-play.md) |
 | run, back up, restore, lend out, shut down; the job board; dormancy | [`docs/m59-operations.md`](docs/m59-operations.md) |
 | commit, merge, push, cut a deploy, or work alongside another session | [`docs/m59-git-process.md`](docs/m59-git-process.md) |
 | find out whether a tool exists (`node tools/m59-index.mjs --find <word>`) | [`tools/INDEX.md`](tools/INDEX.md) |

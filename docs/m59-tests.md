@@ -3539,3 +3539,21 @@ a character never gets a third attempt; `underworld_node: false` never runs it; 
 change no node belief; a session without the walk (every older fake) is skipped. Drives the real
 `passUnderworld` with an injected runner (`underworldNodeRunner`).
 
+
+## Possession and orders to a person (`npm run test:possession`, `test:possession-long`)
+
+What a row says while a character changes hands, and what a person who plays it is asked. The table of
+which test has which real parts is in [`m59-possession.md`](m59-possession.md#tests). All are offline: free
+127.0.0.1 ports, a temporary copy of `tools/` and invented characters. The long ones start a real broker
+and keepers and stop exactly those.
+
+- `m59-watch-self-test.mjs` (53): 30 of 30 moves of a person reach the watching keeper through the real
+  proxy, and nothing extra reaches the server or the client.
+- `m59-live-observation-test.mjs` (19): a disconnected keeper is never live, wrong or old client files are
+  refused, a row in every frame from keeper to person and back.
+- `m59-room3d-test.mjs`: the 3D page draws the exact place.
+- `m59-person-orders-test.mjs`, `m59-guide-format-test.mjs`: the order book and its two files.
+- `m59-possession-broker-test.mjs` (17): one hung keeper of 26 costs a frame under 600 ms; handovers; who
+  may call the order book.
+- `m59-possession-rehearsal-test.mjs`: the deployment in its order with every way back, then a second
+  computer with a wrong clock on a slow line that is cut, by the gate and by the lease.

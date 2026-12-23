@@ -19,6 +19,8 @@ this file is read on purpose, not loaded on every turn.
 | touch a board, the compendium or the planner | [`docs/m59-boards.md`](docs/m59-boards.md) |
 | launch or change the DebugClient (the patched client L starts), or its DUM / MANAGE tabs | [`docs/m59-debugclient.md`](docs/m59-debugclient.md), then [`docs/m59-plan-tab.md`](docs/m59-plan-tab.md) for MANAGE |
 | give a FleetScript param a picker in the MANAGE tab (`type: 'merchant'`, `'item'`, `'room'`, `'script'`...) | [`docs/m59-plan-tab.md`](docs/m59-plan-tab.md#managing-fleetscripts) |
+| show or order a character whoever plays it: the row while a person plays, orders to a person, the switch file (`possession-<fleet>.json`) | [`docs/m59-possession.md`](docs/m59-possession.md), [`docs/m59-person-orders.md`](docs/m59-person-orders.md) |
+| let a friend or your Steam Deck play a character (the gate, `L` on another computer) | [`docs/m59-friend-play.md`](docs/m59-friend-play.md) |
 | run, back up, restore, lend out or shut down the fleet | [`docs/m59-operations.md`](docs/m59-operations.md) |
 | see what is driving characters, or pause/resume runs for an alert (the job board, `m59-jobs.mjs`) | [`docs/m59-operations.md`](docs/m59-operations.md#the-job-board) |
 | keep a character OUT of the world on purpose, or log off to escape a fight (`m59-dormant.mjs`) | [`docs/m59-operations.md`](docs/m59-operations.md#keeping-a-character-out-on-purpose-dormancy) |
