@@ -5,6 +5,18 @@
 //   Three.js Y is UP (height). Floor is at Y=0.
 //   Camera looks down from above.
 
+// THE EXACT PLACE, NOT THE SQUARE. The game counts 64 steps to a square; col and row are the whole
+// squares. Everything on this page is given by the centre of a square, 0-based, and drawn at +0.5, so
+// a position between squares is a fraction either side of that. The page and /room3d-data/ both use
+// this, so the first picture and the polled ones agree. Without x,y (an older keeper): the square.
+export function roomPoint(o, cols = Infinity, rows = Infinity) {
+  const at = (wire, square, size) => {
+    const v = Number.isFinite(wire) ? wire / 64 - 1.5 : square - 1;
+    return Math.round(Math.min(Math.max(v, -0.5), size - 0.5) * 1000) / 1000;
+  };
+  return { x: at(o.x, o.col, cols), z: at(o.y, o.row, rows) };
+}
+
 export function renderRoom3D(name, rv, hero) {
   if (!rv) return `<!doctype html><html><body style="background:#111;color:#ccc;font:14px system-ui;padding:20px">
     <a href="/hero/${name}" style="color:#4a9">&larr; ${name}</a>
@@ -23,15 +35,11 @@ export function renderRoom3D(name, rv, hero) {
   const wallSegs = (rv.walls ?? []).map(w => [w[0], w[1], w[2], w[3]]);
   const wallSegsJson = JSON.stringify(wallSegs);
   const objectsJson = JSON.stringify(objects.map(o => ({
-    x: Math.min(Math.max(o.col - 1, 0), cols - 1),
-    z: Math.min(Math.max(o.row - 1, 0), rows - 1),
+    ...roomPoint(o, cols, rows),
     t: o.is_self ? 0 : o.is_player ? 1 : 2,
     n: o.name,
   })));
-  const selfJson = self ? JSON.stringify({
-    x: Math.min(Math.max(self.col - 1, 0), cols - 1),
-    z: Math.min(Math.max(self.row - 1, 0), rows - 1),
-  }) : 'null';
+  const selfJson = self ? JSON.stringify(roomPoint(self, cols, rows)) : 'null';
   // The decider's current target: a tall beacon above it.
   const target = rv?.target ?? null;
   const targetJson = target && target.col != null ? JSON.stringify({
@@ -420,7 +428,9 @@ setTargetBeacon(TARGET);
 const colors = [0x44ffaa, 0xff4444, 0xffaa44];
 const selfRing = { mesh: null };
 
+// Takes places between squares as well: the height is that of the square stood on.
 function heightAt(c, r) {
+  c = Math.min(Math.floor(c + 0.5), COLS - 1); r = Math.min(Math.floor(r + 0.5), ROWS - 1);
   if (!HEIGHTS || c < 0 || r < 0 || c >= COLS || r >= ROWS) return 0;
   const h = HEIGHTS[r * COLS + c];
   return (h != null && h >= 0) ? (h - HMIN) : 0;
@@ -452,8 +462,8 @@ function buildEntities(objs, facing, targetId, targetInBand) {
   facingArrow = null;
   targetRing = null;
   for (const o of objs) {
-    const cx = Math.min(Math.max(o.x, 0), COLS - 1);
-    const cz = Math.min(Math.max(o.z, 0), ROWS - 1);
+    const cx = Math.min(Math.max(o.x, -0.5), COLS - 0.5);
+    const cz = Math.min(Math.max(o.z, -0.5), ROWS - 0.5);
     const x = cx + 0.5, z = cz + 0.5;
     const oh = heightAt(cx, cz);
     const r = o.t === 0 ? 0.45 : 0.3;
@@ -521,10 +531,13 @@ function buildEntities(objs, facing, targetId, targetInBand) {
 }
 buildEntities(OBJECTS, null, null, null);
 
-// Background poll: update entities + vitals every 3s without reloading.
+// Background poll: update entities + vitals once a second without reloading.
 let entityKey = null;
 let roomNum = null; // current room number for change detection
+let polling = false; // a slow answer must not be overtaken by the next question
 async function pollData() {
+  if (polling) return;
+  polling = true;
   try {
     const res = await fetch('/room3d-data/${name}');
     if (!res.ok) return;
@@ -589,10 +602,11 @@ async function pollData() {
           hiddenSpan + goapStr;
       }
     }
-  } catch (e) {}
+  } catch (e) {
+  } finally { polling = false; }
 }
 pollData();
-setInterval(pollData, 3000);
+setInterval(pollData, 1000);
 
 // Animate
 let _t0 = performance.now();
