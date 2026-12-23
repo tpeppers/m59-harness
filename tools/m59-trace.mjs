@@ -39,6 +39,7 @@
 import { writeFileSync, appendFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -64,7 +65,7 @@ async function call(name, args = {}, timeoutMs = 30000) {
   try {
     const res = await fetch(CONTROL + '/', {
       method: 'POST', signal: ctl.signal,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...callerHeaders('m59-trace') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

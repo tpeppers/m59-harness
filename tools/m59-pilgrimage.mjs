@@ -51,6 +51,7 @@ import {
   pilgrimageCycles,
   pilgrimageHealth,
 } from './m59-pilgrimage-cycle.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -132,7 +133,7 @@ function call(name, args, ms = 90000) {
   return new Promise(done => {
     const req = http.request({ hostname: '127.0.0.1', port: PORT, path: '/', method: 'POST',
       headers: { 'content-type': 'application/json',
-                 'content-length': Buffer.byteLength(body), connection: 'close' },
+                 'content-length': Buffer.byteLength(body), connection: 'close', ...callerHeaders('m59-pilgrimage') },
       agent: false, timeout: ms }, res => {
       let t = ''; res.setEncoding('utf8');
       res.on('data', c => { t += c; });

@@ -28,6 +28,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { localise } from './m59-localpolicy.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const arg = (n, d = null) => {
   const i = process.argv.indexOf('--' + n);
@@ -73,7 +74,7 @@ const SOLO = !!arg('solo', false);
 let id = 0;
 async function call(name, args = {}) {
   const r = await fetch(RPC, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-supervise') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

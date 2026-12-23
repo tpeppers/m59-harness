@@ -76,6 +76,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { dirname, join, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -156,7 +157,7 @@ const tool = (name, args = {}, ms = 30000) => new Promise(res => {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                                 params: { name, arguments: args } });
   const req = http.request({ host: '127.0.0.1', port: HTTP_PORT, path: '/', method: 'POST', timeout: ms,
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } },
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...callerHeaders('m59-shadow-run') } },
     r => { let b = ''; r.setEncoding('utf8'); r.on('data', d => b += d);
       r.on('end', () => { try { res(JSON.parse(JSON.parse(b).result.content[0].text)); }
                           catch { res(null); } }); });

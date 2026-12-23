@@ -103,7 +103,7 @@ function postJson(port, payload, timeoutMs) {
       hostname: '127.0.0.1', port, path: '/', method: 'POST',
       headers: { 'content-type': 'application/json',
                  'content-length': Buffer.byteLength(body),
-                 connection: 'close' },
+                 connection: 'close', ...callerHeaders('m59-circuit') },
       agent: false, timeout: timeoutMs,
     }, (res) => {
       let text = '';
@@ -143,6 +143,7 @@ export async function broker(name, args, { timeoutMs = 300000 } = {}) {
 }
 
 import { isEnemySwing } from './m59-combatlog.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 export const isIncomingSwing = t => isEnemySwing(t);
 
 /** Where a character is, and how much it has been swung at since `mark`. */

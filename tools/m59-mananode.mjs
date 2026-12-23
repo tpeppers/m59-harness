@@ -38,6 +38,7 @@
 // reports what the server actually said rather than what the activate was asked to do.
 import process from 'node:process';
 import { meldVerdict } from './m59-nodecheck.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (flag, fallback) => {
@@ -73,7 +74,7 @@ const byRoom = new Map(NODES.map(n => [n.room, n]));
 let id = 0;
 async function call(name, args = {}) {
   const r = await fetch(RPC, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-mananode') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

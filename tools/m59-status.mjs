@@ -14,6 +14,7 @@
 // produce anything: how many keepers are actually running, how many are behind a
 // proven wall, how many are too tired to fight, and how many are stuck.
 import { argv, env, stdout } from 'node:process';
+import { callerHeaders } from './m59-caller.mjs';
 
 const PORT = env.M59_BROKER_PORT || '8901';
 const URL_ = `http://127.0.0.1:${PORT}/`;
@@ -23,7 +24,7 @@ async function call(name, args = {}, ms = 1500) {
   const t = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(URL_, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-status') },
       signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),

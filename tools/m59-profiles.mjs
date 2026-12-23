@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { tuningFor } from './m59-tuning.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // A PROFILE IS A WHOLE POSTURE, NOT A NUMBER.
 //
@@ -341,7 +342,7 @@ const argOf = (f, d = null) => {
 
 async function call(name, args = {}, port) {
   const r = await fetch(`http://127.0.0.1:${port}/`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-profiles') },
     body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call',
                            params: { name, arguments: args } }),
   });

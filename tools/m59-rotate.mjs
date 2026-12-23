@@ -45,6 +45,7 @@ import { randomBytes } from 'node:crypto';
 import process from 'node:process';
 import { M59Client } from './m59-client.mjs';
 import { fleetName, stateFileFor } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const cmd = argv[0] || 'list';
@@ -78,7 +79,7 @@ function parseDuration(s) {
 }
 
 const brokerCall = (name, args) => fetch(`http://127.0.0.1:${BROKER}/`, {
-  method: 'POST', headers: { 'content-type': 'application/json' },
+  method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-rotate') },
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
 }).then(r => r.json()).then(j => { try { return JSON.parse(j.result.content[0].text); } catch { return {}; } });
 

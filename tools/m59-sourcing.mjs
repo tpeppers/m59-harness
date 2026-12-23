@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { loadSourcingData, sourcingMenu, jobsFrom, GHOST_PLAN, preferredIndex } from './m59-sourcing-lib.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (f, d = null) => { const i = argv.indexOf(f); return i >= 0 && argv[i + 1] != null ? argv[i + 1] : d; };
@@ -37,7 +38,7 @@ if (!Object.keys(wants).length) { console.error('nothing wanted: pass --wants \'
 
 // ---- the fleet, read live (levels = max health; spare gear in packs), unless --levels is given.
 const rpc = async (name, args = {}) => {
-  const r = await fetch(new URL('/rpc', control), { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(new URL('/rpc', control), { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-sourcing') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(60_000) });
   return JSON.parse((await r.json()).result.content[0].text);

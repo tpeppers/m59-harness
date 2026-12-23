@@ -43,6 +43,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { kit, resolve as resolveNames, dm } from './m59-dm.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -111,7 +112,7 @@ async function main() {
     const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                                   params: { name: 'fleet', arguments: {} } });
     const r = await fetch(`http://127.0.0.1:${brokerPort}/`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      { method: 'POST', headers: { 'Content-Type': 'application/json', ...callerHeaders('m59-lab-school') }, body });
     const f = JSON.parse((await r.json()).result.content[0].text);
     names = (f.fleet ?? []).map(c => c.character).filter(Boolean);
   }

@@ -45,6 +45,7 @@ import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import * as dm from './m59-dm.mjs';
 import { rosterGameEndpoint } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 // FleetScript's hold, not a copy of it: a claim takes the FACULTIES and not the BODY, and the
 // keeper's own agenda (a town trip, its assigned room) otherwise re-takes the character
 // mid-crossing — the first smoke run measured exactly that, twice in two characters.
@@ -244,7 +245,7 @@ function call(name, args, ms = 60000) {
   return new Promise(done => {
     const req = http.request({ hostname: '127.0.0.1', port: PORT, path: '/', method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
-                 connection: 'close', 'x-m59-deadline-ms': String(ms) },
+                 connection: 'close', 'x-m59-deadline-ms': String(ms), ...callerHeaders('m59-crossingtrial') },
       agent: false, timeout: ms }, res => {
       let t = ''; res.setEncoding('utf8');
       res.on('data', c => { t += c; });

@@ -38,6 +38,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { itemNameKey } from './m59-items.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..');
@@ -1353,7 +1354,7 @@ if (import.meta.filename === process.argv[1]) {
 
   const broker = async (name, args = {}) => {
     const r = await fetch(`http://127.0.0.1:${PORT}/`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-loadout') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     });
     const j = await r.json();

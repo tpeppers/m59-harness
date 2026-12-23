@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { collectInsights } from './m59-fleet-insights.mjs';
 import { renderInsights } from './m59-fleet-insights-page.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? fallback : process.argv[i + 1]; };
 const root = arg('root'), fleet = arg('fleet');
@@ -23,7 +24,7 @@ async function snapshot() {
     if (!response.ok) throw new Error(`Health returned ${response.status}`);
     const h = await response.json();
     if (!h.root || !sameRoot(h.root) || h.fleet !== fleet || !h.session_characters) throw new Error('Broker root/fleet identity differs from the requested source. Report refused.');
-    const r = await fetch(`${broker}/`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 'insights-read', method: 'tools/call', params: { name: 'fleet', arguments: {} } }), signal: AbortSignal.timeout(10_000) });
+    const r = await fetch(`${broker}/`, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-fleet-insights-server') }, body: JSON.stringify({ jsonrpc: '2.0', id: 'insights-read', method: 'tools/call', params: { name: 'fleet', arguments: {} } }), signal: AbortSignal.timeout(10_000) });
     const rpc = await r.json();
     if (!r.ok || rpc.error || rpc.result?.isError) throw new Error('Fleet snapshot unavailable');
     const body = JSON.parse(rpc.result.content.find(c => c.type === 'text').text);

@@ -41,6 +41,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -153,7 +154,7 @@ async function main() {
   const PORT = Number(arg('--port', process.env.M59_BROKER_PORT || 8901));
   const call = async (name, args = {}) => {
     const r = await fetch(`http://127.0.0.1:${PORT}/`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-commute') },
       signal: AbortSignal.timeout(180000),
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),

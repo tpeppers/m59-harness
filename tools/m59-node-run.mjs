@@ -66,6 +66,7 @@ import { takeRunLock, inspectRunLock, releaseRunLock,
 // THE STONES THEMSELVES, from the one tracked table that is checked against the kod.
 import { STONES, objectiveFor, approachWithin, requiredItem,
          holdsRequired } from './m59-stones.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -349,7 +350,7 @@ function call(name, args, ms = 90000) {
   return new Promise(done => {
     const req = http.request({ hostname: '127.0.0.1', port: PORT, path: '/', method: 'POST',
       headers: { 'content-type': 'application/json',
-                 'content-length': Buffer.byteLength(body), connection: 'close' },
+                 'content-length': Buffer.byteLength(body), connection: 'close', ...callerHeaders('m59-node-run') },
       agent: false, timeout: ms }, res => {
       let t = ''; res.setEncoding('utf8');
       res.on('data', c => { t += c; });

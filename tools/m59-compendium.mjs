@@ -68,6 +68,7 @@ import { liveBoard, liveCouriers, readSales, saveSellPlan, addJob, cancelJob, ne
 // The m59-research reports, rendered on request from wherever this machine keeps them.
 import { serveReports, reportsDir } from '../compendium/tools/reports.mjs';
 import { resolveFleetName } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..');
@@ -133,7 +134,7 @@ async function broker(name, args = {}, ms = 15000) {
   const t = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(BROKER, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-compendium') }, signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

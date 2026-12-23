@@ -52,6 +52,7 @@ import { gateTeachers, questGateBlocker } from './m59-learn-quests.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -155,7 +156,7 @@ export async function main(argv = process.argv.slice(2)) {
   try { ranks = ranksFile ? JSON.parse(fs.readFileSync(ranksFile, 'utf8')).units ?? {} : {}; } catch { ranks = {}; }
   const BROKER = `http://127.0.0.1:${Number(arg('broker') || 8901)}/`;
   const call = async (tool, args, ms = 120_000) => {
-    const r = await fetch(BROKER, { method: 'POST', headers: { 'content-type': 'application/json' },
+    const r = await fetch(BROKER, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-learners') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
       signal: AbortSignal.timeout(ms) });
     const t = (await r.json())?.result?.content?.[0]?.text;

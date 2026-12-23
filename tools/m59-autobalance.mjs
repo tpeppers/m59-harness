@@ -34,6 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as ab from './m59-reagent-autobalance.mjs';
 import { readReserve, reserveFile, resolveReserve, reagentKey } from './m59-reagent-reserve.mjs';
 import { loadSpawns } from './m59-spawns.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -86,7 +87,7 @@ export function statusRows(fleet) {
 
 // ------------------------------------------------------------------------------------------- the broker
 export async function rpc(broker, name, args = {}, timeoutMs = 60_000) {
-  const r = await fetch(broker, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs),
+  const r = await fetch(broker, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-autobalance') }, signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
   const j = await r.json();
   if (j.error || j.result?.isError) throw new Error(j.error?.message ?? j.result?.content?.[0]?.text ?? 'broker error');

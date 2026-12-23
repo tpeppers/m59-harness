@@ -44,6 +44,7 @@
 // lock, the held body, the lease, the journey budgets and the read-back all apply.
 import { fleetScript, walk, verify } from './m59-fleetscript.mjs';
 import { indexRosters, resolveHeroes, oneFleetOnly } from './m59-roster-index.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback = null) => {
@@ -55,7 +56,7 @@ const has = (name) => argv.includes('--' + name);
 const CTL = process.env.M59_CONTROL_URL || 'http://127.0.0.1:8901/';
 const post = async (name, args) => {
   const r = await fetch(CTL, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-muster') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   });
   const j = await r.json();

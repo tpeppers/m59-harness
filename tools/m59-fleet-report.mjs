@@ -19,6 +19,7 @@ import { writeFileSync } from 'node:fs';
 import { killsIn } from './m59-ledger.mjs';
 import { loadPostmortems, resolvePostmortemStores } from './m59-postmortems.mjs';
 import { fleetScope, partition } from './m59-fleetscope.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (n, d = null) => { const i = argv.indexOf('--' + n); return i < 0 ? d : (argv[i + 1] ?? d); };
@@ -31,7 +32,7 @@ const REST_CAP = 80;
 
 async function call(name, args = {}) {
   const r = await fetch(`http://127.0.0.1:${PORT}/`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-fleet-report') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   });
   const j = await r.json();

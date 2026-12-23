@@ -54,6 +54,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { resolveFleet, resolveControlUrl } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = 'm59-gate/1';
@@ -278,7 +279,7 @@ function rosterEntry(stateFile, name) {
 async function brokerCall(name, args) {
   const { url, why } = resolveControlUrl();
   if (!url) throw new Error(why);
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-gate') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(15_000) });
   const j = await r.json();

@@ -36,6 +36,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STATE = join(HERE, '..', 'substrate', 'lastwords.json');
@@ -157,7 +158,7 @@ const fill = (line, attacker) => line
 let id = 0;
 async function call(name, args = {}) {
   const r = await fetch(`http://127.0.0.1:${PORT}/`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-lastwords') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }),
   });
   const j = await r.json();

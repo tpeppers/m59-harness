@@ -38,6 +38,7 @@ import { fleetName, stateFileFor, resolveControlUrl } from './m59-fleetpath.mjs'
 import {
   decideRestartMode, defaultHandoffConcurrency, measureKeeperRssBytes, probeKeepers, logoffKeepers,
 } from './m59-keeper-restart.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const opt = k => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : null; };
@@ -45,7 +46,7 @@ const opt = k => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1]
 export async function warRestart({ agents = null, concurrency = 1, timeoutS = 90, fleet = fleetName(),
   url = resolveControlUrl().url, fleetState = null, skipPiloted = false, deferMaxMinutes = null } = {}) {
   if (!url) throw Error(resolveControlUrl().why ?? 'war_restart: control URL required');
-  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...callerHeaders('m59-war-restart') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'war_restart',
       arguments: { fleet_state: fleetState ?? stateFileFor(fleet), ...(agents ? { agents } : {}), concurrency, timeout_ms: timeoutS * 1000,
                    // Sent only when asked. A broker older than them logs them as unrecognised and

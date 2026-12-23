@@ -36,6 +36,7 @@ import { execFile } from 'node:child_process';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -78,7 +79,7 @@ const rpc = (name, args = {}) => new Promise(resolve => {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                                 params: { name, arguments: args } });
   const req = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: '/',
-    headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+    headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...callerHeaders('m59-roomrun') } },
     res => {
       let s = '';
       res.setEncoding('utf8');

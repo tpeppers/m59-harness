@@ -55,6 +55,7 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 export const DESC_DIR = process.env.M59_DESC_DIR || here('../substrate/descriptions');
@@ -256,7 +257,7 @@ export function hometownFrom(extra) {
 export async function callTool(name, args, { host = HOST, port = PORT } = {}) {
   const res = await fetch(`http://${host}:${port}/`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...callerHeaders('m59-describe') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                            params: { name, arguments: args } }),
   });
