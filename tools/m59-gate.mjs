@@ -2,25 +2,28 @@
 // PLAY A FLEET CHARACTER FROM ANOTHER MACHINE WITHOUT THAT MACHINE EVER HOLDING A PASSWORD.
 //
 //   remote   node tools/m59-gate.mjs keygen                       # once; prints a public key line
-//   home     node tools/m59-gate.mjs authorize deck <that line> --agents t1,t4
-//   home     node tools/m59-gate.mjs serve --fleet prod           # 127.0.0.1:8950
-//   home     m59-tsrelay -forward 8950                            # publishes it on the tailnet
-//   remote   node tools/m59-gate.mjs connect m59-fleet:8950 --tui # the TUI, as though at home
+//   home     node tools/m59-gate.mjs authorize robin <that line> --role friend --agents t4
+//   home     node tools/m59-proxy.mjs ...                         # the second proxy; `serve` prints the line
+//   home     node tools/m59-gate.mjs serve --fleet prod --listen <this PC's Tailscale address>:8950
+//   remote   node tools/m59-gate.mjs play <that address>:8950     # one character, and orders from C&C
+//   remote   node tools/m59-gate.mjs connect <address>:8950 --tui # your own machine: the TUI, as at home
 //
-// WHAT IT IS. `ssh -L` for exactly four services, with the one thing ssh cannot do: the
-// `login` service rewrites the game client's AP_LOGIN on its way past, so the client on
-// the remote machine logs in as `t4` with the password `m59-gate`, and the server sees the
-// roster's real account and real password digest. The roster never leaves this machine.
-// Neither does a copy of it, which is the difference from handing somebody m59-private.
+// Lending a character to a friend, step by step, and what a friend can still do: docs/m59-friend-play.md.
+//
+// WHAT IT IS. `ssh -L` for a few named services, with the one thing ssh cannot do: the `login` service
+// rewrites the game client's AP_LOGIN on its way past, so the client on the remote machine logs in as
+// `t4` with any password, and the server sees the roster's real account and password digest. The
+// roster never leaves this machine. The rules (who, what may pass, claims, orders) are in
+// m59-gate-friend.mjs; this file is the keys, the sealed line and the command line.
 //
 // WHY NOT m59-lend.mjs. The lend door lends the MCP — driving a character by tool call.
 // This lends the BODY to a real client, which the MCP cannot give: the server allows one
 // connection per character, and a client needs a login to take it.
 //
-// WHO MAY. A peer is an ed25519 public key in m59-private/gate/authorized_peers.json, with
-// the services and the characters it may use. Keys, not tokens, because a key can be
-// written down in a git repository beside the rosters it guards and a token cannot: the
-// public half authorizes and is useless to anyone who reads it. The host's own key sits
+// WHO MAY. A peer is an ed25519 public key in m59-private/gate/authorized_peers.json, with a role
+// (friend or operator), an end date and the characters it may play. What is not written is
+// refused. Keys, not tokens, because a key can be written down in a git repository beside the rosters it guards and a token cannot: the public
+// half authorizes and is useless to anyone who reads it. The host's own key sits
 // there too, and a peer pins it on first use (~/.m59/known_gates.json) — so a relay that
 // answers with a different key is refused rather than trusted.
 //
@@ -32,33 +35,30 @@
 // the X25519 secret salted with H2, one AES-256-GCM key per direction, nonce = counter.
 // Then one sealed request { service, agent? }, one sealed reply, and a sealed pipe.
 //
-// THE CLAIM. Logging a client in bumps the broker's session, and the 45s rejoin sweep then
-// logs the keeper straight back in and bumps the client — unless the character is
-// `pilot`-claimed. A claim is bound to a LOCAL pid the broker can poll, and the client is
-// on another machine. So for each login the gate starts a placeholder process here that
-// lives exactly as long as the relayed session, claims with its pid, and kills it when
-// the connection closes; the broker's own poll then gives the character back. The claim
-// still means what it says: a process on this machine is holding that character's only
-// session, and it is this one.
+// THE CLAIM. A client login bumps the broker's session, and the rejoin sweep then logs the keeper back
+// in, unless the character is `pilot`-claimed. A claim is bound to a LOCAL pid, and the client is on
+// another machine, so for each login the gate starts a stand-in process here that lives exactly as
+// long as the session, and claims with its pid. A refused claim refuses the login.
 //
 // WHAT THIS DOES NOT DO. It does not encrypt the game session end to end — the game has no
 // such thing — only the leg between the two machines. And it forwards ONLY to 127.0.0.1:
 // a service name maps to a local port, never to a host the peer names.
 import net from 'node:net';
 import crypto from 'node:crypto';
-import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs';
+import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { resolveFleet, resolveControlUrl } from './m59-fleetpath.mjs';
+import { GateSession, GateKeeper, peerPolicy, mayUse, mayPlay, pilotRow, readPeers, findPeer, writePeers, listenAddress, checkProxy, checkClientFolder,
+         parseLogin, ALL_SERVICES, KEY_DAYS } from './m59-gate-friend.mjs';
+import { createGuideRelay } from './m59-guide-relay.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = 'm59-gate/1';
 const DEFAULT_PORT = 8950;
-const PLACEHOLDER_PASSWORD = 'm59-gate';
 const HANDSHAKE_MS = 10_000;
 const MAX_HANDSHAKE_MSG = 4096;
 const MAX_RECORD = 1 << 20;
@@ -71,6 +71,7 @@ export const SERVICES = {
   dashboard: 8902,
   fleet:     3000,
   login:     Number(process.env.M59_PROXY_PORT || 5961),
+  orders:    null,                     // no port: beside the login, see `play`
 };
 
 // ------------------------------------------------------------------ keys and files
@@ -190,76 +191,6 @@ function sealedChannel(sock, reader, sendKey, recvKey) {
   };
 }
 
-// ------------------------------------------------------------------ the login rewrite
-
-const HEADER = 7;
-const AP_LOGIN = 2;
-const crc16 = (buf) => zlib.crc32(buf) & 0xffff;
-function mdpass(pw) {              // same digest as m59-client.mjs's mdpass, 0x00 -> 0x01 included
-  const d = crypto.createHash('md5').update(Buffer.from(pw, 'latin1')).digest();
-  for (let i = 0; i < d.length; i++) if (d[i] === 0) d[i] = 1;
-  return d;
-}
-const pbuf = (b) => { const o = Buffer.alloc(2 + b.length); o.writeUInt16LE(b.length); b.copy(o, 2); return o; };
-
-// Find the username in an AP_LOGIN payload. It ENDS with pstr(user) + pbuf(md5[16]), and
-// that is all this relies on: what the real client puts between the version bytes and the
-// name (sysinfo, and how much of it) is not ours to assume. Walk back from the digest to
-// the one length prefix that exactly spans the gap.
-export function parseLogin(payload) {
-  if (payload[0] !== AP_LOGIN || payload.length < 1 + 2 + 2 + 18) return null;
-  const pwAt = payload.length - 18;
-  if (payload.readUInt16LE(pwAt) !== 16) return null;
-  for (let i = pwAt - 2; i >= 1; i--) {
-    if (payload.readUInt16LE(i) === pwAt - (i + 2))
-      return { userAt: i, user: payload.subarray(i + 2, pwAt).toString('latin1') };
-  }
-  return null;
-}
-
-export function rewriteLogin(payload, account, password) {
-  const p = parseLogin(payload);
-  if (!p) return null;
-  return Buffer.concat([payload.subarray(0, p.userAt), pbuf(Buffer.from(account, 'latin1')), pbuf(mdpass(password))]);
-}
-
-export function frame(payload, epoch) {
-  const out = Buffer.alloc(HEADER + payload.length);
-  out.writeUInt16LE(payload.length, 0);
-  out.writeUInt16LE(crc16(payload), 2);
-  out.writeUInt16LE(payload.length, 4);
-  out.writeUInt8(epoch & 0xff, 6);
-  payload.copy(out, HEADER);
-  return out;
-}
-
-// Frames client->server bytes until the first AP_LOGIN, which is handed to `onLogin` to
-// rewrite; everything after it passes untouched. Only the FIRST: once the session is past
-// login the stream is checksummed against seeds this gate never sees, and a byte changed
-// there is a dropped connection.
-export class LoginRewriter {
-  constructor(onLogin) { this.onLogin = onLogin; this.buf = Buffer.alloc(0); this.done = false; }
-  push(chunk) {
-    if (this.done) return [chunk];
-    this.buf = Buffer.concat([this.buf, chunk]);
-    const out = [];
-    while (!this.done && this.buf.length >= HEADER) {
-      const len = this.buf.readUInt16LE(0);
-      if (this.buf.length < HEADER + len) break;
-      const whole = this.buf.subarray(0, HEADER + len);
-      this.buf = this.buf.subarray(HEADER + len);
-      const payload = whole.subarray(HEADER);
-      if (payload[0] === AP_LOGIN) {
-        const re = this.onLogin(payload);          // throws to refuse
-        out.push(frame(re, whole.readUInt8(6)));
-        this.done = true;
-      } else out.push(Buffer.from(whole));
-    }
-    if (this.done && this.buf.length) { out.push(Buffer.from(this.buf)); this.buf = Buffer.alloc(0); }
-    return out;
-  }
-}
-
 // ------------------------------------------------------------------ serve (home)
 
 function rosterEntry(stateFile, name) {
@@ -275,39 +206,57 @@ function rosterEntry(stateFile, name) {
   return null;
 }
 
-async function brokerCall(name, args) {
+async function brokerCall(name, args, ms = 15_000) {
   const { url, why } = resolveControlUrl();
   if (!url) throw new Error(why);
   const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-    signal: AbortSignal.timeout(15_000) });
+    signal: AbortSignal.timeout(ms) });
   const j = await r.json();
   const text = j?.result?.content?.[0]?.text;
-  try { return JSON.parse(text); } catch { return j?.result ?? j; }
+  if (j?.error || j?.result?.isError) return { error: j.error?.message ?? text ?? 'the broker refused' };
+  try { return JSON.parse(text); } catch { return { error: 'the broker gave an unreadable answer' }; }
 }
 
-const peerMayUse = (peer, service, agent) =>
-  (peer.services ?? ['broker', 'dashboard', 'fleet', 'login']).includes(service) &&
-  (service !== 'login' || peer.agents === '*' || (peer.agents ?? []).includes(agent));
+// Orders are cancelled through the broker's own order calls; the token file is named by its /health.
+async function cancelOrder(agent) {
+  const { url } = resolveControlUrl(), base = url.replace(/\/?$/, '/'), signal = AbortSignal.timeout(1000);
+  const file = (await (await fetch(base + 'health', { signal })).json())?.person_orders?.token_file;
+  if (!file) return;
+  await fetch(base + 'orders/v1/cancel', { method: 'POST', signal, body: JSON.stringify({ agent }),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${readFileSync(file, 'utf8').trim()}` } });
+}
+
+const MAX_HANDSHAKES = 8, MAX_WAITING_LOGINS = 2;
 
 async function serve(argv) {
   const { stateFile, label } = resolveFleet(argv);
+  const authFile = authorizedFile(argv);
+  const { host: lhost, port: lport } = listenAddress(flag(argv, '--listen') ?? `127.0.0.1:${DEFAULT_PORT}`, DEFAULT_PORT);
+  const proxy = { listen: Number(flag(argv, '--proxy') ?? 5972), gate: Number(flag(argv, '--proxy-gate') ?? 8941), attach: Number(flag(argv, '--proxy-attach') ?? 8942) };
+  if (!existsSync(stateFile)) throw new Error(`no roster at ${stateFile} (fleet ${label})`);
   const hostKey = loadOrMakeKey(hostKeyFile(argv), 'host');
   const hostPub = pubRaw(hostKey);
-  const authFile = authorizedFile(argv);
-  const listen = flag(argv, '--listen') ?? `127.0.0.1:${DEFAULT_PORT}`;
-  const [lhost, lport] = listen.includes(':') ? listen.split(':') : ['127.0.0.1', listen];
-  if (!existsSync(stateFile)) throw new Error(`no roster at ${stateFile} (fleet ${label})`);
   const log = (...a) => console.error(new Date().toISOString(), ...a);
+  const gate = { file: authFile, stateFile: resolve(stateFile), proxy, sessions: new Set(), lines: new Set(), log, broker: brokerCall, cancelOrder,
+    contextDir: resolve(flag(argv, '--context') ?? process.env.M59_CLIENT_CONTEXT_DIR ?? join(REPO, 'substrate', 'client-context')),
+    entry: name => rosterEntry(stateFile, name) };
+  const keeper = new GateKeeper(gate);
+  let handshakes = 0;
 
   const server = net.createServer(async (sock) => {
     const from = `${sock.remoteAddress}:${sock.remotePort}`;
+    if (handshakes >= MAX_HANDSHAKES) { sock.on('error', () => {}); sock.destroy(); return log(from, 'refused: too many unfinished handshakes'); }
+    handshakes++;
+    sock.setKeepAlive(true, 10_000); sock.setNoDelay(true);
     const timer = setTimeout(() => { log(from, 'handshake timed out'); sock.destroy(); }, HANDSHAKE_MS);
+    let done = false; const finished = () => { if (!done) { done = true; handshakes--; clearTimeout(timer); } };
+    sock.on('close', finished);
     const reader = new Reader(sock);
     try {
       const c1raw = await reader.next(MAX_HANDSHAKE_MSG);
       const c1 = JSON.parse(c1raw.toString());
-      if (c1.v !== VERSION) throw new Error(`speaks ${c1.v}`);
+      if (c1.v !== VERSION) throw new Error(`speaks ${String(c1.v).slice(0, 40)}`);
       const eph = crypto.generateKeyPairSync('x25519');
       const ephS = eph.publicKey.export({ format: 'jwk' }).x;
       const nonceS = crypto.randomBytes(32).toString('base64url');
@@ -315,88 +264,105 @@ async function serve(argv) {
       writeJson(sock, { host: hostPub, eph_s: ephS, nonce_s: nonceS,
                         sig_s: crypto.sign(null, h1, hostKey).toString('base64url') });
       const c2 = await readJsonMsg(reader);
-      // Re-read every connection: authorizing or revoking a peer takes effect on its next
-      // connect, with nothing to restart.
-      const peers = readJson(authFile, []);
-      const peer = peers.find(p => p.key === c2.peer);
-      if (!peer) throw new Error(`key ${fingerprint(c2.peer)} is not in ${authFile}`);
+      // Re-read every connection, and once a second for those already in: authorizing or revoking a
+      // peer needs no restart.
+      const listed = findPeer(keeper.read(), c2.peer);
+      if (!listed) throw new Error(`key ${fingerprint(String(c2.peer))} is not in ${authFile}`);
       const h2 = sha(h1, c2.peer);
       if (!crypto.verify(null, h2, pubFromRaw(c2.peer), Buffer.from(c2.sig_c, 'base64url')))
-        throw new Error(`bad signature from ${peer.name}`);
+        throw new Error(`bad signature from ${listed.name}`);
+      const policy = peerPolicy(listed);
+      if (!policy.ok) throw new Error(`${policy.name}: ${policy.why}`);
       const keys = deriveKeys(eph.privateKey, c1.eph_c, h2);
       const ch = sealedChannel(sock, reader, keys.s2c, keys.c2s);
       const req = await ch.recvJson();
-      clearTimeout(timer);
-      await handle({ sock, ch, peer, req, from, log, stateFile });
+      finished();
+      handle({ sock, ch, key: c2.peer, policy, req, from, log, gate });
     } catch (e) {
-      clearTimeout(timer);
+      finished();
       log(from, 'refused:', e.message);
       sock.destroy();
     }
   });
-  server.listen(Number(lport), lhost, () => {
-    log(`gate for fleet ${label} on ${lhost}:${lport}`);
-    log(`host key ${fingerprint(hostPub)}  (peers pin this on first connect)`);
-    log(`peers from ${authFile}: ${readJson(authFile, []).map(p => p.name).join(', ') || 'NONE — authorize one first'}`);
+  await new Promise((yes, no) => { server.once('error', no); server.listen(lport, lhost, yes); });
+  setInterval(() => keeper.tick(), 1000);
+  log(`gate for fleet ${label} on ${lhost}:${lport}`);
+  log(`host key ${fingerprint(hostPub)}  (peers pin this on first connect)`);
+  log(`peers from ${authFile}: ${keeper.read().peers.map(p => p?.name).join(', ') || 'NONE: authorize one first'}`);
+  await checkProxy(proxy, rosterServer(stateFile)).then(() => log(`logins go through the second proxy on ${proxy.listen}`),
+    e => log(`NO LOGINS YET: ${e.message}. Start it with:\n  ${proxyCommand(proxy, stateFile)}`));
+  // Leave tidily when asked. When killed, the stand-ins end by themselves and the broker does the rest.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, async () => {
+    server.close();
+    await Promise.race([Promise.all([...gate.sessions].map(s => s.close('the gate is closing'))), new Promise(r => setTimeout(r, 8000))]);
+    process.exit(0);
   });
 }
 
-async function handle({ sock, ch, peer, req, from, log, stateFile }) {
-  const service = String(req.service ?? '');
-  if (!(service in SERVICES)) { ch.sendJson({ ok: false, error: `no service ${service}` }); return sock.end(); }
-  if (service !== 'login') {
-    if (!peerMayUse(peer, service)) { ch.sendJson({ ok: false, error: `${peer.name} may not use ${service}` }); return sock.end(); }
-    const up = net.connect(SERVICES[service], '127.0.0.1');
-    up.on('connect', () => { ch.sendJson({ ok: true }); log(from, peer.name, '->', service); });
-    return splice(sock, ch, up, (d) => up.write(d));
+function rosterServer(stateFile) {
+  const c = Object.values(JSON.parse(readFileSync(stateFile, 'utf8'))).find(e => e?.credentials)?.credentials ?? {};
+  return { host: c.host || '127.0.0.1', port: Number(c.port || 5959) };
+}
+// ITS OWN PLACE FOR ITS ADVERT (M59_EVIDENCE_DIR), or the fleet terminal would find it there and send
+// the owner's own client through the friend's proxy.
+function proxyCommand(p, stateFile) {
+  const s = rosterServer(stateFile);
+  return `M59_EVIDENCE_DIR=${join(REPO, 'substrate', 'friend-proxy')} node ${join(REPO, 'tools', 'm59-proxy.mjs')} --listen ${p.listen} --bind 127.0.0.1 ` +
+    `--server ${s.host}:${s.port} --observe --gate-control ${p.gate} --attach ${p.attach} --fleet-state ${resolve(stateFile)}`;
+}
+
+async function whyNot(gate, key, agent) {
+  const c = gate.entry(agent)?.creds;
+  if (!c) return `no character ${agent} in the roster`;
+  await checkProxy(gate.proxy, { host: c.host || '127.0.0.1', port: Number(c.port || 5959) });
+  const row = pilotRow(await gate.broker('pilot', { action: 'status' }, 4000), agent);
+  const mine = row && [...gate.sessions].some(s => s.key === key && s.pid === row.pid);
+  return row && !mine ? `${agent} is already held here` : null;
+}
+
+function handle({ sock, ch, key, policy, req, from, log, gate }) {
+  const service = String(req.service ?? ''), name = policy.name;
+  const refuse = error => { log(from, name, 'refused:', error); ch.sendJson({ ok: false, error }); sock.end(); };
+  // Who am I here? Proves the key and the address without starting anything.
+  // With a character: would a login work now? The fleet terminal takes its other road if not.
+  if (service === 'check') {
+    const agent = typeof req.agent === 'string' && mayPlay(policy, req.agent) ? req.agent : null;
+    (agent ? whyNot(gate, key, agent).catch(e => e.message) : Promise.resolve(null)).then(why => {
+      if (sock.destroyed) return;
+      ch.sendJson({ ok: true, name, role: policy.role, services: policy.services, agents: policy.agents, why }); sock.end();
+    });
+    return;
   }
-  // LOGIN: nothing is known until the client's AP_LOGIN names who it wants to be, so the
-  // decision is made there — and a refusal there closes the connection before one byte of
-  // it has reached the server.
-  ch.sendJson({ ok: true });
-  let up = null, placeholder = null, agent = null;
-  const pending = [];
-  const rw = new LoginRewriter((payload) => {
-    const asked = parseLogin(payload)?.user;
-    const hit = asked && rosterEntry(stateFile, asked);
-    if (!hit) throw new Error(`no character "${asked}" in the roster`);
-    if (!peerMayUse(peer, 'login', hit.agent)) throw new Error(`${peer.name} may not play ${hit.agent}`);
-    agent = hit.agent;
-    return rewriteLogin(payload, hit.creds.account, hit.creds.password) ?? (() => { throw new Error('unparseable AP_LOGIN'); })();
-  });
-  const cleanup = async () => {
-    if (placeholder) { try { placeholder.kill(); } catch {} placeholder = null;
-      brokerCall('pilot', { action: 'release', agent }).catch(() => {});
-      log(from, peer.name, 'released', agent); }
-  };
-  // 'login' until the AP_LOGIN is seen, 'claiming' while the broker is asked (anything the
-  // client sends meanwhile queues — records keep arriving during an await), then 'open'.
-  let state = 'login';
-  ch.pipeTo(async (d) => {
-    if (state === 'open') return up.write(d);
-    if (state === 'claiming') { pending.push(d); return; }
-    let out;
-    try { out = rw.push(d); }
-    catch (e) { log(from, peer.name, 'login refused:', e.message); sock.destroy(); return; }
-    pending.push(...out);
-    if (!rw.done) return;
-    state = 'claiming';
-    // The login is decided. Claim before the session exists, so the broker's rejoin sweep
-    // cannot take the character back between our login and the claim landing.
-    const { creds } = rosterEntry(stateFile, agent);
-    placeholder = spawn(process.execPath, ['-e', 'setInterval(()=>{},1<<30)'], { stdio: 'ignore', windowsHide: true });
-    const claim = await brokerCall('pilot', { action: 'claim', agent, pid: placeholder.pid,
-                                              character: creds.character }).catch(e => ({ error: e.message }));
-    if (claim?.error) log(from, peer.name, `pilot claim for ${agent} FAILED (${claim.error}) — the keeper may bump the client`);
-    else log(from, peer.name, `playing ${agent}; claimed by placeholder pid ${placeholder.pid}`);
-    up = net.connect(Number(creds.port), creds.host);
-    up.on('data', (b) => ch.send(b));
-    up.on('close', () => { sock.end(); cleanup(); });
-    up.on('error', (e) => { log(from, 'game server:', e.message); sock.destroy(); });
-    for (const b of pending.splice(0)) up.write(b);
-    state = 'open';
-  }, () => { up?.destroy(); cleanup(); });
-  sock.on('close', () => { up?.destroy(); cleanup(); });
+  if (!(service in SERVICES)) return refuse(`no service ${service.slice(0, 40)}`);
+  if (!mayUse(policy, service)) return refuse(`${name} may not use ${service}`);
+  if (service === 'login') {
+    if ([...gate.sessions].filter(s => s.key === key && s.state === 'login').length >= MAX_WAITING_LOGINS) return refuse('too many logins waiting');
+    // Nothing is known until the client's AP_LOGIN names who it wants to be. The decision is made
+    // there, and a refusal closes the connection before one byte of it has reached the server.
+    const s = new GateSession(gate, { key, name, from, sock, send: b => ch.send(b) });
+    ch.sendJson({ ok: true });
+    return ch.pipeTo(d => s.fromFar(d), () => s.close('the sealed line ended'));
+  }
+  const line = { key, service, sock };
+  gate.lines.add(line); sock.on('close', () => gate.lines.delete(line));
+  if (service === 'orders') {
+    ch.sendJson({ ok: true });
+    log(from, name, '-> orders');
+    let busy = false;
+    return ch.pipeTo(d => {
+      // One question at a time, and little ones: a far side that does not wait for its answer is hung up on.
+      if (busy || d.length > 65536) throw new Error('out of turn');
+      const m = JSON.parse(d.toString()), s = [...gate.sessions].find(x => x.key === key && x.state === 'open' && !x.closing);
+      if (!mayUse(gate.policyFor(key), 'orders')) throw new Error('permission withdrawn');
+      busy = true;
+      Promise.resolve(s ? s.orders(m) : { ok: true, on: false, text: null, age_ms: null })
+        .catch(() => ({ ok: true, on: false, text: null, age_ms: null }))
+        .then(r => { busy = false; if (!sock.destroyed) ch.sendJson({ ...r, agent: s?.agent ?? null }); });
+    }, () => sock.destroy());
+  }
+  const up = net.connect(SERVICES[service], '127.0.0.1');
+  up.on('connect', () => { ch.sendJson({ ok: true }); log(from, name, '->', service); });
+  splice(sock, ch, up, (d) => up.write(d));
 }
 
 function splice(sock, ch, up, write) {
@@ -409,9 +375,13 @@ function splice(sock, ch, up, write) {
 
 // ------------------------------------------------------------------ connect (remote)
 
-async function openTunnel(target, service, peerKey, pin) {
+async function openTunnel(target, service, peerKey, pin, more = {}) {
   const [host, port] = target.includes(':') ? [target.slice(0, target.lastIndexOf(':')), Number(target.slice(target.lastIndexOf(':') + 1))] : [target, DEFAULT_PORT];
   const sock = net.connect(port, host);
+  sock.setKeepAlive(true, 10_000); sock.setNoDelay(true);
+  // Until the reply is in, a far side that says nothing must not hold a person at a dead login screen.
+  const late = setTimeout(() => sock.destroy(new Error(`${target} did not answer in 8 s`)), 8000);
+  sock.once('close', () => clearTimeout(late));
   await new Promise((res, rej) => { sock.once('connect', res); sock.once('error', rej); });
   const reader = new Reader(sock);
   const eph = crypto.generateKeyPairSync('x25519');
@@ -428,15 +398,17 @@ async function openTunnel(target, service, peerKey, pin) {
   writeJson(sock, { peer: me, sig_c: crypto.sign(null, h2, peerKey).toString('base64url') });
   const keys = deriveKeys(eph.privateKey, s1.eph_s, h2);
   const ch = sealedChannel(sock, reader, keys.c2s, keys.s2c);
-  ch.sendJson({ service });
+  ch.sendJson({ ...more, service });
   const rep = await ch.recvJson().catch(() => ({ ok: false, error: 'the gate closed the connection — is this key authorized? (the gate log says why)' }));
+  clearTimeout(late);
   if (!rep.ok) { sock.destroy(); throw new Error(rep.error); }
-  return { sock, ch };
+  return { sock, ch, rep };
 }
 
-async function connect(argv) {
-  const target = argv.find((a, i) => i > 0 && !a.startsWith('--') && !argv[i - 1]?.startsWith('--'));
-  if (!target) throw new Error('connect <host[:port]> — the gate, e.g. m59-fleet:8950 on your tailnet');
+// This machine's key, and the gate's key as it was the first time.
+function identity(argv) {
+  const target = argv[1];
+  if (!target || target.startsWith('--')) throw new Error(`${argv[0]} <host[:port]>: the gate, e.g. m59-fleet:8950 on your tailnet`);
   const peerKey = loadOrMakeKey(PEER_KEY_FILE, 'peer');
   const known = readJson(KNOWN_GATES, {});
   const pinFlag = flag(argv, '--host-key');
@@ -449,28 +421,133 @@ async function connect(argv) {
     if (!known[target]) { known[target] = hostPub; mkdirSync(HOME_DIR, { recursive: true });
       writeFileSync(KNOWN_GATES, JSON.stringify(known, null, 2)); console.error(`pinned ${target} as ${fp}`); }
   };
-  const wanted = (flag(argv, '--services') ?? Object.keys(SERVICES).join(',')).split(',').filter(Boolean);
-  // Prove the whole path once before listening, so a bad key or a wrong address fails
-  // here, loudly, rather than as a TUI that cannot reach its broker.
-  const probe = await openTunnel(target, wanted.includes('broker') ? 'broker' : wanted[0], peerKey, pin);
-  probe.sock.destroy();
+  return { target, open: (service, more) => openTunnel(target, service, peerKey, pin, more) };
+}
+const listenHere = (srv, port) => new Promise((yes, no) => {
+  srv.once('error', e => no(new Error(`127.0.0.1:${port}: ${e.code === 'EADDRINUSE' ? 'already in use here. Is a broker or proxy running on this machine?' : e.message}`)));
+  srv.listen(port, '127.0.0.1', () => yes(srv.address().port));
+});
+
+// THE GAME CONNECTION, AND THE ORDERS BESIDE IT. The client connects to this port as to a game server.
+// While it plays, a second sealed line carries its two order files (m59-guide-relay.mjs).
+async function serveLogin({ open, port, dir, orders, onStart = () => {}, onEnd = () => {} }) {
+  let now = null;
+  const srv = net.createServer(async (local) => {
+    local.pause(); local.on('error', () => {});
+    const me = { local, user: null, head: Buffer.alloc(0), over: false };
+    try {
+      const { sock, ch } = await open('login');
+      const end = () => { if (me.over) return; me.over = true; sock.destroy(); local.destroy(); if (now === me) now = null; onEnd(); };
+      now = me; onStart();
+      local.on('data', d => { if (me.user === null) sniff(me, d); ch.send(d); });
+      local.on('close', end); sock.on('close', end);
+      ch.pipeTo(d => local.write(d), end);
+      if (local.destroyed) return end();
+      local.resume();
+      if (orders) carryOrders(me, { open, dir });
+    } catch (e) { console.error(`login: ${e.message}`); local.destroy(); if (now === null) onEnd(); }
+  });
+  return listenHere(srv, port);
+}
+// The name the client logs in with is the name in its order file.
+function sniff(me, d) {
+  me.head = Buffer.concat([me.head, d]);
+  while (me.head.length >= 7 && me.head.length >= 7 + me.head.readUInt16LE(0)) {
+    const n = 7 + me.head.readUInt16LE(0), user = parseLogin(me.head.subarray(7, n))?.user;
+    me.head = me.head.subarray(n);
+    if (user) { me.user = user; me.head = null; return; }
+  }
+  if (me.head.length > 65536) { me.user = ''; me.head = null; }
+}
+async function carryOrders(me, { open, dir }) {
+  let line = null, heard = null, said = null;
+  const send = async file => {
+    line ??= await openLine(open);
+    try { return await line.ask({ text: file.text, age_ms: file.age_ms }); } catch (e) { line.close(); line = null; throw e; }
+  };
+  const relay = createGuideRelay({ dir, account: () => me.user ?? '', send, log: m => console.error(m) });
+  while (!me.over) {
+    let pause = 250;
+    try { await relay.tick(); heard = Date.now(); said = null; }
+    catch (e) {
+      if (said !== e.message) console.error(`orders: ${said = e.message}`);
+      pause = 2000;
+      // It worked and then went silent: the game connection is as dead, and only looks alive.
+      if (heard && Date.now() - heard > 40_000) { console.error('the home side is gone; closing the game connection'); me.local.destroy(); }
+    }
+    await new Promise(r => setTimeout(r, pause));
+  }
+  line?.close();
+}
+async function openLine(open) {
+  const { sock, ch } = await open('orders');
+  let waiting = null;
+  const fail = () => { waiting?.no(new Error('the orders line closed')); waiting = null; };
+  sock.on('close', fail);
+  ch.pipeTo(d => { const w = waiting; waiting = null; w?.yes(JSON.parse(d.toString())); }, () => sock.destroy());
+  return {
+    close: () => sock.destroy(),
+    ask: m => new Promise((yes, no) => {
+      if (sock.destroyed) return no(new Error('the orders line closed'));
+      const t = setTimeout(() => { no(new Error('no answer about orders in 10 s')); sock.destroy(); }, 10_000);
+      waiting = { yes: v => { clearTimeout(t); yes(v); }, no: e => { clearTimeout(t); no(e); } };
+      ch.send(Buffer.from(JSON.stringify(m)));
+    }),
+  };
+}
+const contextHere = argv => resolve(flag(argv, '--context') ?? process.env.M59_CLIENT_CONTEXT_DIR ?? join(REPO, 'substrate', 'client-context'));
+
+// ONE CHARACTER AND NOTHING ELSE: what a friend runs, and what the fleet terminal's L starts.
+//   play <gate> [--agent t4] [--port 5961|0] [--context <client context folder>] [--ready <file>] [--once]
+// --ready writes { ok, port, pid } or { ok:false, why }; --once ends by itself when nobody plays for a while.
+async function play(argv) {
+  const readyFile = flag(argv, '--ready'), once = argv.includes('--once');
+  const tell = o => { if (readyFile) { writeFileSync(readyFile + '.tmp', JSON.stringify(o)); renameSync(readyFile + '.tmp', readyFile); } };
+  try {
+    const { target, open } = identity(argv);
+    const agent = flag(argv, '--agent');
+    const asked = await open('check', agent ? { agent } : {}); asked.sock.destroy();
+    const who = asked.rep;
+    if (!who.services.includes('login')) throw new Error(`the gate gives ${who.name} no character`);
+    if (agent && who.agents !== '*' && !who.agents.includes(agent)) throw new Error(`the gate does not lend ${agent} to ${who.name}`);
+    if (who.why) throw new Error(who.why);
+    let idle = null;
+    const arm = ms => { clearTimeout(idle); if (once) idle = setTimeout(() => process.exit(0), ms); };
+    const port = await serveLogin({ open, port: Number(flag(argv, '--port') ?? SERVICES.login), dir: contextHere(argv), orders: who.services.includes('orders'),
+      onStart: () => clearTimeout(idle), onEnd: () => arm(600_000) });          // the person may log in again
+    arm(180_000);
+    tell({ ok: true, port, pid: process.pid });
+    console.error(`${who.name}: point the client at 127.0.0.1:${port} and log in as ${who.agents === '*' ? 'any character' : who.agents.join(' or ')} (any password)`);
+    console.error(`through ${target}. Leave this window open while you play.`);
+  } catch (e) { tell({ ok: false, why: e.message }); throw e; }
+}
+
+async function connect(argv) {
+  const { target, open } = identity(argv);
+  // Prove the whole path once before listening, so a bad key or a wrong address fails here, loudly,
+  // rather than as a TUI that cannot reach its broker.
+  const asked = await open('check'); asked.sock.destroy();
+  const wanted = flag(argv, '--services')?.split(',').filter(Boolean) ?? asked.rep.services;
   for (const service of wanted) {
+    if (!(service in SERVICES)) throw new Error(`no service ${service}`);
+    if (service === 'orders') continue;                        // goes with the login
     const port = SERVICES[service];
-    if (!port) throw new Error(`no service ${service}`);
-    const srv = net.createServer(async (local) => {
-      local.pause();
-      try {
-        const { sock, ch } = await openTunnel(target, service, peerKey, pin);
-        local.on('data', (d) => ch.send(d));
-        local.on('close', () => sock.destroy());
-        local.on('error', () => sock.destroy());
-        ch.pipeTo((d) => local.write(d), () => local.end());
-        sock.on('close', () => local.destroy());
-        local.resume();
-      } catch (e) { console.error(`${service}: ${e.message}`); local.destroy(); }
-    });
-    srv.on('error', (e) => console.error(`127.0.0.1:${port} (${service}): ${e.code === 'EADDRINUSE' ? 'already in use here — is a broker or proxy running on this machine?' : e.message}`));
-    srv.listen(port, '127.0.0.1', () => console.error(`127.0.0.1:${port} -> ${target} ${service}`));
+    try {
+      if (service === 'login') await serveLogin({ open, port, dir: contextHere(argv), orders: asked.rep.services.includes('orders') });
+      else await listenHere(net.createServer(async (local) => {
+        local.pause();
+        try {
+          const { sock, ch } = await open(service);
+          local.on('data', (d) => ch.send(d));
+          local.on('close', () => sock.destroy());
+          local.on('error', () => sock.destroy());
+          ch.pipeTo((d) => local.write(d), () => local.end());
+          sock.on('close', () => local.destroy());
+          local.resume();
+        } catch (e) { console.error(`${service}: ${e.message}`); local.destroy(); }
+      }), port);
+      console.error(`127.0.0.1:${port} -> ${target} ${service}`);
+    } catch (e) { console.error(`${service}: ${e.message}`); }
   }
   if (argv.includes('--tui')) {
     const tui = spawn(process.execPath, [join(REPO, 'tools', 'm59-tui.mjs')],
@@ -490,30 +567,46 @@ function keygen() {
 
 function authorize(argv) {
   const [, name, keyArg] = argv;
-  if (!name || !keyArg) throw new Error('authorize <name> <ed25519:...> [--agents t1,t2|*] [--services broker,dashboard,fleet,login]');
+  const role = flag(argv, '--role'), services = flag(argv, '--services')?.split(',').filter(Boolean), agents = flag(argv, '--agents');
+  if (!name || !keyArg || (!role && !services))
+    throw new Error('authorize <name> <ed25519:...> --role friend --agents t4        one friend: play and see orders, nothing else\n' +
+                    '          <name> <ed25519:...> --role operator --agents t1,t4|*   your own other computer\n' +
+                    `          --days N (default ${KEY_DAYS}); --services ${ALL_SERVICES.join(',')} to name them one by one`);
   const key = keyArg.replace(/^ed25519:/, '');
   pubFromRaw(key);                                  // throws on a malformed key, before anything is written
-  const file = authorizedFile(argv);
-  const peers = readJson(file, []).filter(p => p.name !== name && p.key !== key);
-  const agents = flag(argv, '--agents');
-  const services = flag(argv, '--services');
-  const entry = { name, key, agents: agents === '*' ? '*' : (agents ? agents.split(',') : []),
-                  services: services ? services.split(',') : Object.keys(SERVICES), added: new Date().toISOString() };
-  peers.push(entry);
+  const days = Number(flag(argv, '--days') ?? KEY_DAYS);
+  if (!(days > 0 && days <= 3650)) throw new Error('--days must be between 1 and 3650');
+  const added = new Date();
+  const entry = { name, key, ...(role ? { role } : {}), agents: agents === '*' ? '*' : (agents ? agents.split(',').filter(Boolean) : []),
+                  ...(services ? { services } : {}), added: added.toISOString(), expires: new Date(added.getTime() + days * 86_400_000).toISOString() };
+  const policy = peerPolicy(entry);
+  if (!policy.ok) throw new Error(policy.why);
+  const file = authorizedFile(argv), read = readPeers(file);
+  if (read.why) throw new Error(read.why);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(peers, null, 2) + '\n');
-  console.log(`${name} (${fingerprint(key)}) may use ${entry.services.join(', ')}; ` +
+  writePeers(file, [...read.peers.filter(p => p?.name !== name && p?.key !== key), entry]);
+  console.log(`${name} (${fingerprint(key)}) may use ${policy.services.join(', ')} until ${entry.expires.slice(0, 10)}; ` +
               `login as ${entry.agents === '*' ? 'ANY character' : entry.agents.join(', ') || 'NO character'}`);
-  console.log(`written to ${file} — commit it in m59-private so it has a history`);
+  console.log(`written to ${file}: commit it in m59-private so it has a history`);
 }
 
 function revoke(argv) {
-  const file = authorizedFile(argv);
-  const peers = readJson(file, []);
-  const kept = peers.filter(p => p.name !== argv[1]);
-  if (kept.length === peers.length) throw new Error(`no peer called ${argv[1]} in ${file}`);
-  writeFileSync(file, JSON.stringify(kept, null, 2) + '\n');
-  console.log(`revoked ${argv[1]}; takes effect on its next connection`);
+  const file = authorizedFile(argv), read = readPeers(file);
+  if (read.why) throw new Error(read.why);
+  const kept = read.peers.filter(p => p?.name !== argv[1]);
+  if (kept.length === read.peers.length) throw new Error(`no peer called ${argv[1]} in ${file}`);
+  writePeers(file, kept);
+  console.log(`revoked ${argv[1]}; a running gate ends their session within 5 seconds`);
+}
+
+// Before a client folder is given to anybody.
+function checkFolder(argv) {
+  if (!argv[1] || argv[1].startsWith('--')) throw new Error('check-folder <client folder> --fleet <name>');
+  const { stateFile } = resolveFleet(argv);
+  const bad = checkClientFolder(resolve(argv[1]), Object.values(JSON.parse(readFileSync(stateFile, 'utf8'))).map(e => e?.credentials));
+  for (const b of bad) console.log(b);
+  console.log(bad.length ? `NOT safe to give away: ${bad.length} thing(s) to remove` : 'nothing of this computer in it');
+  if (bad.length) process.exitCode = 1;
 }
 
 function flag(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
@@ -521,10 +614,11 @@ function flag(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === (await import('node:path')).resolve(process.argv[1]);
 if (isMain) {
   const argv = process.argv.slice(2);
-  const cmds = { serve, connect, keygen, authorize, revoke,
-    peers: (a) => { for (const p of readJson(authorizedFile(a), [])) console.log(p.name, fingerprint(p.key), p.services.join(','), p.agents); },
+  const cmds = { serve, connect, play, keygen, authorize, revoke, 'check-folder': checkFolder,
+    peers: (a) => { const r = readPeers(authorizedFile(a)); if (r.why) throw new Error(r.why); for (const p of r.peers) { const q = peerPolicy(p);
+      console.log(q.name, fingerprint(String(p?.key)), q.ok ? `${q.role ?? 'no role'}: ${q.services.join(',')} as ${q.agents}${Number.isFinite(q.expires) ? ` until ${new Date(q.expires).toISOString().slice(0, 10)}` : ''}` : `NOTHING: ${q.why}`); } },
     fingerprint: (a) => console.log(fingerprint(pubRaw(loadOrMakeKey(hostKeyFile(a), 'host')))) };
   const run = cmds[argv[0]];
-  if (!run) { console.error('m59-gate.mjs keygen | authorize | revoke | peers | fingerprint | serve | connect  — see the header'); process.exit(2); }
+  if (!run) { console.error('m59-gate.mjs keygen | authorize | revoke | peers | fingerprint | check-folder | serve | connect | play  — see the header'); process.exit(2); }
   Promise.resolve(run(argv)).catch((e) => { console.error(e.message); process.exit(1); });
 }

@@ -69,7 +69,7 @@ test('32 KB counts bytes, not characters', () => {
   assert.equal(readReq(tsv(HEAD, ['X', '\u00eb'.repeat(17000)]), NOW), null);
 });
 test('broken header fields: null', () => {
-  for (const [i, values] of Object.entries({ 0: ['M59GUIDE', ''], 1: [2, ''], 2: ['', -1, '1e12', '0'], 3: [0, -4, '4242x', 2 ** 32], 4: ['', 'a b', 'x'.repeat(65), '../a'],
+  for (const [i, values] of Object.entries({ 0: ['M59GUIDE', ''], 1: [2, ''], 2: ['', -1, '1e12', '0'], 3: [0, -4, '4242x', 2 ** 53], 4: ['', 'a b', 'x'.repeat(65), '../a'],
     5: ['', '%', '%zz', '%09', '%FF'], 6: [''], 7: ['', 'a%0Ab', 'x'.repeat(257)], 8: [0, 1.5], 9: ['x'], 10: [-1], 11: [2 ** 32], 12: ['', 'a b'], 13: [2, ''], 14: ['yes'], 15: ['-'] }))
     for (const v of values) assert.equal(readReq(headWith(Number(i), v), NOW), null, `field ${i} = ${v}`);
   assert.equal(readReq(tsv(HEAD.slice(0, 15)), NOW), null);
@@ -135,4 +135,9 @@ test('the gate can re-address a friend\'s record with a wrong clock', () => {
   const friend = readReq(tsv(HEAD.with(2, AT - 3600000)), null);
   const mine = { ...friend, at: NOW, pid: 99, account: 'fixture2', character: 'Test Sable', server: 'local:1', player_id: 7 };
   assert.deepEqual(readReq(writeReq(mine), NOW), mine);
+});
+test('the made-up pid of a client on another computer fits, both ways', () => {
+  const pid = 8_999_000_004_242;
+  assert.equal(F.parseGuideRequest(F.renderGuideRequest({ ...REQUEST, pid }), NOW).pid, pid);
+  assert.equal(F.parseGuide(F.renderGuide({ ...view(), pid }), NOW).pid, pid);
 });

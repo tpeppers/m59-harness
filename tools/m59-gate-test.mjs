@@ -20,7 +20,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseLogin, rewriteLogin, LoginRewriter, frame } from './m59-gate.mjs';
+import { parseLogin, rewriteLogin, ClientGuard, frame } from './m59-gate-friend.mjs';
 
 const GATE = join(dirname(fileURLToPath(import.meta.url)), 'm59-gate.mjs');
 let pass = 0, fail = 0;
@@ -46,15 +46,15 @@ const login = (user, pw, sysLen = 36) =>
 
   // Split across chunks, with a frame before and bytes after.
   const other = frame(Buffer.from([1]), 0);
-  const stream = Buffer.concat([other, frame(p, 3), Buffer.from('tail')]);
-  const rw = new LoginRewriter((pl) => rewriteLogin(pl, 'realacct', 'hunter2'));
+  const stream = Buffer.concat([other, frame(p, 3), frame(Buffer.from([4, 9, 9]), 0)]);
+  const rw = new ClientGuard({ onLogin: (pl) => rewriteLogin(pl, 'realacct', 'hunter2') });
   const out = [];
   for (let i = 0; i < stream.length; i += 5) out.push(...rw.push(stream.subarray(i, i + 5)));
   const joined = Buffer.concat(out);
-  ok(rw.done, 'rewriter finishes on a chunked login');
+  ok(rw.loggedIn, 'rewriter finishes on a chunked login');
   ok(joined.subarray(0, other.length).equals(other), 'frames before the login pass untouched');
   ok(joined.includes(Buffer.from('realacct')) && !joined.includes(Buffer.from('t4\x10')), 'login rewritten in the stream');
-  ok(joined.subarray(joined.length - 4).toString() === 'tail', 'bytes after the login pass untouched');
+  ok(joined.subarray(joined.length - 10).equals(frame(Buffer.from([4, 9, 9]), 0)), 'packets after the login pass untouched');
 }
 
 // --- end to end on loopback
@@ -67,22 +67,29 @@ const roster = join(tmp, 'roster.json');
 const logins = [];
 const game = net.createServer(s => s.on('error', () => {}).on('data', d => { logins.push(Buffer.from(d)); s.write('WELCOME'); }));
 const gamePort = await new Promise(r => game.listen(0, '127.0.0.1', () => r(game.address().port)));
+// It stands for the second proxy as well: every login goes through that. The real one is in m59-gate-friend-test.mjs.
+const proxy = http.createServer((q, res) => res.end(JSON.stringify({ listen: gamePort, attach_port: 4, server: { host: '127.0.0.1', port: gamePort }, sessions: [] })));
+const proxyPort = await new Promise(r => proxy.listen(0, '127.0.0.1', () => r(proxy.address().port)));
 writeFileSync(roster, JSON.stringify({
   t4: { credentials: { account: 'realacct', password: 'hunter2', host: '127.0.0.1', port: gamePort, character: 'Loial' } },
   t9: { credentials: { account: 'other', password: 'secret9', host: '127.0.0.1', port: gamePort } },
 }));
 
-const pilot = [];
+const pilot = []; let held = null;
 const broker = http.createServer((req, res) => { let b = ''; req.on('data', d => b += d); req.on('end', () => {
+  if (!b) return res.end('{}');                    // /health: no orders on this one
   const a = JSON.parse(b).params.arguments; pilot.push(a);
   if (a.action === 'claim') { try { process.kill(a.pid, 0); a.alive = true; } catch { a.alive = false; } }
-  res.end(JSON.stringify({ result: { content: [{ text: JSON.stringify({ claimed: true }) }] } })); }); });
+  if (a.action === 'claim') held = { agent: a.agent, pid: a.pid, alive: true };
+  if (a.action === 'release') held = null;
+  const answer = a.action === 'status' ? { piloted: held ? [held] : [] } : { claimed: true, operator_speech: a.operator_speech };
+  res.end(JSON.stringify({ result: { content: [{ text: JSON.stringify(answer) }] } })); }); });
 const brokerPort = await new Promise(r => broker.listen(0, '127.0.0.1', () => r(broker.address().port)));
 
 const gatePort = await free(), loginA = await free(), loginB = await free();
 const baseEnv = { ...process.env, M59_PRIVATE: priv, M59_STATE_FILE: roster, M59_CONTROL_URL: `http://127.0.0.1:${brokerPort}/` };
 const kids = [];
-const run = (args, env) => { const k = spawn(process.execPath, [GATE, ...args], { env: { ...baseEnv, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+const run = (args, env) => { const k = spawn(process.execPath, [GATE, ...args], { env: { ...baseEnv, ...env }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   kids.push(k); let out = ''; k.stdout.on('data', d => out += d); k.stderr.on('data', d => out += d); k.out = () => out;
   k.done = new Promise(r => k.on('exit', r)); return k; };
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
@@ -93,11 +100,11 @@ try {
   const keyA = kA.out().match(/ed25519:\S+/)[0];
   const kB = run(['keygen'], { M59_GATE_HOME: homeB }); await kB.done;
   ok(/ed25519:/.test(kB.out()), 'keygen prints a public key line');
-  const au = run(['authorize', 'deck', keyA, '--agents', 't4']); await au.done;
+  const au = run(['authorize', 'deck', keyA, '--role', 'operator', '--agents', 't4']); await au.done;
   ok(/may use/.test(au.out()), 'authorize writes the peer');
   ok(!readFileSync(join(priv, 'gate', 'authorized_peers.json'), 'utf8').includes('hunter2'), 'the peer file holds no password');
 
-  const srv = run(['serve', '--listen', `127.0.0.1:${gatePort}`]);
+  const srv = run(['serve', '--listen', `127.0.0.1:${gatePort}`, '--proxy', String(gamePort), '--proxy-gate', String(proxyPort), '--proxy-attach', '4', '--context', join(tmp, 'context'), '--fleet', '-']);
   ok(await until(() => /gate for fleet/.test(srv.out())), 'serve comes up');
 
   // A: authorized for t4.
@@ -154,7 +161,7 @@ try {
   ok(cA3.exitCode !== 0 && /closed the connection/.test(cA3.out()), 'the key that worked a minute ago is refused after revoke');
 } finally {
   for (const k of kids) k.kill();
-  game.close(); broker.close();
+  game.close(); broker.close(); proxy.close(); proxy.closeAllConnections();
   await wait(200);
   try { rmSync(tmp, { recursive: true, force: true }); } catch {}
 }

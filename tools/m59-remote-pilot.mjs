@@ -30,12 +30,22 @@
 // self-expiry: if this process is killed, the character stays parked until `pilot release`. It
 // says so on every line it logs in that mode.
 //
+// ORDERS FROM C&C ON THIS ROAD. With --guide-dir, while the lease is live, the client's two order
+// files are carried to the broker and back (m59-guide-relay.mjs). The better road is the friend gate
+// (`gateConnector` below, m59-gate.mjs play): there the keeper also sees the room. The fleet terminal
+// tries that first and comes here when it is not there. Never both: the broker allows one claim.
+//
 // It reaches the broker through the operator gateway (tools/m59-operator-gateway.mjs) when the
 // broker is on another machine; it never starts one and never reads a password.
 import process from 'node:process';
-import { hostname } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { hostname, homedir, tmpdir } from 'node:os';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { localClients } from './m59-localclient.mjs';
+import { createGuideRelay, GUIDE_RELAY_PATH } from './m59-guide-relay.mjs';
+import { remotePid, slotFor } from './m59-plan-relay.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (n, d = null) => { const i = argv.indexOf(n); return i >= 0 && argv[i + 1] != null ? argv[i + 1] : d; };
@@ -83,6 +93,26 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
  * itself comes back refused or released stops it as well. Holding the character again after a
  * release is a deliberate act -- press L again -- never a heartbeat's side effect.
  */
+// THE BETTER ROAD, IF IT IS THERE. Starts `m59-gate.mjs play` for one character and waits for its word:
+// { ok, port } (log the client in there), or { ok:false, why }. `why` null: this machine has no gate key.
+export async function gateConnector({ target, agent, dir, stdio = 'ignore', waitMs = 6000, home = process.env.M59_GATE_HOME || join(homedir(), '.m59'), env = process.env }) {
+  if (!existsSync(join(home, 'gate_ed25519.pem'))) return { ok: false, why: null };
+  const ready = join(tmpdir(), `m59-gate-${process.pid}-${Date.now()}.json`);
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./m59-gate.mjs', import.meta.url)), 'play', target, '--agent', agent, '--port', '0', '--once', '--context', dir, '--ready', ready],
+    { stdio, detached: true, windowsHide: true, env });
+  let gone = null;
+  child.on('error', e => { gone = e.message; }).on('exit', () => { gone ??= 'the connector ended'; }); child.unref();
+  try {
+    for (const until = Date.now() + waitMs; ;) {
+      const over = gone;
+      try { return JSON.parse(readFileSync(ready, 'utf8')); } catch { /* not yet */ }
+      if (over) return { ok: false, why: over };
+      if (Date.now() > until) { child.kill(); return { ok: false, why: `the gate at ${target} did not answer` }; }
+      await new Promise(r => setTimeout(r, 50));
+    }
+  } finally { rmSync(ready, { force: true }); }
+}
+
 export function createHold({ agent, account = agent, holder, leaseMs = 60_000, waitMs = 180_000, beat }, deps) {
   const { rpc, health, findClient, pidAlive, sleep, now = Date.now, log = () => {} } = deps;
   let mode = 'lease', leaseId = null, anchorPid = null;
@@ -193,8 +223,29 @@ export function createHold({ agent, account = agent, holder, leaseMs = 60_000, w
       await release(why);
       return end(0, why);
     },
-    get leaseId() { return leaseId; },
+    get leaseId() { return stopping || mode !== 'lease' ? null : leaseId; },
   };
+}
+
+// While the lease is live. An older broker has no such address: ask again in a minute, say it once.
+export async function carryOrders({ broker, agent, account, dir, held, fetchImpl = fetch, sleep = ms => new Promise(r => setTimeout(r, ms)), say = log, until = () => false }) {
+  const slot = slotFor(hostname()), url = broker.replace(/\/?$/, '') + GUIDE_RELAY_PATH;
+  let said = null, last = null;
+  const relay = createGuideRelay({ dir, account, log: say, send: async f => {
+    if (f.pid) last = f.pid;
+    if (!last) return { ok: false };                              // no client yet, so nothing to carry
+    const r = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(4000),
+      body: JSON.stringify({ agent, lease_id: held.leaseId, pid: remotePid(last, slot), age_ms: f.age_ms, text: f.text }) });
+    const j = await r.json().catch(() => null);
+    if (r.status === 404 || r.status === 405 || !j || j.jsonrpc) throw Object.assign(new Error('that broker does not take orders for a person yet'), { old: true });
+    if (!j.ok) throw new Error(j.error);
+    return j;
+  } });
+  while (!until()) {
+    let pause = 250;
+    if (held.leaseId) try { await relay.tick(); said = null; } catch (e) { if (said !== e.message) say(`orders: ${said = e.message}`); pause = e.old ? 60_000 : 2000; }
+    await sleep(pause);
+  }
 }
 
 async function hold() {
@@ -232,6 +283,8 @@ async function hold() {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, async () => {
     await held.stop(`this holder got ${sig}`); process.exit(0);
   });
+  const dir = arg('--guide-dir');
+  if (dir) carryOrders({ broker, agent, account, dir, held });
   const { code } = await held.run();
   process.exit(code);
 }

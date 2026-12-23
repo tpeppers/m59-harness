@@ -44,6 +44,7 @@ import { DEV_CLIENT, ensureUniversalLauncher, universalLauncherArgs, proxyFor } 
 import { ensureRidealongProxy, clientContextForDesk, deskMatchesRoster } from './m59-plan-proxy.mjs';
 import { DECK_CLIENT, launchUnderProton, winePath } from './m59-proton.mjs';
 import { localClients } from './m59-localclient.mjs';
+import { gateConnector } from './m59-remote-pilot.mjs';
 import { ensureServing, openBrowser, importUrl, COMPENDIUM_PORT } from './m59-compendium.mjs';
 import * as webui from './m59-webui.mjs';
 // The geometry debug maps -- every room by number, plus an index. Imported rather than
@@ -894,6 +895,10 @@ async function launchOnce(row, { viaProxy = false, extraEnv = null, creds: given
   // only shows the DUM and MANAGE tabs when M59_CLIENT_CONTEXT_DIR is set, so a client built before
   // them is unaffected.
   let protonEnv = null;
+  // On a machine that is not the fleet's, the client still needs its folder: orders from C&C arrive there
+  // (m59-guide-relay.mjs), by the gate or by the lease holder.
+  if (devExe && (GATE || REMOTE)) extraEnv = { M59_CLIENT_CONTEXT_DIR: PLAN_CONTEXT_DIR(), ...extraEnv };
+  if (deckExe && GATE) protonEnv = { M59_CLIENT_CONTEXT_DIR: winePath(PLAN_CONTEXT_DIR()) };
   if (deckExe && !viaProxy && !GATE && env.M59_TUI_NO_PLAN !== '1') {
     const pr = REMOTE ? ensurePlanRelay() : ensurePlanDesk();
     protonEnv = { M59_CLIENT_CONTEXT_DIR: winePath(PLAN_CONTEXT_DIR()),
@@ -914,12 +919,23 @@ async function launchOnce(row, { viaProxy = false, extraEnv = null, creds: given
       S.status = c.dim(p.started ? `started the proxy on ${PROXY_PORT}… ` : `proxy already up… `);
     }
   }
+  // THE FRIEND GATE, WHEN THE FLEET'S MACHINE HAS ONE AND THIS MACHINE HAS A KEY FOR IT. The character is
+  // then shown and ordered in C&C exactly as if the client ran there (docs/m59-friend-play.md). With no
+  // key, no gate or no second proxy, this is the lease and the direct login, as it always was.
+  let throughGate = false;
+  if (REMOTE && !GATE && !given && !viaProxy && (devExe || deckExe) && env.M59_TUI_GATE !== '0') {
+    const target = env.M59_GATE_ADDR || `${BROKER_HOST}:8950`;
+    const g = await gateConnector({ target, agent: row.agent, dir: PLAN_CONTEXT_DIR() });
+    if (g.ok) { throughGate = true; host = '127.0.0.1'; port = String(g.port); }
+    else if (g.why) { S.status = c.dim(`no gate (${g.why}): held by lease… `); draw(); }
+  }
+  const login = throughGate ? { ...creds, password: 'm59-gate' } : creds;
   const steam = isSteamInstall(clientDir);
   // The same list m59-shortcuts.mjs bakes into a .desktop/.lnk, from the same function,
   // so /S cannot go missing from one of them alone. host and port are passed ON THE
   // ENTRY because they are already resolved above — a swarm launch points them at the
   // proxy, and clientArgs prefers the entry's own over the fallback.
-  const args = clientArgs({ ...creds, host, port }, { host, port }, steam);
+  const args = clientArgs({ ...login, host, port }, { host, port }, steam);
   // KEEP THE OUTPUT. Throwing it away is what made a failed launch indistinguishable
   // from a slow one — the injector reports its verdict on stdout and exits 1 on trouble.
   const logPath = join(REPO, 'substrate', 'm59-launch.log');
@@ -928,10 +944,10 @@ async function launchOnce(row, { viaProxy = false, extraEnv = null, creds: given
 
   // Before the client starts, not after: the lease needs no pid, so the rejoin sweep is already
   // standing down by the time the client bumps the keeper off the character.
-  if (REMOTE) holdRemotely(row, creds, stdio);
+  if (REMOTE && !throughGate) holdRemotely(row, creds, stdio);
 
   if (!WIN) return deckExe
-    ? launchViaProton({ row, creds, exe, args, stdio, env: protonEnv ?? {} })
+    ? launchViaProton({ row, creds, exe, args, stdio, env: protonEnv ?? {}, throughGate })
     : launchViaSteam({ row, creds, clientDir, steam, args, stdio, viaProxy });
 
   const inject = join(REPO, 'tools', 'm59-inject.ps1');
@@ -949,7 +965,7 @@ async function launchOnce(row, { viaProxy = false, extraEnv = null, creds: given
   const ps = [
     `Write-Output "=== $(Get-Date -Format o) launching `
       + `${row.character ?? row.agent} (${creds.account}) ==="`,
-    ...(devExe ? devStartLines(creds, host, port, row.character ?? row.agent) : [
+    ...(devExe ? devStartLines(login, host, port, row.character ?? row.agent) : [
       `if (-not (Test-Path '${exe}')) { Write-Output 'NO CLIENT AT THAT PATH'; exit 1 }`,
       `$p = Start-Process -FilePath '${exe}' -WorkingDirectory '${dirname(exe)}' `
         + `-ArgumentList ${psArgs.join(',')} -PassThru`,
@@ -1037,7 +1053,7 @@ async function launchOnce(row, { viaProxy = false, extraEnv = null, creds: given
 function holdRemotely(row, creds, stdio) {
   const args = [join(REPO, 'tools', 'm59-remote-pilot.mjs'), 'hold', '--broker', URL_,
                 '--agent', row.agent, '--account', creds.account ?? row.agent,
-                '--holder', `${hostname()} m59-tui`, ...(FLEET ? ['--fleet', FLEET] : [])];
+                '--guide-dir', PLAN_CONTEXT_DIR(), '--holder', `${hostname()} m59-tui`, ...(FLEET ? ['--fleet', FLEET] : [])];
   const child = spawn(process.execPath, args, { stdio, detached: true, windowsHide: true });
   child.unref();
   child.on('error', e => { S.status += ' ' + c.red('· remote hold did not start: ' + e.message); draw(); });
@@ -1142,7 +1158,7 @@ function launchViaSteam({ row, clientDir, steam, args, stdio }) {
 //
 // Nothing is returned: the child is the runtime wrapper, which lives as long as the game,
 // and --launch would otherwise sit waiting for the player to quit.
-function launchViaProton({ row, creds, exe, args, stdio, env: extra = {} }) {
+function launchViaProton({ row, creds, exe, args, stdio, env: extra = {}, throughGate = false }) {
   if (Array.isArray(stdio)) try {
     writeSync(stdio[1], `=== ${new Date().toISOString()} launching ${row.character ?? row.agent} ` +
                         `(${creds.account}) from ${exe} ===\n`);
@@ -1158,7 +1174,7 @@ function launchViaProton({ row, creds, exe, args, stdio, env: extra = {} }) {
   started.child.on('error', e => { S.status = c.red('Proton did not start: ' + e.message); draw(); });
   const what = `~20s via ${started.proton} · Deck client`;
   S.status = c.green(`launching ${row.character ?? row.agent}…`) + ' ' + (REMOTE
-    ? c.dim(`${what} · held on ${BROKER_HOST} by lease while the client runs · log: substrate/m59-launch.log`)
+    ? c.dim(`${what} · held on ${BROKER_HOST} ${throughGate ? 'through its gate' : 'by lease'} while the client runs · log: substrate/m59-launch.log`)
     : c.dim(`${what} · log: substrate/m59-launch.log`) + ' ' + c.yellow('· claim within ~8s') +
       c.dim(' — the broker reads /U: off /proc; `pilot claim` for it now. No DLL injection on Linux'));
   noteCommitment(row);
