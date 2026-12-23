@@ -76,3 +76,75 @@ The two roads are never used for one character at the same time. `M59_TUI_GATE=0
 
 The operator's own key keeps your in-game speech commands. The dangerous commands above are refused there too:
 change a password at home, never through the gate.
+
+## Will it work over Tailscale?
+
+**It should, and there is one thing to look at first on the real line: long silences.** This was rehearsed
+on one computer (`m59-possession-rehearsal-test.mjs --long`): separate folders, keys and context folders
+for "home" and "away", the away clock 90 s fast and then 90 s slow, and a relay between them that adds 40
+to 120 ms each way and is cut. Tailscale itself, a Steam Deck, Proton, the C++ client and the real game
+server were not part of it.
+
+### The connections
+
+| connection | listens on | started by | traffic measured |
+|---|---|---|---|
+| game and orders through the gate (one port, one connection each) | home's Tailscale address, 8950; `serve` refuses any other but loopback | you: `m59-gate serve` | 0.6 KB/s up, 0.3 KB/s down, about 6 messages a second |
+| client to connector | away's `127.0.0.1:5961` | `play`, or `L` | the same |
+| gate to second proxy; its gate control and attach ports | home's `127.0.0.1` 5972, 8941, 8942 | you, before the gate | the same |
+| lease road: claim and orders over HTTP | home's Tailscale address, the operator gateway's 8901 | you: `m59-operator-gateway start` | 1.7 KB/s up, 1.2 KB/s down |
+| lease road: the game | goes straight to the game server, not through home | the client | not measured |
+
+The rehearsal's rooms hold a few creatures and nobody talks. A crowded room or a fight sends more down;
+even a hundred times as much is little for any line that can carry a video call.
+
+### What the rehearsal showed
+
+| on the line | result |
+|---|---|
+| 40 to 120 ms each way | C&C sees their step after 0.1 to 0.2 s (p50), an order is on their screen after 0.45 s (p95 0.7 to 1.0 s) |
+| 1 of 100 messages held for 2 s | the slowest orders take 2 to 2.5 s; p95 was 0.7, 1.0 and 2.0 s in three runs, so **the 1.5 s target is not always met** |
+| clock 90 s wrong, either way | no difference. Files carry their age, never a time |
+| cut for 5 s | nothing lost; the order goes on |
+| cut for 30 s | they stay in the game. The order ends after 15 s ("stopped playing") and has to be given again |
+| cut for 5 min | the bot has the character after about 38 s and keeps it. When the line is back they log in again |
+| they close the client | the bot is back after 4 to 5 s |
+| `revoke` while playing | out after 1.1 s |
+| the gate is stopped | they are out, the bot returns, nothing else notices |
+| the lease road, slow line, stalls, a 5 s cut | own position and orders work; attack is refused, as described above |
+
+At no time did a keeper log in over the person.
+
+### What is only reasoned
+
+- **A direct line or a relay.** Tailscale connects two computers directly or, when it cannot, through one of
+  its relays. Both carry ordinary TCP. A relay adds delay, usually less than the rehearsal's.
+- **Packet size.** Messages here are far below Tailscale's 1,280 bytes, and TCP splits larger ones.
+- **Changing Wi-Fi.** The Tailscale addresses stay the same, so a connection should survive a change of
+  network like a cut of the same length.
+- **Sleep.** A sleeping Deck is a cut: after about 40 s the bot has the character. After waking, the old
+  connection is dead and the client has to log in again. If the wake comes within 30 s, it should go on.
+- **A silent death** (the Deck's power is gone) is noticed by the 40 s rule, not by TCP.
+
+### What assumes one computer, and what was done about it
+
+| assumption | answer |
+|---|---|
+| a claim is held by a live process id | gate: a stand-in process here. Lease: no process, a heartbeat |
+| `guide/` files are named after a local process id | rewritten on the way, both ways. On the lease road the id is made up (13 digits), so it cannot be a local one |
+| identity in the order file | written by home; what the file says about itself is ignored |
+| file times | only ages cross the line |
+| "only from 127.0.0.1" at the broker and the order book | the gate and the gateway pass on a fixed list of things; the order book also wants a token that stays at home |
+| C&C and the companion | stay on the broker's computer. C&C on another computer is not supported |
+
+### The first real session
+
+1. `tailscale ping <the other computer>`: "via DERP" means a relay. Write the time down.
+2. Before lending anything, from the other computer try `http://<home>:8902`. A friend must **not** reach
+   it. If they do, the Tailscale rule is missing.
+3. Take a character with `L` (or `play`). In C&C it should be live again within about 15 s. If only the
+   position is there and no creatures, it went by the lease: the launch log says why.
+4. Give one order of each kind and watch the text in C&C. On the Deck, answer with the right stick.
+5. Let the Deck sleep for ten seconds, then for two minutes. After the second, the bot must have the
+   character, and the client must say it is disconnected.
+6. Leave, and see the bot return. Then `revoke` once while playing.
