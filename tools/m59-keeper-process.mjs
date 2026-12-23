@@ -4274,7 +4274,15 @@ const server = createServer(async (req, res) => {
       const roomBinding = session.world?.roomBinding ?? null;
       const worldRoom = roomBinding?.room ?? session.world?.room ?? null;
       const roomWire = roomBinding?.room_wire ?? null;
-      if (!room?.objects) return json({ error: 'no room data', in_game: inGame });
+      // WHETHER THIS PICTURE IS LIVE. A disconnected keeper still answers from memory, and a person's
+      // session is heard through a proxy that may or may not copy their own moves, so say which.
+      const liveness = {
+        pid: process.pid, connected: !!session.live, in_game: inGame,
+        // When we were last TOLD where we stand. Null while the position is our own prediction.
+        self_pos_at: me && !me.predicted ? me.posAt ?? null : null,
+        self_forward: WATCHING && c?.selfForward === true,
+      };
+      if (!room?.objects) return json({ error: 'no room data', ...liveness });
       const objects = [];
       for (const o of room.objects.values()) {
         objects.push({
@@ -4302,6 +4310,7 @@ const server = createServer(async (req, res) => {
         });
       }
       json({
+        ...liveness,
         cols: room.cols ?? 50,
         rows: room.rows ?? 48,
         self: me ? { col: me.col, row: me.row, degrees: me.degrees ?? null,

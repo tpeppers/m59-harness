@@ -45,12 +45,20 @@
 // client -- and only one every WATCH_GAP_MS, so the person's screen redraws at most that often.
 // Anything else it sends is dropped, gate or no gate. A DRIVER (a hello without `watch`) displaces
 // a watcher: releasing the controls to the keeper replaces the watching keeper with a driving one.
+//
+// THE PERSON'S OWN MOVES ({"watch":true,"self":true}). The server never echoes your own move to you,
+// so a watcher heard everything in the room except the one body it exists to follow: its position
+// froze at the last room burst while the person walked. The proxy sees the moves, so it copies each
+// one to the watcher as the BP_MOVE / BP_TURN the server would have sent anybody else. The copy is
+// written to the watcher's socket only -- never to the server or the person's client -- and the
+// reply says {"self":true}, so a broker can tell this proxy from one that ignores the request.
 
 import net from 'node:net';
+import zlib from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsePlayer } from './m59-parse.mjs';
+import { parsePlayer, objId } from './m59-parse.mjs';
 import { gateLive, gateRefusal } from './m59-proxy-gate.mjs';
 
 // The resend requests a watcher may send without the controls: a subset of GATE_PASS
@@ -100,11 +108,49 @@ export function forgeFor(payload, { playerId, dims }) {
   return null;
 }
 
+// The message that tells a WATCHER where the person just went, or null when the request does not say
+// so reliably. `room` and `dims` come from the last BP_PLAYER this attachment heard, never from the
+// client's own packets. Speed 0 is a failed attempt to leave the room: the client then stays where it
+// was (clientd3d/move.c), so copying it would put the body on the far side of a door it never passed.
+export function selfCopyFor(payload, { playerId, room, dims }) {
+  if (playerId == null) return null;
+  if (payload[0] === BP_REQ_MOVE && payload.length >= 10) {
+    const y = payload.readUInt16LE(1), x = payload.readUInt16LE(3), speed = payload.readUInt8(5) & 0x7f;
+    if (speed === 0 || room == null || objId(payload.readUInt32LE(6)) !== objId(room)) return null;
+    const row = squareOf(y), col = squareOf(x);
+    if (row < 1 || col < 1 || (dims && (row > dims.rows || col > dims.cols))) return null;
+    const mv = Buffer.alloc(10);
+    mv.writeUInt8(BP_MOVE, 0); mv.writeUInt32LE(playerId >>> 0, 1);
+    // No turn-to-face bit (0x80): a person may walk backwards, and their turns are copied themselves.
+    mv.writeUInt16LE(y, 5); mv.writeUInt16LE(x, 7); mv.writeUInt8(speed, 9);
+    return mv;
+  }
+  if (payload[0] === BP_REQ_TURN && payload.length >= 7) {
+    const t = Buffer.alloc(7);
+    t.writeUInt8(BP_TURN, 0); t.writeUInt32LE(playerId >>> 0, 1); t.writeUInt16LE(payload.readUInt16LE(5), 5);
+    return t;
+  }
+  return null;
+}
+
+// Server-to-client framing: plain opcode, CRC in the security field (as m59-proxy.mjs plainFrame,
+// which cannot be imported here because that module imports this one).
+function plainFrame(payload, epoch) {
+  const out = Buffer.alloc(HEADER + payload.length);
+  out.writeUInt16LE(payload.length, 0);
+  out.writeUInt16LE(zlib.crc32(payload) & 0xffff, 2);
+  out.writeUInt16LE(payload.length, 4);
+  out.writeUInt8((epoch ?? 0) & 0xff, 6);
+  payload.copy(out, HEADER);
+  return out;
+}
+
 // Wire one attached keeper to one proxy session. Returns a detach function.
-export function attachKeeper(session, sock, { agent, watch = false, watchInject = true, log = () => {}, mapFile = DEFAULT_MAP }) {
+export function attachKeeper(session, sock, { agent, watch = false, self = false, watchInject = true, log = () => {}, mapFile = DEFAULT_MAP }) {
   const holder = `keeper:${agent}`;
   const stats = { to_keeper: 0, injected: 0, dropped_not_holder: 0, forged: 0, refused: 0,
-                  ...(watch ? { watch_sent: 0, watch_queued: 0, watch_dropped: 0 } : {}) };
+                  ...(watch ? { watch_sent: 0, watch_queued: 0, watch_dropped: 0 } : {}),
+                  ...(watch && self ? { self_forwarded: 0, self_dropped: 0 } : {}) };
   // `kick` (set below, once detach exists) is how a driver displaces a watcher (serveAttach).
   session.attached ={ agent, stats, since: Date.now(), watch: !!watch };
   // THE WATCHER'S RESEND REQUESTS. Held until the stream is calibrated (injecting before then is
@@ -128,14 +174,34 @@ export function attachKeeper(session, sock, { agent, watch = false, watchInject 
     flush();
     if (queue.length && !pump) { pump = setInterval(flush, Math.ceil(WATCH_GAP_MS / 4)); pump.unref?.(); }
   };
+  let selfRoom = null;   // the room of the last BP_PLAYER heard here; no copy is made before the first
   const onFrame = whole => {
     const payload = whole.subarray(HEADER);
     if (payload[0] === BP_PLAYER) {
-      try { session.attachDims = roomDims(parsePlayer(payload.subarray(1)).roomRsc, mapFile); } catch { session.attachDims = null; }
+      selfRoom = null;
+      try {
+        const p = parsePlayer(payload.subarray(1));
+        selfRoom = p.roomId;
+        session.attachDims = roomDims(p.roomRsc, mapFile);
+      } catch { session.attachDims = null; }
     }
     if (!sock.destroyed) { sock.write(whole); stats.to_keeper++; }
   };
   session.on('server-frame', onFrame);
+  // The proxy emits this with no guard of its own, so anything thrown here would end the process and
+  // disconnect everyone on it. Hence the catch around the whole body.
+  const onOwnPacket = payload => {
+    try {
+      const op = payload?.[0];
+      if (op !== BP_REQ_MOVE && op !== BP_REQ_TURN) return;
+      const copy = !session.inGame || session.away || gateLive(session.gate) ? null
+        : selfCopyFor(payload, { playerId: session.playerId, room: selfRoom, dims: session.attachDims });
+      if (!copy || sock.destroyed) { stats.self_dropped++; return; }
+      sock.write(plainFrame(copy, session.serverEpoch));
+      stats.self_forwarded++;
+    } catch { stats.self_dropped++; }
+  };
+  if (watch && self) session.on('received-client-packet', onOwnPacket);
   let buf = Buffer.alloc(0);
   sock.on('data', d => {
     buf = Buffer.concat([buf, d]);
@@ -172,6 +238,7 @@ export function attachKeeper(session, sock, { agent, watch = false, watchInject 
     if (detached) return; detached = true;
     clearInterval(pump); pump = null; queue.length = 0;
     session.off('server-frame', onFrame);
+    session.off('received-client-packet', onOwnPacket);
     if (session.attached?.stats === stats) session.attached = null;
   };
   // Synchronous, so a driver displacing this watcher finds the session free at once.
@@ -194,7 +261,7 @@ export function serveAttach(port, getSession, log = m => console.error(m), opts 
       let hello; try { hello = JSON.parse(head.subarray(0, nl).toString('utf8')); } catch { sock.end('{"ok":false,"why":"bad hello"}\n'); return; }
       const s = getSession(hello.player != null ? Number(hello.player) : null);
       if (!s || !/^[a-z0-9_-]{1,40}$/.test(String(hello.agent ?? ''))) { sock.end('{"ok":false,"why":"no such session or bad agent"}\n'); return; }
-      const watch = hello.watch === true;
+      const watch = hello.watch === true, self = watch && hello.self === true;
       // A DRIVER DISPLACES A WATCHER (see the header); a watcher displaces nobody.
       const displace = () => {
         if (watch || !s.attached?.watch || s.attached.agent !== String(hello.agent)) return;
@@ -210,8 +277,8 @@ export function serveAttach(port, getSession, log = m => console.error(m), opts 
         if (sock.destroyed) return;
         displace();
         if (s.attached) { sock.end(JSON.stringify({ ok: false, why: `keeper ${s.attached.agent} is already attached` }) + '\n'); return; }
-        sock.write(JSON.stringify({ ok: true, player: s.playerId }) + '\n');
-        attachKeeper(s, sock, { agent: String(hello.agent), log, ...opts, watch });
+        sock.write(JSON.stringify({ ok: true, player: s.playerId, ...(self ? { self: true } : {}) }) + '\n');
+        attachKeeper(s, sock, { agent: String(hello.agent), log, ...opts, watch, self });
         if (rest.length) sock.emit('data', rest);
       };
       // A keeper coming back from its survival logoff is what ends the logoff. It is answered only once

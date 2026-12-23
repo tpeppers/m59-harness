@@ -110,17 +110,20 @@ export class RidealongControls {
   // controls and every rule that protects a piloted character still applies -- and nothing here
   // can drive: the keeper never starts its autopilot and the proxy drops all but resend requests.
   // attach() replaces a watcher with a driver; reclaim() and suspend() end one like any record.
+  //
+  // `early: true` ON A REFUSAL means nothing was touched: no keeper stopped, no attachment made, so
+  // the person's client did not reload its room. Only such a refusal is safe to retry quickly.
   async watch(args) {
     const io = this.io;
     let want;
-    try { want = ridealongRequest(args, io.stateFile); } catch (e) { return { ok: false, error: e.message }; }
+    try { want = ridealongRequest(args, io.stateFile); } catch (e) { return { ok: false, early: true, error: e.message }; }
     const agent = want.agent;
-    if (this.transitions.has(agent)) return { ok: false, error: 'a control transfer is already in progress', ...this.status(agent) };
+    if (this.transitions.has(agent)) return { ok: false, early: true, error: 'a control transfer is already in progress', ...this.status(agent) };
     const prior = this.records.get(agent);
-    if (prior && prior.mode !== 'watch') return { ok: false, error: 'the keeper is driving this connection; reclaim it first', ...this.status(agent) };
+    if (prior && prior.mode !== 'watch') return { ok: false, early: true, error: 'the keeper is driving this connection; reclaim it first', ...this.status(agent) };
     if (prior && sameRidealong(prior, want) && ['active', 'starting'].includes(prior.phase)) return { ok: true, already: true, ...this.status(agent) };
     this.transitions.add(agent);
-    let changed = false;
+    let changed = false, touched = false;
     try {
       const credentials = io.credentials(agent);
       if (!credentials) throw Error('agent is not in this broker\'s fleet');
@@ -131,6 +134,7 @@ export class RidealongControls {
       const proxy = await io.proxyStatus(want);
       const row = verifyRidealongProxy(want, proxy, credentials, { requireGate: false });
       if (row.gate?.holder === `keeper:${agent}`) throw Error('the controls are being released to the keeper; nothing to watch');
+      touched = true;
       if (!await io.stop(agent)) throw Error('previous keeper did not stop; refusing a second keeper');
       const rec = { ...want, mode: 'watch', proxy_pid: Number(proxy.pid) || null,
         phase: 'starting', since: Date.now(), keeper_was_running: pilot.keeperWasRunning };
@@ -145,7 +149,7 @@ export class RidealongControls {
         if (stopped) this.records.delete(agent);
         else { const rec = this.records.get(agent); if (rec) rec.phase = 'failed'; }
       }
-      return { ok: false, error: e.message, ...this.status(agent) };
+      return { ok: false, ...(touched ? {} : { early: true }), error: e.message, ...this.status(agent) };
     } finally { this.transitions.delete(agent); }
   }
   async reclaim(args) {

@@ -829,7 +829,10 @@ export class M59Client {
       const a = this.attach;
       this.sock = net.connect(Number(a.port), '127.0.0.1');
       let head = Buffer.alloc(0), ready = false;
-      this.sock.on('connect', () => this.sock.write(JSON.stringify({ agent: a.agent, player: a.player, ...(a.watch === true ? { watch: true } : {}) }) + '\n'));
+      // Whether the proxy copies the person's own moves to us (m59-proxy-attach.mjs). An old proxy
+      // ignores the request and says nothing, and then our own position is only the last room burst.
+      this.selfForward = false;
+      this.sock.on('connect', () => this.sock.write(JSON.stringify({ agent: a.agent, player: a.player, ...(a.watch === true ? { watch: true, ...(a.self === true ? { self: true } : {}) } : {}) }) + '\n'));
       this.sock.on('data', d => {
         if (ready) return this.onData(d);
         head = Buffer.concat([head, d]);
@@ -839,6 +842,7 @@ export class M59Client {
         try { hello = JSON.parse(head.subarray(0, nl).toString('utf8')); } catch { /* refused below */ }
         if (!hello?.ok) { this.fail(`attach refused: ${hello?.why ?? 'bad reply'}`); this.sock.destroy(); return reject(new Error(this.error)); }
         ready = true;
+        this.selfForward = a.watch === true && a.self === true && hello.self === true;
         this.seeds = [1, 2, 3, 4, 5];
         this.state = 'game';
         this.log(`ATTACHED to player ${hello.player} through the proxy on ${a.port}`);
@@ -1966,7 +1970,10 @@ export class M59Client {
         // world, and survive a save — which is why m59-world identifies rooms by them and
         // uses the object id only as a last resort. The reader resolves whichever of these
         // it is given; the id is kept alongside for debugging rather than as the key.
-        recordSeen({ at: Date.now(),
+        //
+        // EXCEPT A PERSON'S OWN MOVES COPIED TO A WATCHER: those are what their client reported, not
+        // what the server confirmed, and this record is only worth having while it is ground truth.
+        if (!(this.selfForward && res.id === this.selfId)) recordSeen({ at: Date.now(),
                      room_name_rsc: this.roomNameRsc ?? null, room_rsc: this.roomRsc ?? null,
                      room: this.room?.id ?? null,
                      id: res.id, name: o?.name ?? null, by: this.character ?? null,

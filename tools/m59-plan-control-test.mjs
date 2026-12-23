@@ -135,4 +135,16 @@ await test('log toggle streams keeper output without mutating the disk log or se
   await f.p.run('control.logs', { enabled: 'false' }, f.ctx); assert.deepEqual(f.ctx.desk.logs, []);
   f.ctx.client.capabilities = {}; assert.equal((await f.p.entries(f.ctx)).find(e => e.id === 'control.logs').disabled, true);
 });
+await test('an early watch refusal is asked again soon, any other refusal is not, and the MANAGE tab says why', async () => {
+  for (const [reply, soon] of [[{ ok: false, early: true, error: 'no claim yet' }, true], [{ ok: false, error: 'an old broker says only this' }, false]]) {
+    let asks = 0;
+    const p = createControlProvider({ find: async () => ({ advert: { gate_control: 1001, attach: 1002 }, session: { player_id: 99, in_game: true, gate: null, attached: null } }),
+      proxy: async () => ({ ok: true }), callBroker: async () => { asks++; return reply; } });
+    const ctx = { fleet: 'test', stateFile: join(dir, 'roster.json'), substrate: dir, now, client: { agent: 't1', pid: 42, player_id: 99, capabilities: {} }, desk: { messages: [] } };
+    await p.tick(ctx); await ctx.desk.watchPending; assert.equal(asks, 1);
+    ctx.now += 2000; await p.tick(ctx); await ctx.desk.watchPending; assert.equal(asks, 1);
+    ctx.now += 1000; await p.tick(ctx); await ctx.desk.watchPending; assert.equal(asks, soon ? 2 : 1);
+    assert.ok((await p.entries(ctx)).find(e => e.id === 'control.reads').describe.includes(reply.error));
+  }
+});
 console.log(`\n${passed} passed`);

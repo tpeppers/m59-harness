@@ -185,4 +185,24 @@ await test('broker spawns attached keepers, excludes native auto-claim, and guar
   assert.match(broker, /ridealong\.transitions\.size === 0/);
   assert.match(broker, /M59_PLAN_BROKER_PORT: String\(argv\.includes\('--http'\)/);
 });
+await test('a watch refused before the stop says early; one that failed after it does not', async () => {
+  const ungated = () => { const s = proxy(); s.sessions[0].gate = null; return s; };
+  for (const [why, prepare, change = {}] of [
+    ['no claim yet', f => f.set({ pilot: null })], ['another client is claimed', f => f.set({ pilot: { pid: 44 } })],
+    ['client gone', f => f.set({ alive: false })], ['transfer in progress', f => f.controls.transitions.add('t7')],
+    ['controls going to the keeper', f => f.set({ status: proxy() })],
+    ['not on the proxy yet', f => f.set({ status: { ...proxy(), sessions: [] } })],
+    ['unknown agent', () => {}, { agent: 'absent' }], ['bad request', () => {}, { player: -1 }]]) {
+    const f = fixture(); f.set({ status: ungated() }); prepare(f);
+    const r = await f.controls.watch({ ...args, ...change });
+    assert.equal(r.ok, false, why); assert.equal(r.early, true, why); assert.deepEqual(f.events, [], why);
+  }
+  for (const patch of [{ failStop: true }, { startOk: false }, { ready: false }]) {
+    const f = fixture(); f.set({ status: ungated(), ...patch });
+    const r = await f.controls.watch(args);
+    assert.equal(r.ok, false); assert.equal('early' in r, false, JSON.stringify(patch)); assert.equal(f.events[0], 'stop');
+  }
+  const f = fixture(); f.set({ status: ungated() });
+  const r = await f.controls.watch(args); assert.equal(r.ok, true); assert.equal('early' in r, false);
+});
 console.log(`${count} ridealong tests passed`);

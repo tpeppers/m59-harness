@@ -6,6 +6,13 @@ import { createKeeperLogTail } from '../m59-plan-logs.mjs';
 
 const TTL_MS = 120_000, RENEW_MS = 30_000;
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+// ASKING FOR A WATCHER AGAIN. Every attachment makes the person's client reload its room and drop its
+// target, so a retry is only cheap when the refusal came before anything was touched (`early`, see
+// RidealongControls.watch). That is the ordinary case at takeover -- the broker has not noticed the
+// client yet -- and waiting a minute for it left the fleet looking at an old picture all that time.
+const WATCH_EARLY_MS = 2_500, WATCH_EARLY_FOR_MS = 60_000;
+const WATCH_AGAIN_MS = 15_000, WATCH_REFUSED_MS = 60_000;
+const WATCH_COSTLY_MAX = 2, WATCH_COSTLY_WINDOW_MS = 120_000;
 const holderFor = agent => `keeper:${agent}`;
 export function gateProxies(dir = join(evidenceDirFor(), 'proxies')) {
   if (!existsSync(dir)) return [];
@@ -77,6 +84,24 @@ export function createControlProvider({ find = findSession, callBroker = broker,
       : 'Relaunch the updated debug client to display keeper logs here.',
     args: [{ id: 'enabled', title: 'Show keeper debug log in this client', type: 'boolean', default: String(!!ctx.desk.logTail?.enabled) }],
   });
+  // When to ask again, from what the broker answered. `st.watchTry` covers one person's turn at the
+  // controls: it starts at the first ask and ends when the keeper drives or the client logs in again.
+  function watchAnswered(st, turn, r, now) {
+    st.watch = r;
+    if (st.watchTry !== turn) return;                    // that turn is over; its answer decides nothing
+    if (r?.ok === false && r.early === true) {
+      st.nextWatchAt = now + (now - turn.since < WATCH_EARLY_FOR_MS ? WATCH_EARLY_MS : WATCH_REFUSED_MS);
+      return;
+    }
+    // Attached, failed after the old keeper was stopped, or a lost reply that could be either.
+    if (!r?.already) turn.costly.push(now);
+    if (!r?.ok) turn.failures++;
+    st.nextWatchAt = now + (r?.ok || turn.failures === 1 ? WATCH_AGAIN_MS : WATCH_REFUSED_MS);
+    const recent = turn.costly.filter(t => now - t < WATCH_COSTLY_WINDOW_MS);
+    turn.costly = recent;
+    if (recent.length >= WATCH_COSTLY_MAX)
+      st.nextWatchAt = Math.max(st.nextWatchAt, recent.at(-WATCH_COSTLY_MAX) + WATCH_COSTLY_WINDOW_MS);
+  }
   return {
     id: 'control',
     async entries(ctx) {
@@ -112,6 +137,7 @@ export function createControlProvider({ find = findSession, callBroker = broker,
       if (!c.agent) return;
       const found = await find(c), gate = found?.session?.gate;
       if (gate?.holder === holderFor(c.agent)) {
+        st.watchTry = null; st.nextWatchAt = null;       // taking the controls back starts a new turn
         await observe(ctx, found);
         if (ctx.keeperRegistered) {
           st.keeperMissingAt = null;
@@ -138,15 +164,22 @@ export function createControlProvider({ find = findSession, callBroker = broker,
         // to attach the character's own keeper as a WATCHER (pilot action=watch): it listens and never
         // drives, so inventory, status and the fleet board stay current while the person plays
         // (operator, 2026-11-16). Not awaited -- the broker stops one keeper and starts another, which
-        // takes seconds the desk's tick must not spend -- and spaced out, longer after a refusal.
+        // takes seconds the desk's tick must not spend -- and spaced out by what the last ask cost.
         const s = found?.session;
+        // A login starts a new turn. The desk is not run while the client sits at its menu, so a gap counts.
+        if (s && (!s.in_game || ctx.now - (st.sessionSeenAt ?? ctx.now) > 5_000)) { st.watchTry = null; st.nextWatchAt = null; }
+        if (s) st.sessionSeenAt = ctx.now;
         if (watch && s?.in_game && !gate && !s.attached && found.advert.attach && !st.watchPending &&
             ctx.now >= (st.nextWatchAt ?? 0)) {
           const at = ctx.now;
-          st.nextWatchAt = at + 15_000;
+          const turn = st.watchTry ??= { since: at, costly: [], failures: 0 };
+          // The answer can take half a minute; the wait is counted from it, on the desk's own clock.
+          const started = performance.now(), answered = r => watchAnswered(st, turn, r, at + (performance.now() - started));
+          st.nextWatchAt = at + WATCH_AGAIN_MS;
           st.watchPending = Promise.resolve().then(() => callBroker({ action: 'watch', ...params(ctx, found) }))
-            .then(r => { st.watch = r; if (!r?.ok) st.nextWatchAt = at + 60_000; },
-                  e => { st.watch = { ok: false, error: e.message }; st.nextWatchAt = at + 60_000; })
+            // Nobody listening at the broker's port (it is restarting) is a refusal that touched nothing.
+            .then(answered, e => answered({ ok: false, error: e.message,
+                                            ...(e?.cause?.code === 'ECONNREFUSED' ? { early: true } : {}) }))
             .finally(() => { st.watchPending = null; });
         }
       }
