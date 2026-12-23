@@ -816,13 +816,17 @@ that machine, logged in as the character, while the password stays here.
 # remote, once — prints one public key line; the private half never leaves ~/.m59
 node tools/m59-gate.mjs keygen
 # home — the line goes into m59-private/gate/authorized_peers.json; commit it there
-node tools/m59-gate.mjs authorize deck ed25519:... --agents t1,t4
+node tools/m59-gate.mjs authorize deck ed25519:... --role operator --agents t1,t4
+# home — a second proxy that every login goes through; `serve` prints the line when it is missing
 # home — the gate on loopback, and a relay that publishes only it on the tailnet
 M59_PRIVATE=<m59-private> node tools/m59-gate.mjs serve --fleet prod
 m59-tsrelay -forward 8950
 # remote
 node tools/m59-gate.mjs connect m59-fleet:8950 --tui
 ```
+
+**Lending to a friend, the rules, the second proxy and what happens when something breaks:
+[`m59-friend-play.md`](m59-friend-play.md).**
 
 **How the password stays home.** The remote client logs in as the roster key (`t4`) with the
 placeholder `m59-gate`. The gate frames the stream, and the one packet it changes is the
@@ -835,7 +839,7 @@ touched, because everything after it is. A character the peer was not granted is
 guards and is useless to whoever reads it; a token cannot be written down at all. The host key
 lives there too, and a peer pins it on first connect (`~/.m59/known_gates.json`), so a relay
 answering with a different key is refused. Revoking is `m59-gate.mjs revoke <name>` and takes
-effect on the next connection with nothing restarted.
+effect within 5 seconds, on running sessions too, with nothing restarted.
 
 **The claim, and why the gate makes it.** A client login bumps the broker, and the 45s rejoin
 sweep logs the keeper back in and bumps the client — unless the character is `pilot`-claimed,

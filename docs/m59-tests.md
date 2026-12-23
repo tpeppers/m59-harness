@@ -1419,6 +1419,10 @@ the records it describes.
   character not granted is refused before the server sees a byte, an unknown or revoked key
   gets nothing, a changed gate key is refused, and the claim sits on a live local pid for
   exactly the session) and
+  `node tools/m59-gate-friend-test.mjs` (36 -- **what a friend may not do**: password change,
+  suicide, a second login and hidden packets end the connection with nothing forwarded, no
+  role means nothing, a forged identity in an order file is replaced, and hanging up, revoking,
+  a dead proxy, a restarted broker or a killed gate all give the character back) and
   `node tools/m59-handoff-test.mjs` (112 — **the contract test for lending a character
   without lending the password**: that the token is never on disk so a leaked grant file is
   an audit record rather than a key, that expiry is decided on USE and revocation on the
