@@ -12,6 +12,9 @@
 // `now` is for freshness. Pass null to skip that test, for text from ANOTHER COMPUTER whose clock
 // may be off: judge it by when it arrived, then write your own `at`.
 //
+// A pid may be larger than a real one: a client on another computer gets a made-up number of 13 digits
+// here (m59-plan-relay.mjs, REMOTE_PID_BASE), so that it can never be a local client's.
+//
 // request: { at, pid, session, server, account, character, player_id, room_object, room_resource,
 //            room_security, caps:[word], front, display, idle_s,
 //            position:{x,y,angle}|null, target:{object_id,name}|null,
@@ -75,7 +78,7 @@ export function parseGuideRequest(source, now = Date.now()) {
   return parsed(() => {
     const [h, rows] = rowsOf(source, 'M59GUIDEREQ', 16);
     const caps = CAPS.test(h[12]) ? h[12] : bad();
-    const record = { at: freshAt(h[2], now), pid: int(h[3], 1), session: token(h[4]),
+    const record = { at: freshAt(h[2], now), pid: int(h[3], 1, MAX_INT), session: token(h[4]),
       server: text(h[5]), account: text(h[6]), character: text(h[7]), player_id: int(h[8], 1),
       room_object: int(h[9]), room_resource: int(h[10]), room_security: int(h[11]),
       caps: caps === '-' ? [] : caps.split(',').filter(Boolean),
@@ -109,7 +112,7 @@ export function parseGuideRequest(source, now = Date.now()) {
 export function parseGuide(source, now = Date.now()) {
   return parsed(() => {
     const [h, rows] = rowsOf(source, 'M59GUIDE', 6);
-    const view = { at: freshAt(h[2], now), pid: int(h[3], 1), session: token(h[4]), status: text(h[5]), orders: [] };
+    const view = { at: freshAt(h[2], now), pid: int(h[3], 1, MAX_INT), session: token(h[4]), status: text(h[5]), orders: [] };
     const byId = new Map();
     for (const f of rows) if (f[0] === 'O') {
       const order = { id: token(f[1]), rev: int(f[2], 1), action: word(f[3]), state: word(f[4]), left_ms: int(f[5], 0, MAX_INT),
@@ -156,7 +159,7 @@ function finish(rows) {
 
 export function renderGuideRequest(r) {
   const caps = r.caps?.length ? r.caps.join(',') : '-';
-  const rows = [['M59GUIDEREQ', 1, outInt('at', r.at, 1, MAX_INT), outInt('pid', r.pid, 1), outToken('session', r.session),
+  const rows = [['M59GUIDEREQ', 1, outInt('at', r.at, 1, MAX_INT), outInt('pid', r.pid, 1, MAX_INT), outToken('session', r.session),
     outText('server', r.server), outText('account', r.account), outText('character', r.character),
     outInt('player_id', r.player_id, 1), outInt('room_object', r.room_object), outInt('room_resource', r.room_resource),
     outInt('room_security', r.room_security), checked('caps', caps, CAPS.test(caps)), outFlag(r.front), outFlag(r.display),
@@ -175,7 +178,7 @@ export function renderGuideRequest(r) {
 }
 
 export function renderGuide(v) {
-  const rows = [['M59GUIDE', 1, outInt('at', v.at, 1, MAX_INT), outInt('pid', v.pid, 1), outToken('session', v.session), encodeGuideText(v.status)]];
+  const rows = [['M59GUIDE', 1, outInt('at', v.at, 1, MAX_INT), outInt('pid', v.pid, 1, MAX_INT), outToken('session', v.session), encodeGuideText(v.status)]];
   const orders = v.orders ?? [];
   checked('order count', orders.length, orders.length <= MAX_ORDERS);
   checked('order ids', 'repeated', new Set(orders.map(o => o.id)).size === orders.length);

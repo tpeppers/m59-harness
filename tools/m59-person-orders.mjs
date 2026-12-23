@@ -29,6 +29,9 @@ const CONTENTS_GRACE_MS = { attack: 15_000, cast: 3000 };
 const KEPT_ENDED = 200, KEPT_ENDED_MS = 10 * 60_000;
 const IN_ROOM = new Set(['move', 'attack', 'cast', 'hold', 'regroup']);
 const U32 = 0xffffffff;
+// A client on ANOTHER COMPUTER has no pid here. Its claim is a heartbeat lease and its files carry a
+// made-up pid from here up (m59-plan-relay.mjs REMOTE_PID_BASE; the test checks they agree).
+export const REMOTE_CLIENT_PID = 8_000_000_000_000;
 
 // ---------------------------------------------------------------- small checks
 const integer = (n, min = 1, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= min && n <= max;
@@ -107,7 +110,9 @@ export class PersonOrders {
   #slots = new Map(); #byId = new Map(); #asked = 0;
 
   // dir: the client context folder (it holds guide/ and native/).
-  // facts(agent) -> { holder, claimPid, account, character, server, look, health_pct } or null
+  // facts(agent) -> { holder, claimPid, account, character, server, look, health_pct, lease } or null
+  //   lease: absent for a local client. For a remote one { until }: the claim lives until then, and
+  //   claimPid is the made-up pid its relayed files are written under (null until the first arrives).
   // Optional: agents() -> every roster agent; roomInfo(num) -> { name, room_resource }; brokerPid;
   // isUnderworld({ num, name }); tickMs, where 0 means the caller ticks.
   constructor({ dir, fleet, now = Date.now, facts, pidAlive, isUnderworld = r => /underworld/i.test(r?.name ?? ''),
@@ -225,6 +230,12 @@ export class PersonOrders {
   }
   #allows(agent) { return this.enabled && (!this.#only || this.#only.has(agent)); }
   #facts(agent) { try { return this.facts(agent) ?? null; } catch (e) { this.#say('facts:' + agent, e.message); return null; } }
+  // Is the client that holds this claim still there? A local one is a running process. A remote one is a
+  // lease: its end is what a dead pid is for a local client. Neither kind can stand in for the other.
+  #alive(pid, f) {
+    if (pid >= REMOTE_CLIENT_PID) return f?.holder === 'person' && f.claimPid === pid && this.#now() < (f.lease?.until ?? 0);
+    return !(f?.lease && f.claimPid === pid) && this.pidAlive(pid);
+  }
   #heard() { this.#asked = this.#now(); }
   #say(key, text) {     // the same complaint at most once a minute
     const t = this.#now();
@@ -273,7 +284,7 @@ export class PersonOrders {
     if (!orders.length && !status) {
       // One empty file clears the screen, then silence. A client that is gone gets no file at all.
       if (!slot.out) return;
-      if (!this.pidAlive(pid)) { slot.out = null; await fsp.rm(file, { force: true }); return; }
+      if (!this.#alive(pid, this.#facts(slot.agent))) { slot.out = null; await fsp.rm(file, { force: true }); return; }
     }
     const shown = orders.map(o => this.#drawn(o, now));
     const key = JSON.stringify([pid, session, status, shown.map((o, i) => ({ ...o, left_ms: this.#deadline(orders[i]) }))]);
@@ -306,14 +317,14 @@ export class PersonOrders {
     const b = click.binding, before = this.#facts(b.agent);
     if (before?.holder !== 'person') refuse('not-person', 'no person is playing that character');
     const pid = before.claimPid;
-    if (!integer(pid) || !this.pidAlive(pid)) refuse('no-client', 'their client is not running');
+    if (!integer(pid) || !this.#alive(pid, before)) refuse('no-client', 'their client is not running');
     await this.#read(slot, pid);
     // Everything below is one uninterrupted step, on facts read again after the waiting.
     const now = this.#now(), f = this.#facts(b.agent), rec = slot.rec;
     if (!this.#allows(b.agent)) refuse('off', 'orders to people are switched off');
     if (f?.holder !== 'person') refuse('not-person', 'no person is playing that character');
     if (slot.old) refuse('no-display', 'no order display on their client');
-    if (f.claimPid !== pid || slot.pid !== pid || !rec || now - rec.at > ADMIT_FRESH_MS || !belongs(rec, f))
+    if (f.claimPid !== pid || slot.pid !== pid || !this.#alive(pid, f) || !rec || now - rec.at > ADMIT_FRESH_MS || !belongs(rec, f))
       refuse('no-client', 'not in the game yet');
     if (!rec.caps.includes('orders')) refuse('no-display', 'no order display on their client');
     if (!rec.display) refuse('hidden', 'orders are hidden on their screen');
@@ -412,7 +423,7 @@ export class PersonOrders {
     const rec = slot.rec && slot.rec.pid === o.pid ? slot.rec : null;
 
     // 1. Still the same person at the same client?
-    if (!this.pidAlive(o.pid)) return end('failed', 'client-gone');
+    if (!this.#alive(o.pid, f)) return end('failed', 'client-gone');
     if (f && f.holder !== 'person') return end('failed', 'control-returned');
     if (f && f.claimPid !== o.pid) return end('failed', 'client-gone');
     if (rec && (rec.session !== o.session || (f && !belongs(rec, f)))) return end('failed', 'client-gone');

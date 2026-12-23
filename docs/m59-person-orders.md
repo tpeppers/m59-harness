@@ -16,6 +16,13 @@ sends no game packet. A person who ignores every order plays exactly as before.
 `<pid>` is the client process that holds the pilot claim. The book reads that one file and never
 looks for another. An old client writes no guide file and is reported as `no-display`.
 
+**A client on another computer** has no process here. Its claim is a heartbeat lease, and its files are relayed
+under a made-up pid of 13 digits (`m59-guide-relay.mjs`; the pid rule is `m59-plan-relay.mjs`'s). `facts` then gives
+`lease: { until }` and that pid as `claimPid`. A lease that runs out is treated like a process that exited. Every
+identity check is the same, and `at` in the file is the time the broker received it, less the age the sender gave.
+A lease never vouches for a local pid, nor a process for a relayed one. On this route nobody hears the room, so
+`attack` and `cast` are refused (`bad-target`); the friend gate's route has no such limit.
+
 ## Two rules that decide everything else
 
 1. **The client reports facts; the book decides states.** The client says `shown`, `accepted` or

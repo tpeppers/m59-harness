@@ -6,8 +6,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PersonOrders, servePersonOrders } from './m59-person-orders.mjs';
+import { PersonOrders, servePersonOrders, REMOTE_CLIENT_PID } from './m59-person-orders.mjs';
 import { parseGuide, renderGuideRequest } from './m59-guide-format.mjs';
+import { REMOTE_PID_BASE } from './m59-plan-relay.mjs';
 
 const T0 = 1766500000000, PID = 4242, SELF = 501, ROOM = 8, RES = 1008, SEC = 305419896;
 const ROOMS = { 8: ['North Road', 1008], 11: ['Old Inn', 1011], 12: ['Far Field', 1012], 1: ['The Underworld', 1001] };
@@ -254,6 +255,48 @@ test('the wrong person never gets an order, and never keeps one', async () => {
   w = world(); v = await w.submit('move', MOVE); w.alive.add(5555); w.facts.claimPid = 5555; w.client.pid = 5555;
   await w.run(250); w.is(v.id, 'failed', 'client-gone'); assert.equal(w.screen(5555), null);
   const n = await w.submit('attack', RAT); assert.deepEqual(w.screen(5555).orders.map(o => o.id), [n.id]);
+});
+
+// ---- a client on another computer: a heartbeat lease and a relayed file (m59-guide-relay.mjs)
+const FAR = REMOTE_CLIENT_PID + 123_000_000_000 + 4242;
+function farWorld(until = 60_000) {
+  const w = world(); w.alive.clear(); w.client.pid = FAR; w.facts.claimPid = FAR; w.facts.lease = { until: T0 + until };
+  w.room.live = false;                                   // nobody listens on that connection
+  return w;
+}
+
+test('a lease and its relayed file are a claim: a move goes out, and is answered', async () => {
+  assert.equal(REMOTE_CLIENT_PID, REMOTE_PID_BASE);
+  const w = farWorld(), v = await w.submit('move', MOVE); w.is(v.id, 'asked');
+  assert.equal(w.screen(FAR).orders[0].title, 'Move here');
+  assert.equal(w.book.people()[0].contents, 'none'); assert.equal(w.book.people()[0].display, 'ready');
+  w.client.facts.push({ order_id: v.id, rev: 1, fact: 'shown', distance: null }, { order_id: v.id, rev: 1, fact: 'near', distance: 1 });
+  await w.run(250); w.is(v.id, 'completed');
+  await w.refused('bad-target', 'attack', RAT);          // no live creatures on this route
+});
+
+test('a lease that runs out is a client that has gone', async () => {
+  const w = farWorld(5000), v = await w.submit('move', MOVE);
+  w.client.facts.push({ order_id: v.id, rev: 1, fact: 'shown', distance: null });
+  await w.run(4750); w.is(v.id, 'asked');
+  await w.run(250); w.is(v.id, 'failed', 'client-gone');
+  await w.refused('no-client', 'move', MOVE);            // the file is still fresh; the claim is not
+  w.facts.lease.until = w.now + 60_000; await w.submit('move', MOVE);
+  // the broker drops the claim itself: the same answer
+  w.facts = { ...w.facts, holder: 'keeper', claimPid: null, lease: undefined }; await w.run(250);
+  assert.equal(w.book.state(String(3).padStart(32, '0')).code, 'client-gone');
+  await w.run(3500); assert.equal(w.screen(FAR), null);
+});
+
+test('a relayed file with no lease, another lease or another identity is nobody', async () => {
+  let w = farWorld(); delete w.facts.lease; await w.refused('no-client', 'move', MOVE);
+  w = farWorld(); w.alive.add(FAR); delete w.facts.lease; await w.refused('no-client', 'move', MOVE);   // never judged as a process
+  w = farWorld(); w.facts.claimPid = FAR + 1; await w.refused('no-client', 'move', MOVE);
+  w = farWorld(); w.facts.claimPid = null; await w.refused('no-client', 'move', MOVE);                  // leased, nothing relayed yet
+  w = farWorld(); w.client.account = 'fixture2'; await w.refused('no-client', 'move', MOVE);
+  w = farWorld(); w.client.character = 'Test Other'; await w.refused('no-client', 'move', MOVE);
+  // and a lease can not borrow a local process
+  w = world(); w.facts.lease = { until: T0 + 60_000 }; await w.refused('no-client', 'move', MOVE);
 });
 
 test('control returned to the keeper ends it, and a bot is never asked', async () => {
