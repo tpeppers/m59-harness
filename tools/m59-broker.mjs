@@ -5859,6 +5859,14 @@ async function resumeFleet({ adopting = false } = {}) {
       : null;
     if (useKeepers) agentIndices.set(agent, index);
     if (held.has(agent)) continue;
+    // A CLAIM THAT CAME WITH THE HANDOVER, AND NO KEEPER RUNNING. The watching keeper takes some seconds
+    // to start after somebody sits down, and a handover in those seconds found nothing to adopt, started
+    // an ordinary keeper and threw the person out. The character stays theirs; the plan desk starts the
+    // watcher again, and the caller gives it a row (ensurePilotedSessions).
+    if (adopting && useKeepers && pilotOf(agent) && !await keeperAnswers(agent)) {
+      console.error(`[state] ${agent} is being played and has no keeper yet; left to them`);
+      continue;
+    }
     work.push({ agent, credentials, autopilot, index });
   }
 
@@ -5930,6 +5938,15 @@ async function resumeFleet({ adopting = false } = {}) {
   // A handover makes these itself, after it has counted what it adopted.
   if (!adopting) await ensurePilotedSessions();
   if (held.size) await confirmHeldOnline(held);
+}
+
+// Is there a keeper to adopt? A record is not enough either way: one kept under a pilot can have none.
+async function keeperAnswers(agent) {
+  if (recordedKeeperAlive(keeperProcesses.get(agent))) return true;
+  const port = keeperPorts.get(agent);
+  if (!port) return false;
+  const r = await keeperLiveAt(port, { timeoutMs: 3000 }).catch(() => null);
+  return r?.ok === true && String(r.value?.agent ?? '') === String(agent);
 }
 
 // A PLAYED CHARACTER KEEPS ITS ROW. Nothing is logged in for one at a start or a handover, so nothing was
