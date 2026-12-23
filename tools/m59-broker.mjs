@@ -270,6 +270,7 @@ import { renderDumBoard, renderHarnessBoard } from './m59-observability-page.mjs
 import { collectInsights } from './m59-fleet-insights.mjs';
 import { renderInsights } from './m59-fleet-insights-page.mjs';
 import { createActivityRecorder, telemetryContext } from './m59-activity-telemetry.mjs';
+import { createCallLog } from './m59-calllog.mjs';
 import { strategyStatsReport } from './m59-strategy-stats.mjs';
 import { renderHero, startScript } from './m59-hero-page.mjs';
 import { dashboardRedirectUrl } from './m59-dashboard-route.mjs';
@@ -4890,6 +4891,38 @@ const activityTelemetry = createActivityRecorder({
   roomOf: agent => sessions.get(agent)?._state?.room?.num ?? sessions.get(agent)?.client?.room?.num ?? null,
   spellOf: name => spellCatalogue?.spells?.find(s => String(s.name).toLowerCase() === String(name).toLowerCase()) ?? null,
 });
+// EVERY TOOL CALL, ONE LINE EACH (m59-calllog.mjs, 2026-12-23): the durable record the flight recorder
+// is not -- it is a short ring, absent for keeper-backed sessions, and never kept results.
+const CALL_LOG_DIR = process.env.M59_CALL_LOG_DIR || join(process.env.M59_LEDGER_DIR || join(BROKER_ROOT, 'substrate', 'history', FLEET || 'default'), 'calls');
+const callLog = createCallLog({
+  dir: CALL_LOG_DIR, fleet: FLEET,
+  enabled: process.env.M59_CALL_LOG !== '0',
+  resultChars: Number(process.env.M59_CALL_LOG_RESULT_CHARS) > 0 ? Number(process.env.M59_CALL_LOG_RESULT_CHARS) : 2000,
+});
+process.on('exit', () => callLog.flushSync());
+// Where the body stood when the call was made, from what the broker ALREADY holds: never a read.
+function callStateRef(agent) {
+  if (!agent) return null;
+  try {
+    const s = sessions.get(agent);
+    if (!s) return null;
+    const st = s._state ?? null;
+    const me = st?.you ?? s.client?.self ?? null;
+    const num = v => (Number.isFinite(Number(v)) ? Number(v) : null);
+    const vital = v => (v && typeof v === 'object' ? { value: num(v.value), max: num(v.max) } : num(v));
+    const ref = {
+      room: num(st?.room?.num ?? s.client?.room?.num),
+      row: num(me?.row), col: num(me?.col),
+      hp: st?.hp != null ? vital(st.hp) : undefined,
+      mana: st?.mana != null ? vital(st.mana) : undefined,
+      vigor: st?.vigor != null ? vital(st.vigor) : undefined,
+      state_age_ms: s._stateAt ? Date.now() - s._stateAt : undefined,
+      source: s instanceof KeeperProxy ? 'keeper' : 'client',
+    };
+    for (const k of Object.keys(ref)) if (ref[k] === undefined) delete ref[k];
+    return ref;
+  } catch { return null; }
+}
 
 // Which rooms generate which creatures. Built by: node tools/m59-spawns.mjs
 // The Grand Museum of Raza. The map labels it "Tutorial Exit Inside"; the portal is
@@ -20781,6 +20814,8 @@ async function callTool(name, args, caller) {
   // event stream alone is guesswork; the call order is the other half.
   const rec = args?.agent ? sessions.get(args.agent)?.recorder : null;
   const recordedArgs = redactControlArgs(args);
+  // Taken BEFORE the call runs: the state the caller decided from, not the one it produced.
+  const stateRef = callStateRef(args?.agent);
 
   // A SETTING THAT SILENTLY DOES NOTHING IS INDISTINGUISHABLE FROM ONE THAT WORKS.
   //
@@ -20838,6 +20873,7 @@ async function callTool(name, args, caller) {
   if (!verdict.ok) {
     recordDeclined(name);
     rec?.line('call', { tool: name, args: recordedArgs, ms: 0, declined: verdict.reason });
+    callLog.record({ tool: name, args: recordedArgs, caller, ms: 0, declined: verdict.reason, stateRef });
     return { declined: true, tool: name, reason: verdict.reason,
              remaining_ms: verdict.remaining ?? null, p90_ms: verdict.p90 ?? null,
              needed_ms: verdict.need ?? null,
@@ -20921,6 +20957,7 @@ async function callTool(name, args, caller) {
     const ms = Date.now() - t0;
     recordToolMs(name, ms);
     rec?.line('call', { tool: name, args: recordedArgs, ms });
+    callLog.record({ tool: name, args: recordedArgs, caller, ms, out, stateRef, at: t0 });
     return out;
   } catch (e) {
     // TIMED EVEN WHEN IT THREW. A tool that fails slowly is still a tool that costs the
@@ -20931,6 +20968,7 @@ async function callTool(name, args, caller) {
     recordToolMs(name, ms);
     recordFailed(name);
     if (rec?.line) rec.line('call', { tool: name, args: recordedArgs, ms, error: e.message });
+    callLog.record({ tool: name, args: recordedArgs, caller, ms, error: e, stateRef, at: t0 });
     throw e;
   }
 }
@@ -21757,7 +21795,9 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
     // test pins.
     const caller = { transport: 'http', local: brokerLoopbackRequest(req),
                      deadlineAt: deadlineFrom({ headers: req.headers }),
-                     menagerie: menagerieAuthorized(req) };
+                     menagerie: menagerieAuthorized(req),
+                     // Who is calling, when the caller says (claude, dum, fleetscript, ...): kept by the call log only.
+                     tag: typeof req.headers['x-m59-caller'] === 'string' ? req.headers['x-m59-caller'].slice(0, 80) : null };
     let body = '';
     req.on('data', d => { body += d; if (body.length > 4e6) req.destroy(); });
     req.on('end', async () => {
