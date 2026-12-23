@@ -74,6 +74,7 @@ import { orderLarder, dealShare, planFoodHandovers, alreadyStocked, invisibleFoo
 import { RoomGeometry } from './m59-roo.mjs';
 import { takeRunLock } from './m59-runlock.mjs';
 import { fleetName } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const arg = (n, d = null) => {
   const i = process.argv.indexOf('--' + n);
@@ -146,7 +147,7 @@ const roomMatches = (r) => {
 
 let id = 0;
 async function call(name, args = {}) {
-  const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-almoner') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                            params: { name, arguments: args } }) });
   const j = await r.json();

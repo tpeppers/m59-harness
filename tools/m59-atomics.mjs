@@ -123,7 +123,7 @@ export function keeperDriver(keeper) {
 async function _httpTool(baseURL, name, args) {
   const r = await fetch(baseURL, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...callerHeaders('m59-atomics') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                            params: { name, arguments: args } }),
   });
@@ -219,6 +219,7 @@ export async function armOwnership(ctx, { agent, by, kind = 'arm', label = 'armi
 
 import { RAZA_ROOMS } from './m59-errandstate.mjs';
 import { keeperOrigin } from './m59-move-origin.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // ---------------------------------------------------------------------------
 // The atomic registry

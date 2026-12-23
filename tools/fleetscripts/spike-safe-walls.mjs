@@ -476,6 +476,7 @@ export const script = {
 // ═════════════════════════════════════════════════════════════════════════════════════════════
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { callerHeaders } from '../m59-caller.mjs';
 
 const isMain = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
@@ -743,7 +744,7 @@ export async function runLive({
 
   const rpc = async (name, args = {}) => {
     const r = await fetch(broker, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('spike-safe-walls') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
     }).then(x => x.json()).catch(e => ({ error: String(e) }));
@@ -949,7 +950,7 @@ export async function runProtocol({
 
   const rpc = async (name, args = {}) => {
     const r = await fetch(broker, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('spike-safe-walls') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
     }).then(x => x.json()).catch(e => ({ error: String(e) }));

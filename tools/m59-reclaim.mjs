@@ -41,6 +41,7 @@ import { readFileSync } from 'node:fs';
 import { isTakeable } from './m59-commitment.mjs';
 import { loadSpawns } from './m59-spawns.mjs';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (n, d = null) => {
@@ -71,7 +72,7 @@ async function call(name, args = {}, ms = 120_000) {
   const t = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(RPC, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-reclaim') }, signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

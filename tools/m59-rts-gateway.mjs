@@ -22,6 +22,7 @@ import {
 } from './m59-rts-scene-v3.mjs';
 import { rtsCastArityOk } from './m59-rts-safety.mjs';
 import { perf } from './m59-perf.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 export const BROKER_RTS_READ_SCHEMA = 'm59-broker-rts-read/v1';
@@ -208,7 +209,7 @@ export class BrokerReader {
   async tool(name, args, timeout = 90000) {
     const response = await this.fetch(this.url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...callerHeaders('m59-rts-gateway') },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,

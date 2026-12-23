@@ -46,6 +46,7 @@
 // bare. This tool REFUSES to send an unarmoured character by default for that reason —
 // see --send-bare.
 import { readFileSync } from 'node:fs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const PORT = Number(argOf('port', 8901));
 const URL = `http://127.0.0.1:${PORT}/`;
@@ -82,7 +83,7 @@ function argOf(n, d) {
 let id = 0;
 async function call(name, args = {}, timeoutMs = 120000) {
   const r = await fetch(URL, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-nightshift') },
     signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                            params: { name, arguments: args } }),

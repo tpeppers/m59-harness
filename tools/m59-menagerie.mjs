@@ -47,6 +47,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveFleet } from './m59-fleetpath.mjs';
 import { menageriePathFor, loadMenagerie, hostConfig, splitRosters } from './m59-menagerie-roster.mjs';
 import { parseScript, respondTo, stepAt, shopWarnings, EXAMPLE_MERCHANT } from './m59-menagerie-script.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT_DIR = join(REPO, 'substrate', 'menagerie', 'scripts');
@@ -115,7 +116,7 @@ function makeCall(port, token) {
     });
     const r = await fetch(`http://127.0.0.1:${port}/`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-m59-menagerie': token },
+      headers: { 'content-type': 'application/json', 'x-m59-menagerie': token, ...callerHeaders('m59-menagerie') },
       body, signal: AbortSignal.timeout(timeoutMs),
     });
     const out = await r.json();

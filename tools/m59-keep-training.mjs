@@ -49,6 +49,7 @@ import process from 'node:process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { trainingLedger, codeIdentity, snapshot, improvesBetween, brokerHealth } from './m59-training-ledger.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const dash = argv.indexOf('--');
@@ -110,7 +111,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function call(tool, args, timeoutMs = 60_000) {
   const r = await fetch(BROKER, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-keep-training') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
     signal: AbortSignal.timeout(timeoutMs),
   });

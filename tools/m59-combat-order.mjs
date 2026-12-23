@@ -3,11 +3,12 @@
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { fleetName, stateFileFor, resolveControlUrl } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 export async function combatOrder(input, { fleet = fleetName(), url = resolveControlUrl().url,
   timeoutMs = ['ready', 'status'].includes(input.action) ? 10000 : 5000 } = {}) {
   if (!url) throw Error(resolveControlUrl().why ?? 'combat: control URL required');
-  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...callerHeaders('m59-combat-order') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
       params: { name: 'combat_order', arguments: { ...input, fleet_state: stateFileFor(fleet) } } }),
     signal: AbortSignal.timeout(timeoutMs) });

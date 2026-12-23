@@ -62,6 +62,7 @@ import {
   keeperBandPorts,
   resolveKeeperBand,
 } from './runtime/keeper-discovery.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WIN = process.platform === 'win32';
@@ -100,7 +101,7 @@ async function call(name, args = {}, ms = 12000) {
   const t = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(URL_, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-tui') }, signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

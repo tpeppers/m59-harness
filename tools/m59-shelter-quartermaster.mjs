@@ -23,6 +23,7 @@ import { pathToFileURL } from 'node:url';
 import { foodValue } from './m59-items.mjs';
 import { armourKind, armourScore, isCursed, isJunk, weaponScore } from './m59-skills.mjs';
 import { rowHumanHeld } from './m59-spectate-route.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 export const SHELTER_ROOM = 39;
 export const PHASE_CADENCE_MS = Object.freeze({
@@ -434,7 +435,7 @@ function makeRpc(port) {
     try {
       const response = await fetch(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...callerHeaders('m59-shelter-quartermaster') },
         signal: controller.signal,
         body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
           params: { name, arguments: args } }),

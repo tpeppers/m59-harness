@@ -446,7 +446,7 @@ export async function call(name, args = {}, ms = 180_000) {
   for (let attempt = 0; attempt < tries; attempt++) {
     try {
       const r = await fetch(RPC(), {
-        method: 'POST', headers: { 'content-type': 'application/json' },
+        method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-fleetscript') },
         body: JSON.stringify({ jsonrpc: '2.0', id: ++seq, method: 'tools/call',
                                params: { name, arguments: args, telemetry: activityScope.getStore() ?? undefined } }),
         signal: AbortSignal.timeout(ms),
@@ -2072,6 +2072,7 @@ export function countReagents(items = []) {
 // compiler.
 export { CAST_OUTCOMES, classifyCast, TRANCE_BREAK_EVENTS, TOOK_A_HIT } from './m59-castoutcomes.mjs';
 import { classifyCast } from './m59-castoutcomes.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // The catalogue knows every spell's casting trance. Imported lazily and guarded, because it
 // reads the kod tree from M59_ROOT and a checkout without one must still be able to cast.
@@ -2995,7 +2996,7 @@ async function keeperMovecheck(who) {
 // the keeper went on to do anyway.
 async function keeperCall(who, name, args, timeoutMs = 20_000) {
   const r = await fetch(`http://127.0.0.1:${who.port}/action`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-fleetscript') },
     // All three identity parts at the TOP level. The keeper checks the order is addressed to
     // it before it will even say whether the character is logged in, and a partial address is
     // refused rather than half-honoured.
@@ -3060,7 +3061,7 @@ export async function holdKeeper(ctx, agent, fleet) {
   };
   const cancelNow = async () => {
     const send = () => fetch(`http://127.0.0.1:${who.port}/cancel`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-fleetscript') },
       body: JSON.stringify({ agent: who.agent, character: who.character, keeper_pid: who.pid,
                              why: `fleetscript ${ctx.name} taking the body`.slice(0, 80),
                              origin: ctx.origin ?? currentCallOrigin() }),

@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freeRoom, whatFits } from './m59-vault-broker.mjs';
 import { weighItem } from './m59-items.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HALL = 714;
 const norm = s => String(s ?? '').toLowerCase().trim();
@@ -32,11 +33,11 @@ export function brokerCall(url = process.env.M59_CONTROL_URL || 'http://127.0.0.
   let tools = null;
   return async (name, args, ms = 120_000) => {
     if (name === 'hall_move') {
-      if (!tools) tools = await fetch(url.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json' },
+      if (!tools) tools = await fetch(url.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-chest-evict-run') },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) }).then(r => r.json()).then(j => new Set((j?.result?.tools ?? []).map(t => t.name))).catch(() => new Set());
       if (!tools.has(name)) return keeperAction(args.agent, name, { moves: args.moves }, ms);
     }
-    const r = await fetch(url.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json' },
+    const r = await fetch(url.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-chest-evict-run') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
       signal: AbortSignal.timeout(ms) });
     const j = await r.json();

@@ -95,7 +95,7 @@ const SWING_MS = 10000;              // "has not swung" means not within this lo
 const NEAR_MS = 6000;                // polls either side of an event must be this close
 
 const rpc = async (name, args = {}) => {
-  const r = await fetch(BROKER, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(BROKER, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-wallproof') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   }).then(x => x.json()).catch(e => ({ error: String(e) }));
   const t = r?.result?.content?.[0]?.text; if (t == null) return r;
@@ -115,6 +115,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // the same parser now reads fights for every tool in this repo. `--analyze` still PRINTS
 // whatever it cannot classify rather than assuming it is harmless.
 import { classifyCombatLine } from './m59-combatlog.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // This tool's own two-way shape, on top of the shared classifier. `kill`, the resisted/staggered
 // reactions and an out-of-range swing all count as OUT: the question here is "did this body

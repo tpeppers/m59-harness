@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { evidenceDirFor, stateFileFor } from '../m59-fleetpath.mjs';
 import { createKeeperLogTail } from '../m59-plan-logs.mjs';
+import { callerHeaders } from '../m59-caller.mjs';
 
 const TTL_MS = 120_000, RENEW_MS = 30_000;
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -15,7 +16,7 @@ export function gateProxies(dir = join(evidenceDirFor(), 'proxies')) {
 }
 async function http(port, path, body = null, timeoutMs = 3000) {
   const r = await fetch(`http://127.0.0.1:${port}${path}`, {
-    ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('control') }, body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(timeoutMs),
   });
   return r.json();

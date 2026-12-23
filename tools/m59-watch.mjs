@@ -37,6 +37,7 @@
 // you: sending a keeper somewhere mid-measurement is the sort of interference that would
 // make the number worthless, and a character that walks in late misses the start. Stand
 // one there first (or let `--room` find one that already is) and then start running.
+import { callerHeaders } from './m59-caller.mjs';
 
 const RPC = process.env.M59_RPC || 'http://127.0.0.1:8901/rpc';
 
@@ -52,7 +53,7 @@ async function call(name, args = {}, timeoutMs = 120_000) {
   const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const r = await fetch(RPC, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-watch') }, signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

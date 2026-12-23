@@ -26,6 +26,7 @@
 // This does not buy anything and does not create anything. It moves what the fleet
 // already owns.
 import { readFileSync } from 'node:fs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, dflt = null) => {
@@ -66,7 +67,7 @@ async function call(name, args = {}, timeoutMs = 600_000) {
   const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const r = await fetch(RPC, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-rearm') }, signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

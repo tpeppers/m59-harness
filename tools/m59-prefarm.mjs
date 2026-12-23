@@ -9,6 +9,7 @@
 // prints the REPL line that runs it (tools/fleetscripts/prefarm-equipment.mjs). It never sends
 // anything but reads: the run is a separate, deliberate step through the FleetScript compiler.
 import { planPrefarm, describePrefarm } from './m59-prefarm-lib.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (f, d = null) => { const i = argv.indexOf(f); return i >= 0 && argv[i + 1] != null ? argv[i + 1] : d; };
@@ -18,7 +19,7 @@ const hall = Number(opt('--hall', 714));
 const top = Number(opt('--top', 6));
 
 const rpc = async (name, args = {}) => {
-  const r = await fetch(new URL('/rpc', control), { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(new URL('/rpc', control), { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-prefarm') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(60_000) });
   return JSON.parse((await r.json()).result.content[0].text);

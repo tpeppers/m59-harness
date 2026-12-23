@@ -52,6 +52,7 @@ import { loadoutFor } from './m59-loadout.mjs';
 import { armourKind, armourScore } from './m59-skills.mjs';
 import { armOwnership, brokerDriver } from './m59-atomics.mjs';
 import { farmTownOutfit } from './m59-farm-town.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const arg = (name, def = null) => {
   const i = process.argv.indexOf('--' + name);
@@ -97,7 +98,7 @@ const WANT_GEAR = !LEARN.length || !!arg('gear', false);
 let id = 0;
 async function call(name, args = {}, timeoutMs = 30_000) {
   const r = await fetch(URL, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-outfit') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                            params: { name, arguments: args } }),
     signal: AbortSignal.timeout(timeoutMs),

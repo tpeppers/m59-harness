@@ -73,6 +73,7 @@ import {planDeclaredTakeoff,canJoinDeclaredTakeoff} from './m59-jump-takeoff.mjs
 import {blockingBodySnapshot} from './m59-body-detour.mjs';
 import { exactFloor } from './m59-noderails.mjs';
 import { clientToProtocol, protocolToClient } from './m59-finepos.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -180,7 +181,7 @@ function rawCall(name, args, ms = 120000) {
   return new Promise(done => {
     const req = http.request({ hostname: '127.0.0.1', port: PORT, path: '/', method: 'POST',
       headers: { 'content-type': 'application/json',
-                 'content-length': Buffer.byteLength(body), connection: 'close' },
+                 'content-length': Buffer.byteLength(body), connection: 'close', ...callerHeaders('m59-fineclimb') },
       agent: false, timeout: ms }, res => {
       let t = ''; res.setEncoding('utf8');
       res.on('data', c => { t += c; });

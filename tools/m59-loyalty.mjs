@@ -26,6 +26,7 @@ import { readdirSync, existsSync } from 'node:fs';
 import { FactionStatusCache } from './m59-faction-status.mjs';
 import { loyaltyDebt, factionLoyaltySpec, loyaltyPurchase, LOYALTY_TRIGGER,
   FACTION_LOYALTY_GRACE_MS } from './m59-factions.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const flag = name => argv.includes(name);
@@ -103,7 +104,7 @@ async function serve(character, { apply = false } = {}) {
 
   const call = async (name, args) => {
     const response = await fetch(`${process.env.M59_BROKER || 'http://127.0.0.1:8901'}/rpc`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-loyalty') },
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call',
         params: { name, arguments: args } }),
     });

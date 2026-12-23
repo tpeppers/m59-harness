@@ -23,6 +23,7 @@ import { createServer } from 'node:http';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf('--' + name);
@@ -35,7 +36,7 @@ const DISPUTES = fileURLToPath(new URL('../substrate/m59-spot-disputes.jsonl', i
 let rpc = 0;
 async function call(name, args) {
   const r = await fetch(BROKER, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-spotwatch') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++rpc, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

@@ -36,6 +36,7 @@ import process from 'node:process';
 import { hostname } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { localClients } from './m59-localclient.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (n, d = null) => { const i = argv.indexOf(n); return i >= 0 && argv[i + 1] != null ? argv[i + 1] : d; };
@@ -45,7 +46,7 @@ const log = (...m) => console.log(`[remote-pilot ${new Date().toISOString()}]`, 
 
 export async function rpc(broker, name, args, ms = 10_000) {
   const r = await fetch(broker.replace(/\/?$/, '/'), {
-    method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(ms),
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-remote-pilot') }, signal: AbortSignal.timeout(ms),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   });
   const j = await r.json();

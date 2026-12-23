@@ -38,6 +38,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { STAT_PRESETS, planCharacter } from './m59-newchar.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -121,7 +122,7 @@ async function rpc(port, name, args, timeoutMs = 120000) {
   let res;
   try {
     res = await fetch(`http://127.0.0.1:${port}/`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-makefleet') },
       body, signal: ctl.signal,
     });
   } finally { clearTimeout(t); }
