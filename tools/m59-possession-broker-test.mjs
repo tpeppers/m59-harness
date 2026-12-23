@@ -3,6 +3,7 @@
 //
 //   node tools/m59-possession-broker-test.mjs            about five minutes
 //   node tools/m59-possession-broker-test.mjs --keep     leaves the temporary folder and its log
+//   ... --only=lease                                     the start, and the steps with this word in them
 //
 // The broker cannot be imported without starting one, so this starts one: a copy of tools/ and
 // substrate/ in a temporary folder, its own roster of 26 invented characters, and a small stand-in in
@@ -29,7 +30,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseGuide, renderGuideRequest } from './m59-guide-format.mjs';
 
-const KEEP = process.argv.includes('--keep');
+const KEEP = process.argv.includes('--keep'), ONLY = process.argv.find(a => a.startsWith('--only='))?.slice(7);
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), 'm59-possession-broker-'));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -247,18 +248,22 @@ test('a broken flag file changes nothing and is logged', async () => {
 
 test('one hung keeper of 26 costs a frame less than 600 ms, and only its own row goes stale', async () => {
   await read(); put('a26', { hang: true });
-  let stood = 0; const took = [], slow = [], end = Date.now() + 16_000; let v, refused = 0, wentNone = null;
+  const beats = [Date.now()]; let beating = true; const beat = (async () => { while (beating) { await health(); beats.push(Date.now()); await sleep(40); } })();
+  const took = [], slow = [], end = Date.now() + 16_000; let v, refused = 0, wentNone = null;
   for (const from = Date.now(); Date.now() < end; await sleep(150)) {
-    const t = Date.now(), plain = health().then(() => Date.now() - t); v = await read(); took.push(Date.now() - t); stood += Math.max(0, await plain - 100); if (took.at(-1) >= 600) slow.push([took.at(-1), await plain]);
+    const t = Date.now(); v = await read(); took.push(Date.now() - t); if (took.at(-1) >= 600) slow.push([t, Date.now()]);
     if (!AGENTS.slice(0, 25).every(a => isLive(v.looks[a]))) refused++;
     if (!isLive(v.looks.a26)) { wentNone ??= Date.now() - from; assert.deepEqual(v.looks.a26.objects ?? [], []); }
   }
   took.sort((a, b) => a - b); S.hung = { reads: took.length, p50: took[took.length >> 1], max: took.at(-1), contents_none_after_ms: wentNone };
   put('a26', { hang: false }); await sleep(1500);
-  // A /health sent with each frame asks no keeper anything. When it is late too, the broker's one thread
-  // stood still (a busy machine, or the learning summary it works out for everybody once a minute): that
-  // delays every request, hung keeper or not. A slow frame counts unless its /health was about as late.
-  const unexplained = slow.filter(([ms, plain]) => ms - plain >= 600);
+  // When the broker's one thread stands still (a busy machine, or the learning summary it works out for
+  // everybody once a minute) every request is late, hung keeper or not. A steady /health, which asks no
+  // keeper anything, shows for how long. What is left of a slow frame without that time must fit.
+  beating = false; await beat;
+  const still = beats.slice(1).map((t, i) => [beats[i], t]).filter(([a, b]) => b - a >= 400), overlap = (a, b) => still.reduce((n, [x, y]) => n + Math.max(0, Math.min(b, y) - Math.max(a, x)), 0);
+  const stood = overlap(end - 16_000, end), unexplained = slow.filter(([a, b]) => b - a - overlap(a, b) >= 600);
+  S.hung.broker_stood_still_ms = stood;
   S.hung.over_600 = slow.length; S.hung.over_600_without_a_broker_stall = unexplained.length;
   assert.equal(unexplained.length, 0, JSON.stringify(S.hung)); assert.ok(took[Math.floor(took.length * 0.9) - 1] < 600, JSON.stringify(S.hung)); assert.equal(refused, 0, 'the other 25 stay live');
   assert.ok(wentNone > 2000 && wentNone < 4000 + stood, String(wentNone)); assert.ok(v.looks.a26.error, 'and after ten more seconds it is an error, as today');
@@ -392,6 +397,27 @@ test('a friend\'s speech is chat; the owner\'s is an instruction', async () => {
   assert.equal(await say(c), 1, 'the owner is answered'); await c.leave();
 });
 
+test('a client on another computer: a lease, its relayed files, the same orders', async () => {
+  const FAR = 8_000_000_004_242, w = people.a8; put('a8', { person: true });
+  const lease = await tool('pilot', { action: 'claim', agent: 'a8', lease_ms: 30_000, holder: 'fixture', operator_speech: false });
+  assert.equal(lease.operator_speech, false, JSON.stringify(lease)); const id = lease.lease?.id ?? lease.lease_id; assert.ok(id, JSON.stringify(lease));
+  assert.equal((await tool('pilot', { action: 'status' })).piloted.find(p => p.agent === 'a8').operator_speech, false);
+  const relay = async (lease_id = id, headers = {}) => { const at = Date.now(), r = await fetch(`http://127.0.0.1:${url.port}/guide/v1/exchange`, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close', ...headers },
+    body: JSON.stringify({ agent: 'a8', lease_id, pid: FAR, age_ms: 0, text: renderGuideRequest({ at, pid: 77, session: 'far', server: 'elsewhere:1', account: 'anything', character: 'Somebody Else', player_id: w.id, room_object: 5, room_resource: w.rsc,
+      room_security: w.room * 3, caps: ['orders'], front: true, display: true, idle_s: 0, position: { x: (w.x - 64) * 16 + 512, y: (w.y - 64) * 16, angle: 0 }, target: null, facts: [] }) }) }); return { status: r.status, body: await r.json() }; };
+  assert.equal((await relay('not-the-lease')).status, 409); assert.equal((await relay(id, { origin: 'http://example.test' })).status, 403);
+  let shown = null; const timer = setInterval(async () => { const r = await relay().catch(() => null); if (r?.body.text) shown = parseGuide(r.body.text, null); }, 400);
+  try {
+    const row = await until(async () => { const { a8 } = (await read('a8')).looks; return a8.observation?.position.source === 'client' && a8;   // nobody read this row before, so the first may have no place yet
+      }, 6000, 'where the far client says it is');
+    assert.ok(Math.abs(row.you.x - (w.x + 32)) <= 1, String(row.you.x)); assert.deepEqual([row.observation.contents.quality, row.objects], ['none', []]);
+    const r = await until(async () => { const r = await call('submit', await click('a8', 'move', { col: 20, row: 12 })); return r.status === 200 && r; }, 5000, 'an order to the far client');
+    await until(() => shown?.orders.some(o => o.id === r.body.id), 3000, 'the order at the far client');
+  } finally { clearInterval(timer); }
+  put('a8', { person: false }); await tool('pilot', { action: 'release', agent: 'a8', lease_id: id });
+  await until(() => !existsSync(join(CTX, 'guide', 'in', `${FAR}.tsv`)), 3000, 'its file removed');
+});
+
 test('a cold start beside a watched person: still watched, still theirs', async () => {
   // With three characters: checking who owned each account before takes seconds apiece on a busy machine.
   await fetch(`http://127.0.0.1:${url.dash}/control/quiesce`, { method: 'POST' }); await until(() => ![...brokers].some(alive), 60_000, 'the first broker stopped');
@@ -424,7 +450,7 @@ test('switched off again: today\'s rows, no orders', async () => {
 });
 
 // ---------------------------------------------------------------- run
-let failed = 0;
+let failed = 0, ran = 0;
 // A mistake in this file must not leave twenty-six stand-ins running: note it and let `finally` do its work.
 process.on('uncaughtException', e => { failed++; console.log(`  FAIL outside a step: ${e.stack}`); });
 try {
@@ -441,7 +467,9 @@ try {
   mkdirSync(join(ROSTER, '..'), { recursive: true });
   writeRoster(AGENTS); for (const a of AGENTS) put(a, {});
   S.broker = await startBroker();
-  for (const [name, f] of tests) {
+  const chosen = ONLY ? tests.filter(([name], i) => i < 2 || name.includes(ONLY)) : tests;
+  for (const [name, f] of chosen) {
+    ran++;
     const t = Date.now();
     try { await f(); console.log(`  ok   ${name}  (${((Date.now() - t) / 1000).toFixed(1)} s)`); }
     catch (e) {
@@ -457,7 +485,7 @@ finally {
   for (const pid of brokers) for (let i = 0; i < 300 && alive(pid); i++) await sleep(100);
   const mine = new Set([...brokers, ...started.map(c => c.pid), ...events('start').map(e => e.pid)]);
   const left = [...mine].filter(alive);
-  if (left.length) { failed++; console.log(`  FAIL ${left.length} process(es) did not stop by themselves`); }
+  if (left.length) { failed++; console.log(`  FAIL ${left.length} process(es) did not stop by themselves: ${JSON.stringify(left.map(pid => brokers.has(pid) ? 'broker' : events('start').find(e => e.pid === pid)?.agent ?? 'client'))}`); }
   // Only what still answers as ours: a number may already belong to somebody else.
   const ours = new Set([...started.filter(c => c.exitCode === null && c.signalCode === null).map(c => c.pid)]);
   for (let i = 0; i < 30; i++) await fetch(`http://127.0.0.1:${url.band + i}/live`, { signal: AbortSignal.timeout(500) }).then(r => r.json()).then(v => { if (AGENTS.includes(v.agent) && mine.has(v.pid)) ours.add(v.pid); }).catch(() => {});
@@ -467,5 +495,5 @@ finally {
   if (KEEP || failed) console.log(`left for reading: ${tmp}`);
   else try { rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { console.log(`could not remove ${tmp}`); }
 }
-console.log(`\n${tests.length - Math.min(failed, tests.length)} passed, ${failed} failed`);
+console.log(`\n${ran - Math.min(failed, ran)} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

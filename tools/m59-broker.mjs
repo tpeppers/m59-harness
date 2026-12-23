@@ -148,6 +148,7 @@ import { liveDesk } from './m59-plan-desk.mjs';
 import { PLAN_RELAY_PATH, servePlanRelay } from './m59-plan-relay.mjs';
 import { LiveObservation, clientReader, indexRooms } from './m59-live-observation.mjs';
 import { PersonOrders, servePersonOrders, PERSON_ORDERS_PATH } from './m59-person-orders.mjs';
+import { GUIDE_RELAY_PATH, serveGuideRelay, forgetGuide, leaseFacts, claimPidAlive } from './m59-guide-relay.mjs';
 import { roomPoint } from './m59-room3d.mjs';
 import { readBook, observeShop, npcInfo, whoSells, roomInfo, recent as recentNpcs, WANDERERS } from './m59-worldbook.mjs';
 import { LootPolicyControls } from './m59-loot-policy-controls.mjs';
@@ -898,12 +899,17 @@ function taughtAbility(name, kind = null) {
 // asks learningView directly so a purchase is never decided on a stale view.
 const LEARNING_VIEW_TTL_MS = 60_000;
 const learningViewCache = new Map();
+let learningViewRenewed = 0;
 function learningViewCached(c, agent = null) {
   const name = c?.me?.name;
   if (!name) return learningView(c, agent);
   const hit = learningViewCache.get(name);
   if (hit && Date.now() - hit.at < LEARNING_VIEW_TTL_MS) return hit.view;
+  // ONE OLD VIEW AT A TIME. A fleet whose views were all made together went stale together, and one
+  // board a minute stood still for seconds making them all again. Until its turn a row keeps the last one.
+  if (hit && Date.now() - learningViewRenewed < 500) return hit.view;
   const view = learningView(c, agent);
+  if (hit) learningViewRenewed = Date.now();
   learningViewCache.set(name, { at: Date.now(), view });
   return view;
 }
@@ -6884,6 +6890,7 @@ function releasePilot(agent, why = 'released') {
   if (!p) return null;
   piloted.delete(agent);
   if (p.pid && !pidAlive(p.pid)) friendPilots.delete(p.pid);
+  if (p.lease?.guide_pid) forgetGuide({ dir: PLAN_DESK_DIR, pid: p.lease.guide_pid });
   releasedAt.set(agent, Date.now());
   pilotWatchFastUntil = Date.now() + PILOT_FAST_FOR_MS;
   // EVERY way a lease claim ends comes through here -- its holder, a bare request, an operator,
@@ -20595,7 +20602,7 @@ const TOOLS = [
             alive: pilotAlive(p), held_s: Math.round((Date.now() - p.since) / 1000),
             // RELINQUISHED: the person handed the controls to a spectate keeper on their own connection
             // and is watching. `human_held` false means orders and leases reach that keeper.
-            human_held: humanHeld(agent),
+            human_held: humanHeld(agent), operator_speech: p.operatorSpeech !== false,
             driver: sessions.get(agent) instanceof KeeperProxy ? sessions.get(agent).driver : null,
             ...describePilotLease(p, Date.now()),
             keeper_resumes_on_release: p.keeperWasRunning })),
@@ -20669,7 +20676,7 @@ const TOOLS = [
         catch (e) { return { error: e.message }; }
         if (!sessions.has(a.agent) && !rosterEntry(a.agent)) return { error: `${a.agent} is not in this fleet` };
         const r = claimPilot(a.agent, null, { character: a.character, lease, operatorSpeech: a.operator_speech ?? null });
-        return { ...r, claimed: true,
+        return { ...r, claimed: true, operator_speech: piloted.get(a.agent)?.operatorSpeech !== false,
                  note: `keeper stopped and the reconciler will leave it alone while ${lease.holder} renews ` +
                        `(every ${Math.round(lease.ms / 3000)}s is right). It ends by itself ${Math.round(lease.ms / 1000)}s ` +
                        'after the last renewal.' };
@@ -21562,8 +21569,9 @@ const possessionOn = agent => {
   return f.observation === 'on' || (f.observation === 'trial' && f.agents.includes(agent));
 };
 
+const livePilots = () => [...piloted.keys()].map(pilotOf).filter(Boolean);
 const liveObservation = new LiveObservation({ roomsByResource: indexRooms(worldMap),
-  readClient: clientReader({ dir: PLAN_DESK_DIR, pidAlive }), selfForward: () => possessionFlags().self_forward });
+  readClient: clientReader({ dir: PLAN_DESK_DIR, pidAlive: claimPidAlive(pidAlive, livePilots) }), selfForward: () => possessionFlags().self_forward });
 
 // One small file, asked about for every character in every frame.
 let dormantNow = {}, dormantReadAt = 0;
@@ -21581,10 +21589,15 @@ function dormantCached(agent) {
 const changingHands = agent => ridealong.transitions.has(agent) || pendingSuccessors.activating(agent) ||
   keeperSpawning.has(agent) || (keeperHandoffs.has(agent) && !sessions.get(agent)?.inGame);
 
+// How this broker knows a character's client: the names it wrote in its files have to match these.
+function clientIdentity(agent) {
+  const c = rosterEntry(agent)?.credentials ?? {};
+  return { account: c.account ?? null, character: c.character ?? null, server: `${c.host || HOST}:${c.port || PORT}` };
+}
+
 /** What this broker knows about who holds a character and how good its keeper's picture is. */
 function possessionFacts(agent) {
   const s = sessions.get(agent), pilot = pilotOf(agent), person = humanHeld(agent), now = Date.now();
-  const credentials = rosterEntry(agent)?.credentials ?? {};
   const proxied = s instanceof KeeperProxy ? s : null, rv = proxied?._roomView ?? null;
   // A keeper that says whose picture it is speaks for itself. An older one is judged by the sample
   // this broker takes of it anyway, where `connected` missing has always meant yes.
@@ -21600,9 +21613,7 @@ function possessionFacts(agent) {
   const dormant = pilot ? null : dormantCached(agent);
   return { holder: person ? 'person' : 'keeper', watchActive: record?.mode === 'watch' && record.phase === 'active',
     transferring: changingHands(agent) || releasedAt.has(agent) || (keeperHandoffs.has(agent) && !keeperHasIt),
-    claimPid: pilot?.pid ?? null, lease: pilot?.lease ?? null,
-    account: credentials.account ?? null, character: credentials.character ?? null,
-    server: `${credentials.host || HOST}:${credentials.port || PORT}`,
+    ...leaseFacts(pilot), ...clientIdentity(agent),
     connected, inGame, keeperPid: legacyKeeper ? null : rv.pid, currentKeeperPid,
     roomViewAt: proxied?._roomViewAt || null, selfPosAt: rv?.self_pos_at ?? null, selfForward: rv?.self_forward === true,
     loggedOff: !pilot && (leftOnPurpose.has(agent) || (!!dormant && !dormancyVerdict(dormant, { pilotHeld: false }).wake)),
@@ -21979,6 +21990,10 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
     // ORDERS TO A PERSON WHO IS PLAYING, from C&C's companion on this machine (docs/m59-person-orders.md).
     if (req.url.startsWith(PERSON_ORDERS_PATH))
       return servePersonOrders(req, res, { orders: personOrders, local: brokerLoopbackRequest(req), token: ordersToken });
+    // The same orders for a client on another computer, held by a heartbeat lease (m59-guide-relay.mjs).
+    if (req.url === GUIDE_RELAY_PATH)
+      return serveGuideRelay(req, res, { dir: PLAN_DESK_DIR, local: brokerLoopbackRequest(req),
+        enabled: () => personOrders.enabled, pilotOf, identity: clientIdentity, livePilots });
     if(req.method==='GET'&&(req.url==='/rts/v1/intent'||req.url.startsWith('/rts/v1/intent?'))){
       const reply=(status,value)=>{const body=JSON.stringify(value);res.writeHead(status,{'content-type':'application/json','cache-control':'no-store','content-length':Buffer.byteLength(body)});res.end(body);};
       if(!brokerRtsReadAuthorized(req))return reply(403,{error:'authorized loopback intent read required'});
