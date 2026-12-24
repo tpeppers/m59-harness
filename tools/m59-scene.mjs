@@ -71,6 +71,7 @@ import { fileURLToPath } from 'node:url';
 import { setProp, sendMsg, relocateCmd, relocateFineCmd, statCmds, karmaCmd,
          isLoopbackHost, adminTarget, dm, split, rejections, returnedObject } from './m59-dm.mjs';
 import { resolveControlUrl } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -508,7 +509,7 @@ export async function brokerRead(tool, args = {}, { ms = 60_000 } = {}) {
   const r = resolveControlUrl();
   if (!r.url) throw new Error(`no broker named: ${r.why}`);
   const res = await fetch(r.url, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-scene') },
     body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call',
                            params: { name: tool, arguments: args } }),
     signal: AbortSignal.timeout(ms),

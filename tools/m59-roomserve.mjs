@@ -30,6 +30,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectRoom, renderPage } from './m59-roomview.mjs';
 import { fleetName, stateFileFor } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -130,7 +131,7 @@ async function whereIs(agent, port) {
                                 params: { name: 'fleet', arguments: {} } });
   return await new Promise(done => {
     const req = http.request({ hostname: '127.0.0.1', port, path: '/', method: 'POST',
-      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...callerHeaders('m59-roomserve') },
       timeout: 8000 }, res => {
       let t = '';
       res.on('data', c => { t += c; });

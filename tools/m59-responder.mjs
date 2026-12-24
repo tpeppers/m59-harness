@@ -25,6 +25,7 @@
 // says something stupid to the person who was talking to it.
 
 import { createDecider, routeDecision, DEFAULT_MODEL } from './m59-respond-core.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // ------------------------------------------------------------------ arguments
 
@@ -60,7 +61,7 @@ let rpcId = 0;
 async function inbox(args) {
   const res = await fetch(BROKER, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...callerHeaders('m59-responder') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call',
                            params: { name: 'inbox', arguments: args } }),
   });

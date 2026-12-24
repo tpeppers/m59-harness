@@ -33,6 +33,7 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const DEFAULT_BROKER = Number(process.env.M59_BROKER_PORT || 8901);
 
@@ -46,7 +47,7 @@ export async function rpc(port, name, args, timeoutMs = 120000) {
   let res;
   try {
     res = await fetch(`http://127.0.0.1:${port}/`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: ctl.signal });
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-patrol') }, body, signal: ctl.signal });
   } finally { clearTimeout(t); }
   const j = await res.json();
   if (j.error) throw new Error(`${name}: ${j.error.message}`);

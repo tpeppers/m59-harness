@@ -22,6 +22,7 @@
 // It holds nothing: one broker `cast` per suspect. Stop it with Ctrl-C.
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const SUSPECT_GRADES = new Set([100, 200]);
 
@@ -71,7 +72,7 @@ if (isMain) {
   const say = (...a) => console.log(new Date().toISOString().slice(11, 19), '[uncurse-desk]', ...a);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const call = async (tool, args, timeoutMs = 60_000) => {
-    const r = await fetch(BROKER, { method: 'POST', headers: { 'content-type': 'application/json' },
+    const r = await fetch(BROKER, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-uncurse-desk') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
       signal: AbortSignal.timeout(timeoutMs) });
     const t = (await r.json())?.result?.content?.[0]?.text;

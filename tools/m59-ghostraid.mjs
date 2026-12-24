@@ -49,6 +49,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { survivalReport, reportMarkdown, GHOST_ROOM, STAGE_ROOM, assignRoles, raidNeeds, chestPlan, isWeaponName } from './m59-ghostraid-lib.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..');
@@ -106,7 +107,7 @@ export function configure(env = process.env) {
 
 async function rpc(name, args = {}, ms = 60_000) {
   const url = new URL('rpc', process.env.M59_CONTROL_URL).href;
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-ghostraid') },
     body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(ms) });
   const j = await r.json();
@@ -901,7 +902,7 @@ async function rehearse(cfg) {
   // 65, and the room was never lit. The placement step mirrors both, with the positions.
   const prodUrl = opt('--prod-control', 'http://127.0.0.1:8901');
   const prodRpc = async (name, args) => {
-    const r = await fetch(new URL('/rpc', prodUrl), { method: 'POST', headers: { 'content-type': 'application/json' },
+    const r = await fetch(new URL('/rpc', prodUrl), { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-ghostraid') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }), signal: AbortSignal.timeout(60_000) });
     return JSON.parse((await r.json()).result.content[0].text);
   };
@@ -1034,7 +1035,7 @@ const stripJsonc = t => String(t).replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|
 
 async function dumOverlay(cfg, body) {
   const r = await fetch(new URL('/overlay', cfg.dumUrl), body
-    ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(60_000) }
+    ? { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-ghostraid') }, body: JSON.stringify(body), signal: AbortSignal.timeout(60_000) }
     : { signal: AbortSignal.timeout(60_000) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);

@@ -20,6 +20,7 @@
 // the line that would run it again (setJobContext), which is the restart.
 import { resolveControlUrl } from './m59-fleetpath.mjs';
 import { processStartedAt } from './runtime/process-identity.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 let warned = false;
 const say = (onLog, m) => { if (!warned) { warned = true; (onLog ?? console.log)(`[jobs] ${m}`); } };
@@ -27,7 +28,7 @@ const say = (onLog, m) => { if (!warned) { warned = true; (onLog ?? console.log)
 async function tool(name, args, ms = 15_000) {
   const r = resolveControlUrl();
   if (!r.url) throw new Error(r.why ?? 'no broker named');
-  const res = await fetch(r.url, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const res = await fetch(r.url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-jobclient') },
     body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(ms) });
   const d = await res.json();

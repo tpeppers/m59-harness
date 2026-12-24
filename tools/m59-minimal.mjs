@@ -29,6 +29,7 @@
 // character is not a character at level 0, and averaging one in would quietly drag the
 // fleet's number down every time somebody logged in with a client.
 import { killsIn, fleetKills, KILL_WINDOW_MS } from './m59-ledger.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (name, fallback = null) => {
@@ -41,7 +42,7 @@ const PORT = process.env.M59_BROKER_PORT || '8901';
 
 async function call(name, args = {}) {
   const r = await fetch(`http://127.0.0.1:${PORT}/`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-minimal') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

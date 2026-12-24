@@ -30,6 +30,7 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -53,7 +54,7 @@ async function fleetName() {
 
 async function fleetRows() {
   const res = await fetch(`${CONTROL}/mcp`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-fs') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                            params: { name: 'fleet', arguments: {} } }),
   });

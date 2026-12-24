@@ -36,6 +36,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -76,7 +77,7 @@ function postJson(port, payload, timeoutMs) {
     const req = http.request({
       hostname: '127.0.0.1', port, path: '/', method: 'POST',
       headers: { 'content-type': 'application/json',
-                 'content-length': Buffer.byteLength(body), connection: 'close' },
+                 'content-length': Buffer.byteLength(body), connection: 'close', ...callerHeaders('m59-shuttle') },
       agent: false, timeout: timeoutMs,
     }, (res) => {
       let text = ''; res.setEncoding('utf8');

@@ -48,6 +48,7 @@ const LIFETIME = process.argv.includes('--lifetime');
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 const STAMP = join(dirname(fileURLToPath(import.meta.url)), '..', 'substrate', 'overhead-last.json');
 const previous = (() => {
   try { return JSON.parse(readFileSync(STAMP, 'utf8')); } catch { return null; }
@@ -55,7 +56,7 @@ const previous = (() => {
 
 async function call(name, args = {}) {
   const r = await fetch(`http://127.0.0.1:${PORT}/`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-overhead') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

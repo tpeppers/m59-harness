@@ -31,6 +31,7 @@ import { resolveFleet } from './m59-fleetpath.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { foodValue } from './m59-items.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sub = (f) => join(HERE, '..', 'substrate', f);
@@ -151,7 +152,7 @@ function protectFor(character, items = []) {
 
 // ---- read a character's pack (live from the broker, or --pack for offline) ----
 async function livePack(agent) {
-  const res = await fetch('http://127.0.0.1:8901/', { method: 'POST', headers: { 'content-type': 'application/json' },
+  const res = await fetch('http://127.0.0.1:8901/', { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-sellrun') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'inventory', arguments: { agent } } }),
     signal: AbortSignal.timeout(15000) });
   const r = await res.json();
@@ -237,7 +238,7 @@ const rawPack = arg('pack');
 
 // ---- broker plumbing for live execution ----
 const call = async (name, argsObj, ms = 90000) => {
-  const res = await fetch('http://127.0.0.1:8901/', { method: 'POST', headers: { 'content-type': 'application/json' },
+  const res = await fetch('http://127.0.0.1:8901/', { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-sellrun') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: argsObj } }),
     signal: AbortSignal.timeout(ms) });
   const r = await res.json();

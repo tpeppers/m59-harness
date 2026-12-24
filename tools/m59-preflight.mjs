@@ -30,6 +30,7 @@ import { resolveKeeperBand, discoverKeeperStates } from './runtime/keeper-discov
 import { itemClassIndex, resolveItemClass } from './m59-itemclass.mjs';
 import { foodValue } from './m59-items.mjs';
 import { roomGraph } from './m59-secret-travel.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -55,7 +56,7 @@ function brokerFor(fleet) {
   if (!url) throw new Error(`fleet ${fleet}: set M59_CONTROL_URL to that fleet's broker (the default is prod's 8901)`);
   if (fleet !== 'prod' && /:8901\b/.test(url)) throw new Error(`fleet ${fleet} with M59_CONTROL_URL ${url}: that is prod's broker`);
   return async (name, args = {}) => {
-    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(60_000),
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-preflight') }, signal: AbortSignal.timeout(60_000),
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
     const j = await r.json(); const t = j?.result?.content?.[0]?.text;
     if (j?.error || j?.result?.isError) throw new Error(`${name}: ${j?.error?.message ?? t}`);

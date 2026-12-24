@@ -41,6 +41,7 @@ import { exposureAt } from './m59-safespots.mjs';
 import { wedgesIn } from './m59-wedges.mjs';
 import { movementMapFile } from './m59-map-path.mjs';
 import { dm, resolve, roomObject, relocateCmd, isLoopbackHost, adminTarget } from './m59-dm.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BOOK = HERE + '/../substrate/walktrials.json';
@@ -54,7 +55,7 @@ export const agentFor = n => AGENTS[n] ?? n;
 export async function broker(name, args, { port = Number(process.env.M59_BROKER_PORT || 8961) } = {}) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...callerHeaders('m59-walktrial') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
       signal: AbortSignal.timeout(180000),
     });

@@ -24,6 +24,7 @@
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { intelStateFor } from './m59-intel.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // The operator's file if there is one, and the committed example if there is not — so a
 // fresh clone runs against names that belong to nobody rather than failing to start.
@@ -42,7 +43,7 @@ let _id = 0;
 async function call(name, args = {}) {
   const r = await fetch(BROKER_URL, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...callerHeaders('m59-goap') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++_id, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

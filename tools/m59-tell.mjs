@@ -27,6 +27,7 @@
 // back door into the chat system — it is the ordinary `say` tool with `type: tell`,
 // which any agent driving that character could call.
 import { readFileSync } from 'node:fs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const PORT = Number(process.env.M59_BROKER_PORT || 8961);
 
@@ -34,7 +35,7 @@ export async function tell(to, text, { as = 'arena1', port = PORT, type = 'tell'
   const body = { jsonrpc: '2.0', id: 1, method: 'tools/call',
                  params: { name: 'say', arguments: { agent: as, type, to, text } } };
   const r = await fetch(`http://127.0.0.1:${port}/`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...callerHeaders('m59-tell') },
     body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
   });
   if (!r.ok) return { ok: false, why: `broker answered ${r.status}` };

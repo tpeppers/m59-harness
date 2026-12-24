@@ -16,7 +16,7 @@
 //
 // GOODS LISTED ONLY AFTER THEIR NAME IS SAID (2026-11-19). Tova lists entroot berries only once a customer says
 // "entroot berries" (mrbart.kod); asked straight, her shelf has no such row and this errand failed "has no row
-// matching". Each lot now says the item name (or `say=<phrase>`; `say=none` never) when the row is missing, reads
+// matching". Each lot now says the item's PLURAL name (pluralOf below; or `say=<phrase>`; `say=none` never) when the row is missing, reads
 // the shelf again, and only then refuses. Every lot is its own shop step, so each reads a fresh listing: a
 // listing is good for ONE purchase (merchants restock instantly; the listed amount is per request).
 //
@@ -40,10 +40,30 @@ import { call as fsCall } from '../m59-fleetscript.mjs';
 
 const RUNS = new Map();   // run signature -> { at, found } shared by every body of one fleet search
 const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// "purple mushroom" matches the counter's "purple mushroom" or "purple mushrooms"; "herbs" matches "herb".
+// "purple mushroom" matches the counter's "purple mushroom" or "purple mushrooms"; "herbs" matches "herb";
+// "entroot berry" and "entroot berries" match each other (a -y stack is -ies on the wire, 2026-12-23).
 export const itemMatch = item => {
-  const base = String(item).trim().replace(/s$/i, '');
-  return new RegExp(`^${esc(base).replace(/\s+/g, '\\s+')}(s|es)?$`, 'i');
+  const name = String(item).trim();
+  const y = name.match(/^(.*[^aeiou])(?:y|ies)$/i);
+  const body = y ? `${esc(y[1]).replace(/\s+/g, '\\s+')}(y|ies)` : `${esc(name.replace(/s$/i, '')).replace(/\s+/g, '\\s+')}(s|es)?`;
+  return new RegExp(`^${body}$`, 'i');
+};
+// THE SPOKEN TRIGGER IS THE PLURAL (2026-12-23). A merchant registers a stacked good's trigger from its
+// GetName, which answers vrName_plural whenever the count is not 1 (numbitem.kod:150-163), and the match
+// is case-insensitive substring containment of the whole trigger (FuzzyBufferContain, ccode.c:886-895).
+// So saying "entroot berry" never contains "entroot berries" and Tova lists nothing; the plural does.
+// Irregulars the harness has met are listed; a name already plural is left alone.
+const IRREGULAR = { tooth: 'teeth' };
+export const pluralOf = item => {
+  const name = String(item).trim();
+  const last = name.match(/(\S+)$/)?.[1] ?? '';
+  const lower = last.toLowerCase();
+  const head = name.slice(0, name.length - last.length);
+  if (IRREGULAR[lower]) return head + IRREGULAR[lower];
+  if (Object.values(IRREGULAR).includes(lower) || /[^s]s$/i.test(last)) return name;
+  if (/[^aeiou]y$/i.test(last)) return `${name.slice(0, -1)}ies`;
+  if (/(s|x|z|ch|sh)$/i.test(last)) return `${name}es`;
+  return `${name}s`;
 };
 const countIn = (inv, rx) => (inv?.items ?? []).filter(i => rx.test(String(i.name ?? '').trim()))
   .reduce((n, i) => n + (Number(i.amount) || 1), 0);
@@ -74,7 +94,7 @@ export const script = {
     camp: { type: 'room', default: 0, describe: 'camp: which of his rooms to wait in (0: the first in the search order)' },
     waitMin: { type: 'number', default: 120, min: 5, max: 1440, describe: 'how long to look for a wanderer before giving up' },
     back: { type: 'room', default: 0, describe: 'where to walk afterwards (0: stay at the counter)' },
-    say: { type: 'string', default: '', describe: 'said to the seller when the item is not on the shelf, then the shelf is read again (some goods are listed only after their name is said, like the entroot berries Tova sells). Empty: the item name; none: never' },
+    say: { type: 'string', default: '', describe: 'said to the seller when the item is not on the shelf, then the shelf is read again (some goods are listed only after their name is said, like the entroot berries Tova sells). Empty: the item name in the plural (the trigger is the plural name for a stack); none: never' },
   },
 
   async steps(p) {
@@ -113,8 +133,8 @@ export const script = {
       const rx = itemMatch(item);
       let before = null;
       steps.push(verify(async ({ call }) => { before = countIn(await call('inventory', { agent }, 60_000), rx); return true; }, 'count before'));
-      // Said only when a lot finds no row: entroot at Tova's is listed only after "entroot berries" is said (2026-11-19).
-      const say = String(p.say ?? '').trim().toLowerCase() === 'none' ? null : (String(p.say ?? '').trim() || String(item));
+      // Said only when a lot finds no row: entroot at Tova's is listed only after "entroot berries" is said (2026-11-19) -- the PLURAL, never "entroot berry" (2026-12-23).
+      const say = String(p.say ?? '').trim().toLowerCase() === 'none' ? null : (String(p.say ?? '').trim() || pluralOf(item));
       for (let left = n; left > 0; left -= 50) steps.push(shop(seller, [{ match: rx, amount: Math.min(50, left) }], { optional: true, ...(say ? { say } : {}) }));
       steps.push(verify(async ({ call }) => {
         const after = countIn(await call('inventory', { agent }, 60_000), rx);

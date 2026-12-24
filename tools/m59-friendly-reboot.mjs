@@ -39,6 +39,7 @@
 // brings everybody back, and stopping it turns a 45-second gap into a manual recovery.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { restartKeepers } from './m59-war-restart.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const args = process.argv.slice(2);
 const has = (flag) => args.includes(flag);
@@ -62,7 +63,7 @@ const rpc = async (name, params, ms = 30_000) => {
     // already given up on — which is what made the first live run of this tool report
     // `unknown` for eleven of twenty-one characters against a broker that was recovering.
     method: 'POST', headers: { 'content-type': 'application/json',
-                               'x-m59-deadline-ms': String(Math.max(250, Math.round(ms))) },
+                               'x-m59-deadline-ms': String(Math.max(250, Math.round(ms))), ...callerHeaders('m59-friendly-reboot') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                            params: { name, arguments: params } }),
     signal: AbortSignal.timeout(ms),

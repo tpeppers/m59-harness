@@ -46,13 +46,14 @@
 // by the runner ten minutes later, which is the right cadence for exactly that door.
 import { walk, learn, act, verify } from '../m59-fleetscript.mjs';
 import { drawViaConcierge } from '../m59-inventory.mjs';
+import { callerHeaders } from '../m59-caller.mjs';
 
 const CONTROL = process.env.M59_CONTROL_URL || 'http://127.0.0.1:8901';
 const TEMPLE = 802, TEACHER = 'Priestess Zuxana';
 const ZUXANA_SPELLS = ['darkness', 'detect good', 'cloak'];
 
 async function read(tool, args) {
-  const r = await fetch(`${CONTROL}/`, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(`${CONTROL}/`, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('qor-disciple') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
     signal: AbortSignal.timeout(45_000) });
   return JSON.parse((await r.json())?.result?.content?.[0]?.text ?? 'null');

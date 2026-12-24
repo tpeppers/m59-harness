@@ -40,6 +40,7 @@ import { checkItemName, weighItem } from './m59-items.mjs';
 import { practiceOnce } from './m59-practice-once.mjs';
 import { eatTo, buyByName } from './m59-inventory.mjs';
 import { serviceReplyText, humanMark, chaliceStoreFor } from './m59-chalice.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 export const HALL = 714, INN = 106;
 // THE DESKERS' FOOD WHEN THE CHESTS HAVE NONE (operator, 2026-09-28: "Buy at the inn"). Pritchett keeps
@@ -966,7 +967,7 @@ if (isMain) {
   const call = async (name, args, ms = 60_000) => {
     if (name === 'hall_post') {
       if (brokerHasHallPost == null) {
-        const l = await (await fetch(BROKER.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json' },
+        const l = await (await fetch(BROKER.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-vault-desk') },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) })).json().catch(() => null);
         brokerHasHallPost = !!l?.result?.tools?.some(t => t.name === 'hall_post');
       }
@@ -975,7 +976,7 @@ if (isMain) {
         return r?.result ?? r;
       }
     }
-    const r = await fetch(BROKER.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json' },
+    const r = await fetch(BROKER.replace(/\/?$/, '/'), { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-vault-desk') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
       signal: AbortSignal.timeout(ms) });
     const j = await r.json();

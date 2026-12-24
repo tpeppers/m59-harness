@@ -75,6 +75,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { readKeptText } from './runtime/kept-text.mjs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 export const BANK_DIR = process.env.M59_BANK_DIR || here('../substrate/banks');
@@ -376,7 +377,7 @@ async function agentMapFromBroker() {
   const port = process.env.M59_BROKER_PORT || 8901;
   try {
     const r = await fetch(`http://127.0.0.1:${port}/`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-bank') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name: 'fleet', arguments: {} } }),
     });

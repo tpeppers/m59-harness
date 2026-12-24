@@ -66,6 +66,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as dm from './m59-dm.mjs';
 import { CHAR_NAME_RE, checkCharacterName } from './m59-newchar.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // ------------------------------------------------------------------ the spec
 //
@@ -195,7 +196,7 @@ async function rpc(port, name, args, timeoutMs = 180000) {
   let res;
   try {
     res = await fetch(`http://127.0.0.1:${port}/`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: ctl.signal });
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-testbed') }, body, signal: ctl.signal });
   } finally { clearTimeout(t); }
   const j = await res.json();
   if (j.error) throw new Error(`${name}: ${j.error.message}`);

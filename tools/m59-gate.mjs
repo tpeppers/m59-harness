@@ -55,6 +55,7 @@ import { resolveFleet, resolveControlUrl } from './m59-fleetpath.mjs';
 import { GateSession, GateKeeper, peerPolicy, mayUse, mayPlay, pilotRow, readPeers, findPeer, writePeers, listenAddress, checkProxy, checkClientFolder,
          parseLogin, ALL_SERVICES, KEY_DAYS } from './m59-gate-friend.mjs';
 import { createGuideRelay } from './m59-guide-relay.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = 'm59-gate/1';
@@ -215,7 +216,7 @@ function rosterEntry(stateFile, name) {
 async function brokerCall(name, args, ms = 15_000) {
   const { url, why } = resolveControlUrl();
   if (!url) throw new Error(why);
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-gate') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(ms) });
   const j = await r.json();

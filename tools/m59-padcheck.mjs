@@ -30,6 +30,7 @@ import { fleetName, stateFileFor } from './m59-fleetpath.mjs';
 import { loadBook } from './m59-abilities.mjs';
 import { isLoopbackHost, adminTarget } from './m59-dm.mjs';
 import { resolveControlUrl } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // ------------------------------------------------------------------ what a pad says it needs
 //
@@ -513,7 +514,7 @@ export function worldReader({ url = null, timeoutMs = 30_000, fetchImpl = fetch 
       target = r.url;
     }
     const res = await fetchImpl(target, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-padcheck') },
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call',
                              params: { name: tool, arguments: args } }),
       signal: AbortSignal.timeout(timeoutMs),

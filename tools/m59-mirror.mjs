@@ -57,6 +57,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHEET_DIR } from './m59-sheet.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..');
@@ -351,7 +352,7 @@ async function rpc(brokerUrl, name, args = {}, ms = 30000) {
   const t = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(brokerUrl, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-mirror') }, signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

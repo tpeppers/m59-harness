@@ -66,7 +66,7 @@ export const agentFor = name => AGENTS[name] ?? name;
 export async function broker(name, args, { port = Number(process.env.M59_BROKER_PORT || 8961) } = {}) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...callerHeaders('m59-provewall') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
       signal: AbortSignal.timeout(60000),
@@ -145,6 +145,7 @@ export async function vitalsOf(name) {
 // shared module's `isEnemySwing`, which spans both halves and is the same parser every other
 // tool in the repo reads fights with. See tools/m59-combatlog.mjs.
 import { isEnemySwing } from './m59-combatlog.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 export const isIncomingSwing = text => isEnemySwing(text);
 
 export async function recordingTail(agent, { limit = 400 } = {}) {

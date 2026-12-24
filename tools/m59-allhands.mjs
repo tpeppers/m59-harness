@@ -46,6 +46,7 @@ import { readFileSync } from 'node:fs';
 import { foodValue } from './m59-items.mjs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { callerHeaders } from './m59-caller.mjs';
 
 const PORT = process.env.M59_BROKER_PORT || '8901';
 const RPC = `http://127.0.0.1:${PORT}/`;
@@ -79,7 +80,7 @@ async function call(name, args = {}, ms = 300000) {
   const t = setTimeout(() => c.abort(), ms);
   try {
     const r = await fetch(RPC, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-allhands') }, signal: c.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }),
     });
     const j = await r.json();

@@ -1,8 +1,9 @@
 // Shared protocol client for human-operated FleetScratch and the broker chat UX.
 import { validateValue } from './m59-policy-controls.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 export async function controlRpc(brokerUrl, name, args) {
-  const r = await fetch(brokerUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(brokerUrl, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-control-client') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(45000) });
   const j = await r.json();
@@ -31,7 +32,7 @@ export class ControlClient {
   constructor(binding) { this.binding = binding; }
   async request(path, body) {
     const r = await fetch(this.binding.url + path, { cache: 'no-store',
-      ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-control-client') }, body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(60000) });
     const value = await r.json();
     if (!r.ok || value.error) throw new Error(value.error ?? `HTTP ${r.status}`);

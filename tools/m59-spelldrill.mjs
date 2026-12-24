@@ -56,6 +56,7 @@
 //   M59_RUNLOCK_DIR=/c/code/m59-lab/prod-deploy/substrate node tools/m59-spelldrill.mjs ...
 import process from 'node:process';
 import { takeAgentLocks } from './m59-runlock.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (n, d = null) => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
@@ -94,7 +95,7 @@ async function call(name, args = {}, ms = 60_000) {
   for (let i = 0; i < retries; i++) {
     try {
       const r = await fetch(BROKER, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
+        method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-spelldrill') },
         body: JSON.stringify({ jsonrpc: '2.0', id: ++seq, method: 'tools/call',
                                params: { name, arguments: args } }),
         signal: AbortSignal.timeout(ms),

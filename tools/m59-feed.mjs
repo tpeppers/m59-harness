@@ -35,6 +35,7 @@ import { fileURLToPath } from 'node:url';
 // blue, red and purple mushrooms are not food. isFood agrees; the fleet's pack contents
 // did not.
 import { foodValue as items_foodValue } from './m59-items.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const arg = (n, d = null) => {
   const i = process.argv.indexOf('--' + n);
@@ -56,7 +57,7 @@ const TRAVEL_TRIES = Number(arg('travel-tries', 8));
 let id = 0;
 async function call(name, args = {}) {
   const r = await fetch(RPC, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-feed') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

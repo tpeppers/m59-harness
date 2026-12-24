@@ -48,6 +48,7 @@ import * as webui from './m59-webui.mjs';
 import { movementMapFile } from './m59-map-path.mjs';
 import { loadMap, movementMapReadiness } from './m59-map.mjs';
 import { checkServiceArgs, serviceUsage } from './m59-service-args.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -752,7 +753,7 @@ async function cmdStatus() {
   let inGame = null, stalled = 0, agents = h.sessions?.length ?? 0, orphans = [];
   try {
     const j = await fetchJson(`http://127.0.0.1:${HTTP_PORT}/`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, timeoutMs: 20000,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-service') }, timeoutMs: 20000,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name: 'fleet', arguments: {} } }) });
     const f = JSON.parse(j.result.content[0].text);

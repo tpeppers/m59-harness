@@ -60,6 +60,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as dm from './m59-dm.mjs';
 import { refuseUnlessLocal, brokerHostOf, sessionHostsOf } from './m59-mirror.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..');
@@ -70,7 +71,7 @@ const now = () => new Date().toISOString().slice(11, 19);
 let SEQ = 0;
 function makeRpc(url) {
   return (name, args = {}, ms = 45000) =>
-    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-simulate') },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++SEQ, method: 'tools/call', params: { name, arguments: args } }),
       signal: AbortSignal.timeout(ms) })
       .then(r => r.json())

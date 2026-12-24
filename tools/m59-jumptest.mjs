@@ -37,6 +37,7 @@ import {
   readVerifiedKeeperState,
   resolveKeeperBand,
 } from './runtime/keeper-discovery.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -97,7 +98,7 @@ function call(name, args = {}, ms = 60000) {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
   return new Promise(done => {
     const req = http.request({ hostname: '127.0.0.1', port: PORT, path: '/', method: 'POST',
-      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), connection: 'close' },
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), connection: 'close', ...callerHeaders('m59-jumptest') },
       agent: false, timeout: ms }, res => {
       let t = ''; res.setEncoding('utf8');
       res.on('data', c => { t += c; });

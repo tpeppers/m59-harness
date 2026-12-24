@@ -42,6 +42,7 @@
 import http from 'node:http';
 import process from 'node:process';
 import { verifyGrant, toolAllowed } from './m59-handoff.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (n, d = null) => { const i = argv.indexOf(n); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
@@ -126,7 +127,7 @@ function brokerTool(name, args) {
                                 params: { name, arguments: args } });
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: BROKER, method: 'POST', path: '/',
-      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...callerHeaders('m59-lend') } },
       (res) => { let d = ''; res.setEncoding('utf8');
         res.on('data', c => (d += c));
         res.on('end', () => { try { resolve(JSON.parse(JSON.parse(d).result.content[0].text)); }
@@ -140,7 +141,7 @@ function brokerTool(name, args) {
 function forward(body) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: BROKER, method: 'POST', path: '/',
-      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...callerHeaders('m59-lend') } },
       (res) => { let d = ''; res.setEncoding('utf8');
         res.on('data', c => (d += c));
         res.on('end', () => resolve({ status: res.statusCode, body: d })); });

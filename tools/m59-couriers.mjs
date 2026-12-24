@@ -24,6 +24,7 @@
 import { fleetScript, holdKeeper } from './m59-fleetscript.mjs';
 import { loadFleetScripts, runNamed } from './m59-fleetlib.mjs';
 import { takeRunLock } from './m59-runlock.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 // No `= null` default: a default parameter fires on an explicitly passed `undefined`, which is
@@ -51,7 +52,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 async function call(name, args = {}, timeout = 60_000) {
   const r = await fetch(CONTROL, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-couriers') },
     body: JSON.stringify({ jsonrpc: '2.0', id: Math.random(), method: 'tools/call',
                            params: { name, arguments: args } }),
     signal: AbortSignal.timeout(timeout),

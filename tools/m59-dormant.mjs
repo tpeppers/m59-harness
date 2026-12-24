@@ -17,6 +17,7 @@
 //
 // It prints the fleet the broker says it holds, every time: a hold sent to the wrong fleet's broker
 // is a stranger's character kept offline, and that failure is silent.
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const flag = n => argv.includes(n);
@@ -33,7 +34,7 @@ const base = `http://127.0.0.1:${port}`;
 
 async function tool(name, args) {
   const res = await fetch(`${base}/`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-dormant') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     signal: AbortSignal.timeout(60_000),
   });

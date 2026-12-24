@@ -28,6 +28,7 @@ import { pathToFileURL } from 'node:url';
 import { sanitizeOutbound } from './m59-inbox.mjs';
 import { conflictsPath } from './m59-intel.mjs';
 import { rowHumanHeld } from './m59-spectate-route.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // ============================================================================
 // CONFIG
@@ -91,7 +92,7 @@ export async function callTool(name, args = {}, brokerUrl) {
   const url = brokerUrl || `http://127.0.0.1:${DEFAULTS.brokerPort}/`;
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...callerHeaders('m59-ai-director') },
     body: JSON.stringify({ jsonrpc: '2.0', id: ++_id, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

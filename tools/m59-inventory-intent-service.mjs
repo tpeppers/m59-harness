@@ -10,6 +10,7 @@ import {checkedEquip,equipOnce} from './m59-inventory-equip.mjs';
 import {checkedDrop,dropOnce} from './m59-inventory-drop.mjs';
 import {rosterFor} from './m59-devclient.mjs';
 import {estimateItemSellValue} from './m59-item-value.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 const need=(ok,why)=>{if(!ok)throw Error(why);};
 const samePath=(a,b)=>resolve(a).replaceAll('\\','/').toLowerCase()===resolve(b).replaceAll('\\','/').toLowerCase();
 const fresh=(at,now)=>Number.isFinite(at)&&at<=now+1000&&now-at<=6000;
@@ -117,7 +118,7 @@ export async function startService({fleet='prod',dir=INTENT_DIR(),port=8913,brok
     // this socket; it does not reach across and cancel anything, so without this header the
     // broker computes the whole answer and finds nobody waiting. Under load that is the
     // majority of what it does for us. See tools/runtime/deadlines.mjs.
-    const r=await fetch(broker+'/',{method:'POST',headers:{'Content-Type':'application/json','x-m59-deadline-ms':'3500'},
+    const r=await fetch(broker+'/',{method:'POST',headers:{'Content-Type':'application/json','x-m59-deadline-ms':'3500',...callerHeaders('m59-inventory-intent-service')},
       body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(3500)});
     need(r.ok,'broker read failed');const j=await r.json();need(!j.error&&!j.result?.isError,'broker tool failed');
     return JSON.parse(j.result.content.find(c=>c.type==='text').text);

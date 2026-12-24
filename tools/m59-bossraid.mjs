@@ -60,6 +60,7 @@ import { fileURLToPath } from 'node:url';
 import { takeRunLock } from './m59-runlock.mjs';
 import { holdKeeper } from './m59-fleetscript.mjs';
 import { classify, summarise, nextStep } from './m59-simulate.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.join(HERE, '..');
@@ -76,7 +77,7 @@ export const ENCHANT = Object.freeze({
 let SEQ = 0;
 function makeRpc(url) {
   return (name, args = {}, ms = 60_000) =>
-    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-bossraid') },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++SEQ, method: 'tools/call', params: { name, arguments: args } }),
       signal: AbortSignal.timeout(ms) })
       .then(r => r.json())

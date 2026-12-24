@@ -31,6 +31,7 @@ import { findPath, loadMap } from './m59-map.mjs';
 import { takeRunLock } from './m59-runlock.mjs';
 import { fleetName } from './m59-fleetpath.mjs';
 import { fileURLToPath } from 'node:url';
+import { callerHeaders } from './m59-caller.mjs';
 
 const argv = process.argv.slice(2);
 const arg = (n, d = null) => {
@@ -53,7 +54,7 @@ async function call(name, args = {}, ms = 120_000) {
   const t = setTimeout(() => ctl.abort(), ms);
   try {
     const r = await fetch(RPC, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl.signal,
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-reagents') }, signal: ctl.signal,
       body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                              params: { name, arguments: args } }),
     });

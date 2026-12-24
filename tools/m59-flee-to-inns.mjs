@@ -43,6 +43,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fleetName, stateFileFor } from './m59-fleetpath.mjs';
+import { callerHeaders } from './m59-caller.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -94,7 +95,7 @@ const stamp = () => `${new Date().toISOString().slice(11, 19)} +${String(Math.ro
 const say = m => { const line = `${stamp()} ${m}`; console.log(line); try { appendFileSync(LOG, line + '\n'); } catch {} };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function call(name, args = {}, ms = 60_000) {
-  const r = await fetch(CONTROL, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const r = await fetch(CONTROL, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-flee-to-inns') },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }), signal: AbortSignal.timeout(ms) });
   const t = (await r.json())?.result?.content?.[0]?.text ?? '';
   try { return JSON.parse(t); } catch { return { text: t }; }

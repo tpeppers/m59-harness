@@ -45,6 +45,7 @@
 //     account so the donor can still re-arm itself when its own armour breaks.
 //
 // Read-only until --apply. Never calls `leave`, never starts or stops a broker.
+import { callerHeaders } from './m59-caller.mjs';
 const PORT = Number(argOf('port', 8901));
 const URL = `http://127.0.0.1:${PORT}/`;
 const APPLY = has('apply');
@@ -69,7 +70,7 @@ let id = 0;
 async function call(name, args = {}, timeoutMs = 120000) {
   const ctl = AbortSignal.timeout(timeoutMs);
   const r = await fetch(URL, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, signal: ctl,
+    method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-treasury') }, signal: ctl,
     body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
                            params: { name, arguments: args } }),
   });

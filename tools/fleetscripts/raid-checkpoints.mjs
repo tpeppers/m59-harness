@@ -16,6 +16,7 @@
 // establish either way. All three of those facts have to be expressible or the abstraction
 // is lying.
 import { checkpoint, chain, reach, runUntil, survey, report } from '../m59-checkpoint.mjs';
+import { callerHeaders } from '../m59-caller.mjs';
 
 const rpc = async (name, args = {}, ms = 60_000) => {
   const port = process.env.M59_BROKER_PORT ?? 8971;
@@ -23,7 +24,7 @@ const rpc = async (name, args = {}, ms = 60_000) => {
   const t = setTimeout(() => ac.abort(), ms);
   try {
     const res = await fetch(`http://127.0.0.1:${port}/rpc`, {
-      method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/json' },
+      method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/json', ...callerHeaders('raid-checkpoints') },
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call',
                              params: { name, arguments: args } }),
     });

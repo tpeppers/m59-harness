@@ -64,6 +64,7 @@
 // WRONG, because this is the arithmetic the server actually performs.
 
 import { readFileSync } from 'node:fs';
+import { callerHeaders } from './m59-caller.mjs';
 
 // ---------------------------------------------------------------- the pure half
 
@@ -253,7 +254,7 @@ if (isMain) {
   const RPC = process.env.M59_CONTROL_URL || 'http://127.0.0.1:8901/';
   const call = async (name, args) => {
     const r = await fetch(RPC, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-nodecheck') },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
                              params: { name, arguments: args } }),
       signal: AbortSignal.timeout(60_000),
