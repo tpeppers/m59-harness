@@ -974,11 +974,14 @@ export class SocialPart {
     try { pvpWindow = recentPvpDeathRooms({ withinMs: pvpWindowMs(this.policy) }).has(Number(room)); } catch {}
     try { grudges = grudge.activeGrudges().length; } catch {}
     const inert = this.inert ? (this.inert.why ?? this.inert.by ?? 'inert') : null;
+    // A faculty claim (a lend borrower, the RTS commander, any bot via autopilot action=claim) writes this.claims and
+    // never sets this.inert, so inert alone lets the keeper speak for a body someone else is speaking for.
+    const socialHeld = this.facultyHeld?.('social') ? (this.facultyOwner?.('social') ?? 'another owner') : null;
     const needs = asker.needs(pol);
     const choice = needs ? chooseWord(npc, needs, { memberOf: asker.memberOf(c.me?.name ?? s.name) }) : null;
     const snap = {
       policy: pol, watching: !asker.canAsk, running: this.running, stopping: this.stopping, parking: this.parking,
-      travelling: false, inert, busy: this.busyStatus?.() || null, frozen: !!(this.frozenUntil && now < this.frozenUntil),
+      travelling: false, inert, socialHeld, busy: this.busyStatus?.() || null, frozen: !!(this.frozenUntil && now < this.frozenUntil),
       combat: !!s.combat?.active, live: !!s.live, self: !!c.self, room, roomNoCombat: roomIsNoCombat(s), npc,
       npcSeen: seen && seen.col != null ? { col: seen.col, row: seen.row } : null,
       me: { col: c.self?.col, row: c.self?.row },

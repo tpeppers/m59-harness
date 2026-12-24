@@ -109,6 +109,7 @@ ok('askVerdict names the first gate that fails', () => {
     [{ watching: true }, /watching a person/],
     [{ running: false }, /not running/], [{ parking: true }, /not running/],
     [{ inert: 'DUM holds work, movement' }, /inert: DUM/],
+    [{ socialHeld: 'lend:g1/a friend' }, /social faculty is held by lend:g1/],
     [{ travelling: true }, /journey/],
     [{ busy: 'buying' }, /busy: buying/], [{ frozen: true }, /frozen/], [{ combat: true }, /combat/],
     [{ live: false }, /not in the world/],
@@ -132,6 +133,7 @@ ok('askVerdict names the first gate that fails', () => {
   assert.match(askVerdict(base({ ...far, policy: { ...DEFAULT_FACTION_ASK, on: true, approach: false } })).why, /approach is off/);
   assert.match(askVerdict(base({ ...far, approachedThisVisit: true })).why, /already walked/);
   assert.match(askVerdict(base({ ...far, movementHeld: 'dum' })).why, /movement is held by dum/);
+  assert.match(askVerdict(base({ ...far, socialHeld: 'rts:commander' })).why, /social faculty is held by rts/);   // before the walk-up, too
   assert.match(askVerdict(base({ ...far, pinned: 'lockdown posture' })).why, /pinned/);
   assert.match(askVerdict(base({ me: { col: 40, row: 8 } })).why, /35 squares away/);
 });
@@ -364,7 +366,10 @@ try {
     s.factionAsker = new FactionAsker({ agent: 'tz', fleet: 'chorefleet', dir: join(dir, 'chore'), intelFile: join(dir, 'chore.jsonl'), policyDir: dir,
       context: ctx, report: () => {} });
     const keeper = { s, policy: { factionAsk: null }, running: true, stopping: false, parking: false, inert: null,
-      busyStatus: () => null, threat: () => ({ landing: 0 }), facultyHeld: () => false, note() {}, progress() {} };
+      busyStatus: () => null, threat: () => ({ landing: 0 }), note() {}, progress() {}, clearSurvivalJam() {} };
+    // the REAL faculty logic, so a claim (which never sets inert) is what the chore sees
+    for (const m of ['facultyOwner', 'facultyHeld', 'claimFaculties', 'releaseFaculties', 'facultyStatus'])
+      keeper[m] = Autopilot.prototype[m].bind(keeper);
     const run = () => Autopilot.prototype.factionAsk.call(keeper, { throttle: false });
     assert.equal(await run(), false);
     assert.deepEqual(said, ['Akardius']);
@@ -383,6 +388,21 @@ try {
     c.rsc.set('r9', 'Morpheus');
     await run();
     assert.match(s.factionAsker.lastVerdict.why, /1 player\(s\) here who are not ours/);
+    // a lend borrower's claim (m59-lend.mjs CONTROL_FACULTIES) holds social without setting inert: the keeper is silent
+    c.room.objects.delete(9);
+    const claimed = keeper.claimFaculties({ faculties: ['work', 'movement', 'economy', 'social'], by: 'lend:g1/a friend' });
+    assert.deepEqual(claimed.granted, ['work', 'movement', 'economy', 'social']);
+    assert.equal(keeper.inert, null);
+    const before = said.length, walksBefore = walks.length;
+    assert.equal(await run(), false);
+    assert.equal(said.length, before, 'no word said while another owner holds social');
+    assert.match(s.factionAsker.lastVerdict.why, /social faculty is held by lend:g1\/a friend/);
+    c.self = { col: 20, row: 8 }; s.factionAsker.lastWordAt = { town: 0, liege: 0 };
+    assert.equal(await run(), false); assert.equal(walks.length, walksBefore, 'no walk-up while another owner holds social');
+    assert.match(s.factionAsker.lastVerdict.why, /social faculty is held by/);
+    keeper.releaseFaculties({ faculties: null });
+    await run();
+    assert.doesNotMatch(s.factionAsker.lastVerdict.why ?? '', /social faculty/);
     n++;
   })();
 } finally { rmSync(dir, { recursive: true, force: true }); }

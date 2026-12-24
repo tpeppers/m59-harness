@@ -269,6 +269,7 @@ export function askVerdict(snap) {
   if (!snap.running || snap.stopping || snap.parking) return no('the keeper is not running its own passes');
   if (snap.travelling) return no('on a journey — a journey holds the body (phase 1 asks only at stops)');
   if (snap.inert) return no(`inert: ${snap.inert} — somebody else holds this body`);
+  if (snap.socialHeld) return no(`the social faculty is held by ${snap.socialHeld} — this keeper never speaks for them`);
   if (snap.busy) return no(`busy: ${snap.busy}`);
   if (snap.frozen) return no('frozen');
   if (snap.combat) return no('in combat');

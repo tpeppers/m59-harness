@@ -264,8 +264,10 @@ every keeper pairs each word with its reply off the event stream.
   `autopilot action=status` reports `faction_ask {effective, source, last, why_not}`;
   `node tools/m59-faction-ask.mjs --fleet prod` prints the effective policy, what is still worth
   asking at each NPC, and the last day's outcomes.
-- **DUM UNITS DO NOT ASK.** DUM claims social, so the keeper is inert on them; they still record
-  what they overhear. A word said through the keeper's `/action say` (a fleetscript, the broker's
+- **A BODY WHOSE SOCIAL FACULTY SOMEONE ELSE HOLDS DOES NOT ASK.** A faculty claim (a lend
+  borrower, the RTS commander, any bot through `autopilot action=claim`) writes the claim and never
+  sets `inert`, so the chore checks `facultyHeld('social')` as well as `inert`, before both the word
+  and the walk-up; such a body still records what it overhears. A word said through the keeper's `/action say` (a fleetscript, the broker's
   `say`) that is a court word near its NPC is attributed as `via: fleetscript`. Phase 2, not built:
   census steps in the faction-shield fleetscripts, a `faction_ask_now` action for DUM, and a word at
   a journey hop boundary (`in_transit`, movement code, `#movement`).
