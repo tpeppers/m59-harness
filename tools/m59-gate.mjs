@@ -231,7 +231,7 @@ async function cancelOrder(agent) {
   const file = (await (await fetch(base + 'health', { signal })).json())?.person_orders?.token_file;
   if (!file) return;
   await fetch(base + 'orders/v1/cancel', { method: 'POST', signal, body: JSON.stringify({ agent }),
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${readFileSync(file, 'utf8').trim()}` } });
+    headers: { 'content-type': 'application/json', ...callerHeaders('m59-gate'), authorization: `Bearer ${readFileSync(file, 'utf8').trim()}` } });
 }
 
 const MAX_HANDSHAKES = 8, MAX_WAITING_LOGINS = 2;

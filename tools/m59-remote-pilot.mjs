@@ -235,7 +235,7 @@ export async function carryOrders({ broker, agent, account, dir, held, fetchImpl
   const relay = createGuideRelay({ dir, account, log: say, send: async f => {
     if (f.pid) last = f.pid;
     if (!last) return { ok: false };                              // no client yet, so nothing to carry
-    const r = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(4000),
+    const r = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-remote-pilot') }, signal: AbortSignal.timeout(4000),
       body: JSON.stringify({ agent, lease_id: held.leaseId, pid: remotePid(last, slot), age_ms: f.age_ms, text: f.text }) });
     const j = await r.json().catch(() => null);
     // The gateway's own 502 while the broker restarts says nothing about the broker's age.
