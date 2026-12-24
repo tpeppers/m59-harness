@@ -5557,7 +5557,8 @@ async function beginBrokerShutdown(reason = 'shutdown', exitCode = 0) {
     console.error(`[broker] ${reason} shutdown failed: ${error.message}; ownership retained`);
     exitCode = Math.max(exitCode, 1);
     return { ok: false, error };
-  }).finally(() => {
+  }).finally(async () => {
+    await callLog.settle();     // process.exit does not wait for an append under way
     process.exit(exitCode);
   });
   return brokerShutdownPromise;
@@ -23663,7 +23664,7 @@ function exitWhenDrained() {
     clearInterval(t);
     console.error(`[handover] retired broker pid ${process.pid} exiting` +
                   (rpcInFlight > 0 ? ` with ${rpcInFlight} request(s) cut at the drain deadline` : ', drained'));
-    process.exit(0);
+    void callLog.settle().finally(() => process.exit(0));     // it does not wait for an append under way
   }, 250);
 }
 

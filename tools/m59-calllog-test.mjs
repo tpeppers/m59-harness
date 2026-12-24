@@ -2,7 +2,12 @@
 // OFFLINE. THE PER-CALL LOG (m59-calllog.mjs): one redacted, truncated JSONL line per broker call.
 // Pinned: secrets never reach disk at any depth; results are clipped with their full length kept;
 // errors and declines are lines too; lines are buffered and land per UTC day; a failing disk is
-// swallowed and counted, never thrown; M59_CALL_LOG=0 (enabled:false) writes nothing.
+// swallowed and counted, never thrown; M59_CALL_LOG=0 (enabled:false) writes nothing; and a process
+// that exits while an append is under way still leaves every line on the disk.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createCallLog, redactDeep, clipResult, CALL_LOG_FORMAT } from './m59-calllog.mjs';
 
 let failed = 0;
@@ -57,6 +62,40 @@ check(log.stats().written === 3 && log.stats().dropped === 0, 'stats count writt
 log.record({ tool: 'look', args: { agent: 't1' }, ms: 1, out: {}, at: day2 });
 log.flushSync();
 check(((files.get('D\\2026-12-24.jsonl') ?? files.get('D/2026-12-24.jsonl')) ?? '').trim().split('\n').length === 2, 'flushSync writes the buffer');
+
+// --- an exit in a real process, on a real file, while an append is under way
+for (const [how, end] of [['a sudden exit', 'process.exit(0)'], ['an orderly exit', 'await log.settle?.(); process.exit(0)']]) {
+  const dir = mkdtempSync(join(tmpdir(), 'm59-calllog-'));
+  try {
+    const code = `import { createCallLog } from ${JSON.stringify(new URL('./m59-calllog.mjs', import.meta.url).href)};
+      const log = createCallLog({ dir: process.env.CALLS_DIR }); process.on('exit', () => log.flushSync());
+      for (let i = 0; i < 20; i++) log.record({ tool: 'n' + i, args: {} }); void log.flush(); ${end};`;
+    const p = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, CALLS_DIR: dir }, windowsHide: true, encoding: 'utf8' });
+    const got = readdirSync(dir).flatMap(x => readFileSync(join(dir, x), 'utf8').split('\n').filter(Boolean)).map(x => JSON.parse(x).tool);
+    check(p.status === 0 && new Set(got).size === 20 && (how !== 'an orderly exit' || got.length === 20), `${how} during an append: ${new Set(got).size} of 20 lines, ${got.length} written`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+// ... and step by step, with a disk that answers when told to
+{
+  const disk = [], waiting = [], turn = () => new Promise(done => setImmediate(done));
+  const l = createCallLog({ dir: 'D', ...fake, append: (f, text) => new Promise(done => waiting.push(() => { disk.push(text); done(); })),
+    appendSync: (f, text) => disk.push(text) });
+  const all = () => disk.join('').split('\n').filter(Boolean).map(x => JSON.parse(x).tool);
+  l.record({ tool: 'one', args: {}, at: day1 }); l.record({ tool: 'two', args: {}, at: day2 });
+  const f = l.flush(); await turn(); l.record({ tool: 'three', args: {}, at: day2 });
+  l.flushSync();
+  check(all().join() === 'one,two,three', 'flushSync writes the batch whose append has not answered, then the buffer');
+  waiting.shift()(); await f;
+  check(waiting.length === 0 && all().filter(t => t === 'two').length === 1, 'an append not yet begun is not made as well');
+  check(l.stats().written === 3 && l.stats().dropped === 0, 'each line is counted once');
+  l.record({ tool: 'four', args: {}, at: day1 }); void l.flush(); await turn();
+  const t0 = Date.now(); await l.settle(60);
+  check(Date.now() - t0 < 2000, 'settle gives up on a wedged disk');
+  let settled = false; const s = l.settle(5000).then(() => { settled = true; });
+  await turn(); check(!settled, 'settle waits for a running append');
+  waiting.shift()(); await s; const n = all().length; l.flushSync();
+  check(settled && all().length === n, 'after settle nothing is written twice');
+}
 
 // --- a failing disk is swallowed and counted
 const bad = createCallLog({ dir: 'D', ...fake, append: async () => { throw new Error('EIO'); } });

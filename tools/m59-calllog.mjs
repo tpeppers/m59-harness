@@ -18,12 +18,17 @@
 // IT NEVER COSTS A CALL ANYTHING ELSE EITHER. Lines are buffered and appended asynchronously
 // (at most every FLUSH_MS, or sooner past FLUSH_BYTES), flushed synchronously at exit, and every
 // failure is swallowed. M59_CALL_LOG=0 turns it off.
+//
+// A BATCH BEING APPENDED IS STILL OURS until the append has answered: process.exit does not wait for it.
+// An orderly exit awaits settle(); any other exit writes that batch again in flushSync, because a line
+// written twice is better than a line lost.
 import { appendFile, mkdir } from 'node:fs/promises';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const CALL_LOG_FORMAT = 'm59-call/1';
 const FLUSH_MS = 1_000;
+const SETTLE_MS = 2_000;       // the longest an orderly exit waits for a running append
 const FLUSH_BYTES = 256 * 1024;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;   // a wedged disk must not grow the broker without bound
 
@@ -62,6 +67,7 @@ export function createCallLog({ dir, fleet = '', resultChars = 2000, now = Date.
   enabled = true, append = appendFile, appendSync = appendFileSync, mkdirp = mkdir, mkdirpSync = mkdirSync,
   setTimer = setTimeout } = {}) {
   let buf = new Map();          // file -> lines[]
+  let appending = new Map();    // file -> lines[] whose append has not answered yet
   let bytes = 0, timer = null, flushing = null, dropped = 0, written = 0;
   const live = !!(enabled && dir);
 
@@ -70,23 +76,40 @@ export function createCallLog({ dir, fleet = '', resultChars = 2000, now = Date.
   async function flush() {
     if (flushing) return flushing;
     if (!bytes) return;
-    const batch = buf; buf = new Map(); bytes = 0;
+    const batch = appending = buf; buf = new Map(); bytes = 0;
     flushing = (async () => {
       try {
         await mkdirp(dir, { recursive: true });
-        for (const [file, lines] of batch) { await append(file, lines.join('')); written += lines.length; }
-      } catch { for (const lines of batch.values()) dropped += lines.length; }
+        for (const [file, lines] of batch) {
+          await append(file, lines.join(''));
+          if (batch.delete(file)) written += lines.length;     // false: flushSync wrote it meanwhile
+        }
+      } catch { for (const lines of batch.values()) dropped += lines.length; batch.clear(); }
     })().finally(() => { flushing = null; });
     return flushing;
   }
 
-  function flushSync() {
-    if (!bytes) return;
-    const batch = buf; buf = new Map(); bytes = 0;
+  function writeSync(batch) {
+    if (!batch.size) return;
     try {
       mkdirpSync(dir, { recursive: true });
-      for (const [file, lines] of batch) { appendSync(file, lines.join('')); written += lines.length; }
-    } catch { for (const lines of batch.values()) dropped += lines.length; }
+      for (const [file, lines] of batch) { appendSync(file, lines.join('')); batch.delete(file); written += lines.length; }
+    } catch { for (const lines of batch.values()) dropped += lines.length; batch.clear(); }
+  }
+
+  /** At exit: the batch whose append has not answered, then the buffer. */
+  function flushSync() {
+    writeSync(appending);
+    const batch = buf; buf = new Map(); bytes = 0;
+    writeSync(batch);
+  }
+
+  /** Before an orderly exit: let a running append finish, but never hold the exit past `ms`. */
+  async function settle(ms = SETTLE_MS) {
+    if (!flushing) return;
+    let t;
+    await Promise.race([flushing, new Promise(done => { t = setTimeout(done, ms); })]);
+    clearTimeout(t);
   }
 
   function schedule() {
@@ -118,5 +141,5 @@ export function createCallLog({ dir, fleet = '', resultChars = 2000, now = Date.
     } catch { dropped++; return null; }
   }
 
-  return { record, flush, flushSync, stats: () => ({ enabled: live, dir: dir ?? null, written, dropped, buffered_bytes: bytes }) };
+  return { record, flush, flushSync, settle, stats: () => ({ enabled: live, dir: dir ?? null, written, dropped, buffered_bytes: bytes }) };
 }
