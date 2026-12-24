@@ -99,6 +99,7 @@ C&C's own drawing or a full fleet over hours.
 | `m59-watch-self-test`, `m59-live-observation-test`, `m59-room3d-test`, `m59-person-orders-test`, `m59-guide-format-test` | one part each |
 | `m59-possession-broker-test` | the broker, with stand-in keepers: 26 characters, one of them hung |
 | `m59-possession-rehearsal-test` | everything but the game and the C++ client; two computers, a bad line and a broker that crashes under a friend; `--long` adds a five-minute cut |
+| `m59-release-coldstart-test` | the other road in: the broker was down. Old release to this one and back by a cold start, after an orderly stop and after a crash; no switch file |
 | `m59-possession-measure` | the numbers above; not a test |
 | `tests/m59/m59_person_orders_e2e_test.mjs` in m59-cnc | the same, with C&C's order companion |
 
