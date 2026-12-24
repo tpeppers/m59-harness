@@ -8,15 +8,21 @@
 // (tools/autopilot/source.mjs) rebuilds the original single-file text for source-shape tests;
 // the `@part` markers are what it splices on.
 //
-// 21 methods: social, static HEALS, activeSelfHealing, tryActiveSelfHeal, healObservedFleetmate,
+// 22 methods: social, static HEALS, activeSelfHealing, tryActiveSelfHeal, healObservedFleetmate,
 //   medic, static DONATION_TAKES, static DONATION_SHEDS, bulkFree, shedForDonation,
 //   acceptDonations, acceptNeededGift, isServicePost, shareSpareReagents, static BUFFS, static
-//   ROOM_ENCHANTS, buffFloorMs, reagentOnHand, rescueToShop, drinkAtPoolOfVigor, kocatanGateRefusal,
+//   ROOM_ENCHANTS, buffFloorMs, reagentOnHand, rescueToShop, drinkAtPoolOfVigor, factionAsk, kocatanGateRefusal,
 //   gateLootCap, kocatanGateVault
 import { allyVerdict } from '../m59-ally.mjs';
 import { withCastRite } from '../m59-castrite.mjs';
 import { sameName } from '../m59-chalice.mjs';
 import { arenaCall } from '../m59-chatter.mjs';
+import { askVerdict, chooseWord, npcForRoom, npcMatches } from '../m59-faction-ask.mjs';
+import * as grudge from '../m59-grudge.mjs';
+import { roomIsNoCombat } from '../m59-hazards.mjs';
+import { recentPvpDeathRooms } from '../m59-pvp-return.mjs';
+import { stationaryTradeActive } from '../m59-stationary-trade.mjs';
+import { pvpWindowMs } from '../m59-survival-edge.mjs';
 import { readFleetHealth } from '../m59-fleet-health.mjs';
 import { unwrapSpeech } from '../m59-inbox.mjs';
 import { claimGift, releaseGift } from '../m59-interest-store.mjs';
@@ -934,6 +940,73 @@ export class SocialPart {
       why: 'free vigor while standing at the spring (operator: "drink from the pool of vigor if in that room")' });
     if (drinks) this.progress(`drank ${drinks} time(s) from the pool of vigor`);
     return drinks > 0;
+  }
+
+  // ASK THE COURT ABOUT FACTION STANDINGS (m59-faction-ask.mjs; docs/m59-economy.md "Faction standings — asking the
+  // court"). Operator, 2026-12-24: whenever someone passes through an inn or a faction leader's room, ask by default, and
+  // keep what is learned in the Factions cache. ONE bare word to one of the seven NPCs who answer, when the body is idle in
+  // that NO_COMBAT room and every gate in askVerdict holds; the reply is paired with the word by session.factionAsker off
+  // the event stream, so this never waits for it. Returns true only when it walked into earshot (the pass ends, as the
+  // pool of vigor does); a word said returns false and the pass carries on. Minutes clock, social faculty: survival is
+  // event-driven on the client and preempts this stage (withBodyStage), and nothing can strike in these rooms.
+  async factionAsk({ throttle = true } = {}) {
+    const s = this.s, c = s?.client, asker = s?.factionAsker;
+    if (!asker || !c) return false;
+    const now = Date.now();
+    // Cheap, and once per pass at most; a bank stop (pass-errand) asks again unthrottled, the rate limits still hold.
+    if (throttle && now - (this._factionAskCheckAt ?? 0) < 2000) return false;
+    this._factionAskCheckAt = now;
+    asker.tick();
+    const pol = asker.policyFor(this.policy?.factionAsk ?? null);
+    const room = s.world?.room?.num ?? c.room?.num ?? null;
+    const npc = npcForRoom(room, { rooms: pol.rooms });
+    // The cheap refusals first; the full snapshot is built only in one of the seven rooms.
+    if (!pol.on || !npc) {
+      asker.lastVerdict = { act: 'none', why: !pol.on ? `faction_ask is off (${pol.source})` : 'not in a room where anyone answers faction questions' };
+      return false;
+    }
+    const nameOf = o => c.rsc?.get?.(o.nameRsc) ?? o.name ?? null;
+    const objects = c.room?.objects ? [...c.room.objects.values()] : [];
+    const seen = objects.find(o => o.id !== c.selfId && npcMatches(npc, nameOf(o)));
+    const strangers = objects.filter(o => o.id !== c.selfId && (o.flags & OF.PLAYER) && !party.isFleetmate(nameOf(o))).length;
+    const v = c.vitals?.() ?? {};
+    let pvpWindow = false, grudges = 0;
+    try { pvpWindow = recentPvpDeathRooms({ withinMs: pvpWindowMs(this.policy) }).has(Number(room)); } catch {}
+    try { grudges = grudge.activeGrudges().length; } catch {}
+    const inert = this.inert ? (this.inert.why ?? this.inert.by ?? 'inert') : null;
+    const needs = asker.needs(pol);
+    const choice = needs ? chooseWord(npc, needs, { memberOf: asker.memberOf(c.me?.name ?? s.name) }) : null;
+    const snap = {
+      policy: pol, watching: !asker.canAsk, running: this.running, stopping: this.stopping, parking: this.parking,
+      travelling: false, inert, busy: this.busyStatus?.() || null, frozen: !!(this.frozenUntil && now < this.frozenUntil),
+      combat: !!s.combat?.active, live: !!s.live, self: !!c.self, room, roomNoCombat: roomIsNoCombat(s), npc,
+      npcSeen: seen && seen.col != null ? { col: seen.col, row: seen.row } : null,
+      me: { col: c.self?.col, row: c.self?.row },
+      castHold: Number(s.pacer?.holdUntil ?? 0) > now, trance: !!s.pacer?.holdAuto,
+      trade: !!c.trade || stationaryTradeActive(s),
+      healthFrac: v.health?.max > 0 ? v.health.value / v.health.max : null, landing: this.threat?.()?.landing ?? 0,
+      pvpWindow, grudges, strangers, movementHeld: this.facultyHeld?.('movement') ? (this.facultyOwner?.('movement') ?? 'another owner') : null,
+      pinned: this.policy?.lockNoCombat ? 'a lockdown posture' : (this.policy?.confineRooms?.length ? 'confined' : null),
+      approachedThisVisit: this._factionAskApproachVisit === asker.visit,
+      rate: choice ? asker.rateCheck(npc, pol) : { ok: true }, choice,
+    };
+    const verdict = askVerdict(snap);
+    asker.lastVerdict = verdict;
+    if (verdict.act === 'approach') {
+      this._factionAskApproachVisit = asker.visit;
+      this.note('walking into earshot to ask about the court', { npc: npc.name, room, target: verdict.target,
+        squared_distance: verdict.squared_distance, why: 'speech to an NPC is dropped beyond squared 50 (holder.kod:604-627)' });
+      await s.walkTo(verdict.target.col, verdict.target.row, { maxSteps: 40, hardCap: 60 }).catch(() => {});
+      return true;
+    }
+    if (verdict.act !== 'say') return false;
+    const r = asker.reserve(npc, verdict.word, pol);
+    if (!r.ok) { asker.lastVerdict = { act: 'none', why: r.why }; return false; }
+    asker.begin({ npc, word: verdict.word, kind: verdict.kind, target: verdict.target, ask_id: r.ask_id, in_earshot: true, pol });
+    try { await s.pacer.submit('say', () => c.say(verdict.word)); }
+    catch (e) { asker.resolve('not_sent'); this.note('faction ask not sent', { why: e.message }); return false; }
+    this.progress?.(`asked ${npc.name} "${verdict.word}"`);
+    return false;
   }
 
   // WOULD THE KO'CATAN GUARD STOP THIS JOURNEY? Null when the route does not cross the East Tower into the jungle (2013 ->

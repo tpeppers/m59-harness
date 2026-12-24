@@ -144,6 +144,8 @@ export class PassErrandPart {
       this.notedEconomyOwner = null;
       // Standing in a bank? Put the takings away before anything can take them.
       await this.bankSurplus().catch(() => {});
+      // A bank stop in Jasper (376) stands beside Yevitan, who answers court rumours (social.mjs factionAsk).
+      if (await this.factionAsk?.({ throttle: false }).catch(() => false)) return HANDLED;
       // Carrying enough that it is worth WALKING to one? Go. See bankRun().
       if (await this.vaultRunIfPassing().catch(() => false)) return HANDLED;
       if (await this.bankRun().catch(() => false)) return HANDLED;

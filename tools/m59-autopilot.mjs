@@ -2450,6 +2450,9 @@ export class Autopilot {
       // LOUD PVP (m59-pvp-callout.mjs): say a line out loud when a hostile player enters our map, from
       // substrate/pvp-callouts.json. Off by default -- silence is the behaviour that was already there.
       pvpLoud: false,
+      // ASK THE COURT (m59-faction-ask.mjs, social.mjs factionAsk): true | false | null. null takes the fleet file
+      // substrate/faction-ask-<fleet>.json, whose default is ON. A key HERE for the same reason as pvpReturnDelayMs.
+      factionAsk: null,
       // TRAIN A TOUCH SPELL BY SWINGING IT — 'acid touch', 'touch of flame', 'holy touch',
       // 'icy fingers', 'zap', or null (inert). On the assigned farm room in farm mode the keeper
       // keeps the hand EMPTY (a wielded weapon suppresses the touch, player.kod:4712-4729) and the
@@ -3833,6 +3836,10 @@ export class Autopilot {
     // THE POOL OF VIGOR (2510): anyone standing beside it below full vigor drinks (social.mjs drinkAtPoolOfVigor).
     if (!stationaryTradeActive(s)&&await withBodyStage(s,'passSharing',()=>this.drinkAtPoolOfVigor()).catch(error => {
       this.note('pool of vigor drink failed', { why: error.message }); return false; })) return;
+    // ASK THE COURT (social.mjs factionAsk): idle beside a rumour NPC or a liege, one bare word about faction standings.
+    // Returns true only when it walked into earshot, which ends the pass as the pool does. Never waits for the answer.
+    if (!stationaryTradeActive(s)&&await withBodyStage(s,'passSharing',()=>this.factionAsk()).catch(error => {
+      this.note('faction ask failed', { why: error.message }); return false; })) return;
     // LOOT EJECTION: the sale pile goes to a station or courier of ours standing here (m59-loot-eject.mjs). Off by default.
     if (!stationaryTradeActive(s)&&await withBodyStage(s,'passSharing',()=>this.ejectLoot()).catch(error => {
       this.note('loot ejection failed', { why: error.message }); return false; })) return;

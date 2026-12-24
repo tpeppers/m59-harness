@@ -51,3 +51,12 @@ What to fight — [`docs/m59-combat.md`](../../docs/m59-combat.md):
   over-level. If a character is losing HP over successive passes, route them to
   a weaker-mob room or an inn — do not raise the ceiling. See
   `docs/GOAP-HANDOFF.md` § "Scaled hunt bands" for the full table.
+
+## A word said in a trance steers it
+
+**THE PACER LETS `say` THROUGH A CAST HOLD** (`CONCENTRATION_SAFE`, `m59-game.mjs`), because for most
+spells speech is harmless. It is not for all of them: speaking during PFLAG_TRANCE posts
+`SomethingSaidDuringTrance` to the trance spell (`user.kod:4077-4090`), and distill, elusion, engrave,
+illform, morph and hunt call `BreakTrance(EVENT_STEER)` and take the spoken word as their TARGET
+(`elusion.kod:138-145`, `distill.kod:330-340`). A keeper chore that speaks on its own initiative
+(`factionAsk`) must check `s.pacer.holdUntil` itself and stay silent while it is in the future.

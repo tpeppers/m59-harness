@@ -63,6 +63,8 @@ import * as watchdog from './m59-watchdog.mjs';
 import './m59-navgeom.mjs';   // installs the height model + lenient fine path onto RoomGeometry
 import { resolveFleet, fleetName as resolvedFleetName, ledgerDirFor } from './m59-fleetpath.mjs';
 import { createSightingsObserver, makeClassifier, TICK_MS as SIGHTINGS_TICK_MS } from './m59-sightings.mjs';
+import { FactionAsker, FACTION_STATUS_DIR } from './m59-faction-ask.mjs';
+import { FactionStatusCache } from './m59-faction-status.mjs';
 import { createWorldObserver } from './m59-worldbook.mjs';
 import { lootPolicyStatus } from './m59-loot-policy-runtime.mjs';
 import { hostileBasis } from './m59-ally.mjs';
@@ -669,6 +671,28 @@ if (process.env.M59_SIGHTINGS !== '0') {
       SIGHTINGS_TICK_MS).unref?.();
   } catch (e) { console.error(`[keeper] ${agent} sightings unavailable: ${e.message}`); }
 }
+
+// ASK THE COURT (tools/m59-faction-ask.mjs): the observing half on every keeper -- an answering NPC's reply is paired
+// with the word one of ours said, or recorded once as overheard -- and the asking half (SocialPart.factionAsk, the
+// keeper's pass preamble) only when this keeper drives its own body: never for a watcher (a person plays it), never for
+// a menagerie host, never with M59_FACTION_ASK=0. Fleet-wide policy: substrate/faction-ask-<fleet>.json.
+try {
+  const statuses = new FactionStatusCache({ dir: FACTION_STATUS_DIR });
+  session.factionAsker = new FactionAsker({
+    agent, fleet: resolvedFleetName(), dir: ledgerDirFor(resolvedFleetName()),
+    canAsk: !WATCHING && !isHostCharacter && process.env.M59_FACTION_ASK !== '0',
+    context: () => {
+      const c = session.client;
+      return { server: c?.host ? `${c.host}:${c.port}` : null, character: c?.me?.name ?? character,
+               room: session.world?.room?.num ?? null, selfId: c?.selfId ?? null };
+    },
+    memberOf: name => statuses.read(name)?.faction ?? null,
+    log: m => console.error(`[keeper] ${agent} ${m}`),
+    report: m => console.error(`[keeper] ${agent} ${m}`),
+  });
+  // Deadlines resolve even while the autopilot is inert or busy: an unanswered word is written down as no_answer.
+  setInterval(() => { try { session.factionAsker?.tick(); } catch {} }, 1000).unref?.();
+} catch (e) { console.error(`[keeper] ${agent} faction asker unavailable: ${e.message}`); }
 
 // THE WORLD BOOK (tools/m59-worldbook.mjs): the NPCs in the room this keeper stands in, and any
 // buy list it opens, written to one file per fleet so every script and the broker's `world` tool
@@ -2860,6 +2884,10 @@ const server = createServer(async (req, res) => {
               return;
             }
             const kind = Number(args.kind ?? 1);
+            // A bare court word said near an NPC who answers it (a fleetscript, the broker's say tool, a bot) is
+            // attributed like the keeper's own ask, so its reply is recorded with who asked and where.
+            if (kind === 1) session.factionAsker?.noteOutgoing?.(text, { npcInRoom: npc =>
+              [...(c.room?.objects?.values?.() ?? [])].some(o => String(c.rsc?.get?.(o.nameRsc) ?? o.name ?? '').toLowerCase().includes(npc.name.toLowerCase())) });
             await session.pacer.submit('say', () => c.say(text, kind));
             const { events } = await c.waitFor({ since, kinds: ['said', 'message'], timeoutMs: 2500 });
             const mine = events.find(e => e.kind === 'said' && e.speaker === c.selfId);
