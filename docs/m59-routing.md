@@ -3153,3 +3153,47 @@ Two changes, `tools/m59-one-way-drop-test.mjs`:
 (`island-walk`, `tools/m59-island-route.mjs`) walks those rooms with admission into the single-
 transit rooms (2502, 2505) and fine guides for the jumps; ordinary keeper travel has neither.
 From the caves, go back to 27 and run `island-walk direction=out`.
+
+## One unavoidable refusal does not erase the rest: the permissive pass relaxes as little as it can
+
+Some rooms let a FEW entrances reach every exit and the rest only a few: which exits you can walk
+to depends on where in the room you are. Ukgoth (599) and the Sentinel (589) are that shape, and
+there the forbidden move happens to be a whole exit, so `substrate/m59-oneway.json` bans it on
+every pass. West Merchant Way (545) is the same shape with the forbidden move a CROSSING: a body
+entering from 554, 544 or 535 lands in a road valley that reaches only those three exits, while the
+south doors to 556 and 546 are on a plateau 1280-1664 units up a face (step limit 384). A body
+that came in from 556 reaches all five, so neither south exit can be banned. The directed bake
+already says all of this (`transitOk(545, 554|544|535, 556|546) === false`).
+
+**Measured 2026-12-24 (Pepe, t2).** The bake also refuses the Den of Shadows door's last crossing
+(568 -> 703; its anchor r6c50 is a door-tile pocket no anchor reaches, though the fleet walks it
+daily), so every journey to 703 fell to the permissive pass, which dropped every refusal at once,
+545's included. 104 -> 703 planned ...554 > 545 > 556 > 557 > 382 > 350 > 568; the walk at the
+plateau face failed, the replan from 545 correctly went west into 535, and the replan from 535
+(permissive again, learned hops dropped) went straight back through 535 > 545 > 556. 233 room
+crossings between 545, 535, 544 and 200 from 19:07 to 21:02, each journey ending "gave up after 25
+hops" or `route_progressing_exits_exhausted` and `keeper:resume_journey` starting it again with an
+empty memory. Zoot hit the same wall on 2026-12-22. `confirmedOneWay` could have kept 545's
+refusal, but its fine flood needs 1.8-4.9 s in a 50x102 room and is capped at 1.5 s, so it never
+confirms there.
+
+**The fix (`_fewerRelaxations`, m59-map.mjs; `tools/m59-545-oneway-test.mjs`).** The permissive
+pass now counts the refusals a route ignores (transit crossings the strict pass refused, and
+blocked hops, which include the first door `exits()` says is not walkable from the body's square)
+and, when the old permissive route ignores two or more, looks for one that ignores fewer within
+the danger search's detour budget (twice the hops plus two), honouring the first-hop list,
+NEVER_ENTER, NO_THROUGH_ROAD, the avoid set (as hard) and any confirmed drop. The refusals it
+chooses are given up as "cross this room toward that door" and handed to the ordinary strict pass,
+so danger and walk cost rank the result as always. A route that ignores one refusal is returned
+exactly as before. The answer carries `relaxed` and `relaxed_instead_of`.
+
+104 -> 703 is now the strict 104 -> 568 route plus the guild door (...554 > 545 > 535 > 536 > 537 >
+547 > 382 > 350 > 568 > 703), and every replan the loop went through takes the same detour. An
+audit of 800 random pairs changed 35, nearly all by refusing a crossing the walked tracks never
+show: 576 > 578 > 568 / 579 / 826 (the fleet goes 576 > 566 > 567 > 568, or by 599 > 589 > 579),
+and 535 > 545 > 556 itself.
+
+Still open: the first-hop `confirmedOneWay` fine flood still costs about 1.5 s on every route
+call from a new square in 545 (the keeper's `loop_stall` rows); `exhaustedHops` is still lost on
+`keeper:resume_journey`; and a pacer `casting_hold` still counts toward
+`exit_candidates_exhausted`.
