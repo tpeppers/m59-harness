@@ -8,7 +8,7 @@
 // (tools/autopilot/source.mjs) rebuilds the original single-file text for source-shape tests;
 // the `@part` markers are what it splices on.
 //
-// 10 methods: isRoomEnchantPost, maintainRoomEnchantPost, roomEnchantAllows, roomEnchant,
+// 11 methods: isRoomEnchantPost, maintainRoomEnchantPost, roomEnchantAllows, postedRoomCasterHere, roomEnchant,
 //   practiceSafeSpot, practiceSessionDue, practiceAtDesk, buffAllies, practiceBuyHere, reagentExact
 import { allyVerdict } from '../m59-ally.mjs';
 import { classifyCast } from '../m59-castoutcomes.mjs';
@@ -76,6 +76,28 @@ export class DeskPracticePart {
   roomEnchantAllows(room, cfg = this.policy?.roomEnchant) {
     const rooms = Array.isArray(cfg?.rooms) ? cfg.rooms.map(Number).filter(Number.isInteger) : [];
     return !rooms.length || rooms.includes(Number(room));
+  }
+
+  // IS THIS BODY A POSTED ROOM CASTER *HERE*? The unarmed exemptions (weaponReserveNow, and
+  // passCombat's UNARMED refusals, farm gear cache and arm-yourself branches) asked only
+  // `roomEnchant.enabled`, so a roster room_enchant {rooms: [153]} left on Loial exempted him
+  // from ever re-arming EVERYWHERE: farming 544 on 2026-12-25 he broke and dropped each mace,
+  // was told "posted as a room caster: holding no weapon is the job", and fought bare-handed at
+  // 1-4 kills an hour against 30-45 armed. A post is a place: outside `roomEnchant.rooms` the
+  // job is whatever the body is doing there. Absent or empty `rooms` means any room (as
+  // roomEnchantAllows), and an unread room keeps the exemption rather than starting an errand
+  // on a guess. ON THE WAY TO THE POST it is still the caster: a journey (live, or suspended
+  // and waiting to resume) whose destination is a post room keeps the exemption, so a caster
+  // walking to 38 does not stop to hunt a weapon or a gear cache en route.
+  postedRoomCasterHere() {
+    const cfg = this.policy?.roomEnchant;
+    if (!cfg?.enabled) return false;
+    const here = this.s?.world?.room?.num;
+    if (here == null) return true;
+    if (this.roomEnchantAllows(here, cfg)) return true;
+    for (const to of [this.travelling?.to, this.suspendedJourney?.to])
+      if (to != null && Number.isInteger(Number(to)) && this.roomEnchantAllows(to, cfg)) return true;
+    return false;
   }
 
   async roomEnchant({ remote = false } = {}) {

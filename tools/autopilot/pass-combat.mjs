@@ -174,7 +174,9 @@ export class PassCombatPart {
     // enchantment up has no business hunting a weapon: it is not going to swing, its whole
     // value is that it does not move, and the survival ladder still belongs to the keeper if
     // something attacks it.
-    if (this.policy.roomEnchant?.enabled && !skills.isArmed(this.s.client)) {
+    // Only IN a room of the post (postedRoomCasterHere): elsewhere it is a body that fights.
+    const postedHere = this.postedRoomCasterHere?.() ?? !!this.policy.roomEnchant?.enabled;
+    if (postedHere && !skills.isArmed(this.s.client)) {
       this.clearRefusal('UNARMED_NO_DONOR');
       this.clearRefusal('UNARMED_NO_ROOM');
       // Said once a minute rather than every pass: it is a standing condition, not an event.
@@ -224,7 +226,7 @@ export class PassCombatPart {
     // isArmed. So a singer holding its lute in a sanctuary was stopped here every pass ("unarmed -- waiting for the
     // weapon it asked for") and the drill below never ran; handed a mace it practised, and the songs were refused.
     // Exempt it exactly like a posted caster: in a sanctuary, holding an instrument, drilling a Jala song it knows.
-    const postedCaster = !!this.policy.roomEnchant?.enabled || (this.sanctuary?.() && jalaSinger(this));
+    const postedCaster = postedHere || (this.sanctuary?.() && jalaSinger(this));
     // A nearby verified spare can replace missing gear without starting a town trip.
     if (!postedCaster && await tryFarmGearCache(this).catch(() => false)) return HANDLED;
     if (!postedCaster && await tryOceanSelfDedication(this).catch(() => false)) return HANDLED;

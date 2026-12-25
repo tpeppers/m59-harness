@@ -13436,9 +13436,11 @@ const TOOLS = [
           'it issues cancels the walk back to the room that does. It had no argument here at all ' +
           'until now, so the only way to set it was to reach into a running keeper' },
       karma: { type: ['string', 'null'], enum: ['evil', 'good', 'neutral', null],
-        description: 'THE KARMA SCHOOL THIS CHARACTER IS PROTECTING (policy.karma): evil kills only ' +
-          'creatures with karma > 0, good only < 0. On its own it narrows what is HUNTED and CLEARED ' +
-          'and nothing else; null clears it' },
+        description: 'THE KARMA SCHOOL THIS CHARACTER IS PROTECTING (policy.karma): good must not let karma ' +
+          'fall, evil must not let it rise. A karma-0 creature is always allowed (the kill is worth 0); otherwise ' +
+          'the server arithmetic (killKarmaChange) at the character\'s current karma decides, and with karma unknown ' +
+          'good takes karma <= 0 and evil >= 0. On its own it narrows what is CLEARED; karma_strict extends it ' +
+          'to pulls, fight-back and the rest; null clears it' },
       town_trips: { type: 'boolean',
         description: 'TOWN TRIPS OF ITS OWN (default true). false: this character never opens a town trip by itself -- ' +
           'no bank, sell, food or restock trip -- and drops one already under way at its next pass, with no hold. ' +
@@ -19215,7 +19217,8 @@ const TOOLS = [
       room: { type: 'number', description: 'ask what THIS room spawns, instead of where a creature is' },
       for_level: { type: 'number', description: 'ask what a character of this level should hunt next' },
       karma: { type: 'string', enum: ['evil', 'good', 'neutral'],
-               description: 'restrict to prey whose death pushes karma this way (Qor: evil, Shal\'ille: good)' },
+               description: 'restrict to prey whose death pushes karma this way (Qor: evil, Shal\'ille: good), ' +
+                 'ranked first, then karma-0 prey, which moves nobody\'s karma; faction soldiers are never listed' },
       max_danger: { type: 'number', description: 'skip rooms that can generate something above this level; normally current max HP plus 50% (1.5 × current max HP)' },
       limit: { type: 'number' },
     } },

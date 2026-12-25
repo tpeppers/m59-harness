@@ -29,6 +29,44 @@ Split out of [`CLAUDE.md`](../CLAUDE.md). The engagement ceiling, the spawn tabl
   broker says so in its reply rather than letting it become a silent no-op, which is the
   failure [`CLAUDE.md`](../CLAUDE.md) exists to keep naming.
 
+## Karma and kills — the server's arithmetic, not a sign test
+
+A kill is an act worth the NEGATIVE of the victim's karma, scored by player.kod
+`CalculateKarmaChangeFromKill` / `CalculateKarmaChangeFromAct`. `killKarmaChange(killer, victim)`
+in `tools/m59-spawns.mjs` mirrors it line for line (hundredths of karma; cites in the comment), and
+every karma gate — `karmaSafe`, the keeper's `karmaForbids` (karma_strict: pulls, fight-back,
+sparing, cooperative, needle, wedge, roomOutranksUs), `capBlockers`, the planner's `farmKarmaOk`,
+`preyFor` — reads it:
+
+- **A karma-0 creature is never refused, for anyone.** The act is worth 0 and the kod returns 0 before
+  anything else. Narthyl worms, the faction soldiers (Duke / Princess / Rebel troops inherit
+  FactionTroop's 0, troop.kod:189 — the spawn index now walks the class chain for viKarma), slimes,
+  yetis, brambles, the Xeochicatl elementals.
+- **With the character's karma known, a kill is refused only when its change is NONZERO in the protected
+  direction**: good (Shal'ille) must not fall, evil (Qor) must not rise, neutral must not move away from
+  0. A same-sign victim weaker than the killer is free (a karma-20 Shal'ille may kill a -10 larva; a
+  karma -20 Qor may kill a +10 fungus beast).
+- **Any nonzero cost counts, however small.** Shal'ille needs karma >= 10 x spell level to cast at all
+  (spell.kod:482), and small costs add up.
+- **Karma unknown** (stat not on the wire yet): the sign rule — good takes <= 0, evil >= 0.
+- **The live server runs the kod AS WRITTEN, BUG INCLUDED.** The monster-kill call (player.kod:4920)
+  drops `bIsMob=TRUE` on a misplaced parenthesis, so monster kills score on the player path: swing 10,
+  divisor 1, about 5x the intended size. Animal's fungus-only stretches and Janice's frogman run fit
+  swing 10; Loial's 2026-12-25 kills in 544 are consistent with it (starting fraction assumed 7.00), not
+  with 6. `KILL_KARMA_AS_RUN` is the default; `KILL_KARMA_AS_INTENDED` is the fixed-server reading. The
+  sign (and zero versus nonzero) never differs between them, only the size. As run, a Frenzy
+  also zeroes monster kills; the gates ignore that (and the newbie/arena exemptions), which only refuses
+  more.
+- **The prey recommenders** (`preyFor`, `scorePrey`) allow karma-0 prey for a school but rank prey that
+  actually moves karma toward it first, and never recommend a faction soldier (`political_troop`).
+
+**FUNGUS BEASTS ARE +10, NOT 0** — in kod (fungbst.kod:59) and on the live server: 316 of Animal's 317
+fungus-only five-minute stretches lowered his karma, and Loial went 7 -> -1 in three hours of 544 larvae
+and fungus beasts (a larva kill RAISES a good character, so only positive fungus explains the fall). A fungus beast costs a karma-7 good character 0.86 a kill, and fungus-only farming settles a
+good character at -10. So a good `karma_strict` character above karma -10 still refuses them on the
+strict paths. Note that the MAIN hunt (`findCreature` in passFarm) does not consult karma at all: a
+creature named in `hunt` is hunted whatever the karma gate says; `karma_strict` governs the other paths.
+
 ## Prey: what is worth fighting, and what is not
 
 - **SOLDIERS ARE NOT SPAWNED BY ROOMS, THEY ARE SUMMONED BY FLAGPOLES — AND A NEUTRAL

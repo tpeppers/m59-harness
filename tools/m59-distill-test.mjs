@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decide, observation, config, farmSource, farmKarmaOk, karmaWant, trainingQuarry, historyGate,
          practiceFor, roomHasCreatures, sameDrill, formatDecision, buySource } from './m59-distill.mjs';
-import { loadSpawns } from './m59-spawns.mjs';
+import { killKarmaChange, loadSpawns } from './m59-spawns.mjs';
 import { loadSourcingData } from './m59-sourcing-lib.mjs';
 import { loadCatalogue, spellCost } from './m59-deskpractice.mjs';
 
@@ -386,12 +386,20 @@ await ok('karma: a Qor character may farm living trees; karma_strict only takes 
   assert.equal(src.best?.creature, 'living tree');
   assert.ok(src.candidates.every(s => s.karma >= 0));
   const strict = obs(row('t1', { health: '75/75', policy: { karma: 'evil', karmaStrict: true } }), { spells: [] });
+  // `obs` reads the body at karma +10, so the planner uses the server's arithmetic against it (as the keeper does):
+  // nothing that would RAISE its karma; a karma-0 creature, or a slightly negative one the same-sign rule makes free
+  // (act +5 for a doer at +10), is fine.
   for (const item of ['herb', 'mushroom', 'entroot berry'])
-    assert.ok(farmSource(spawns, item, strict, config()).candidates.every(s => s.karma > 0), `strict ${item}`);
+    assert.ok(farmSource(spawns, item, strict, config()).candidates.every(s => killKarmaChange(10, s.karma) <= 0),
+              `strict ${item}: nothing that raises karma at +10 (0 is free)`);
+  // With its karma unread, the sign rule.
+  const blind = obs(row('t1', { health: '75/75', policy: { karma: 'evil', karmaStrict: true } }), { spells: [], karma: null });
+  for (const item of ['herb', 'mushroom', 'entroot berry'])
+    assert.ok(farmSource(spawns, item, blind, config()).candidates.every(s => s.karma >= 0), `strict ${item}, karma unread: sign rule`);
   assert.equal(farmKarmaOk(null, 'good'), false, 'unknown karma is not assigned when a direction is protected');
   assert.equal(farmKarmaOk(null, null), true);
   assert.equal(farmKarmaOk(0, 'good'), true);
-  assert.equal(farmKarmaOk(0, 'good', true), false, 'strict refuses a karma-neutral kill too (the keeper would)');
+  assert.equal(farmKarmaOk(0, 'good', true), true, 'strict takes a karma-neutral kill: the act is worth 0 (player.kod CalculateKarmaChangeFromAct)');
 });
 
 await ok('farm safety: smallest creature first, and nothing in the room above the band', () => {

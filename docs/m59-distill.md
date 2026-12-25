@@ -57,8 +57,9 @@ One action per character per pass; the first that applies wins.
 
 **Karma.** A character's protected direction is its policy `karma`, else its schools: Shal'ille is good, Qor is evil.
 A good character is never assigned a positive-karma quarry (no living trees for entroot berries), an evil one never a
-negative one, a `karma_strict` character only what moves its karma the right way (the keeper's own rule), and unknown
-karma is refused whenever a direction is protected.
+negative one, a `karma_strict` character only what does not move its karma the wrong way by the server's arithmetic
+(the keeper's own rule, [combat: karma and kills](m59-combat.md#karma-and-kills--the-servers-arithmetic-not-a-sign-test)),
+a karma-0 creature always, and unknown karma is refused whenever a direction is protected.
 
 **The scheduler.** A road action (learn, hall-draw, farm, buy) needs the character **at home**, unconfined (unless
 `--ignore-confine`) and a free away slot: `--away-limit` (default 1) counts in-scope characters already outside the

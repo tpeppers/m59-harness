@@ -180,13 +180,15 @@ export function karmaWant(o) {
   return good && !evil ? 'good' : evil && !good ? 'evil' : null;
 }
 
-/** May this character kill a creature of this karma for a FARM assignment? A strict character takes only what moves
- *  its karma the right way (the keeper's own karma_strict rule, karmaSafe); otherwise only the wrong direction is out.
- *  Unknown karma is refused whenever a direction is protected: an assignment is a choice, not a fight already on. */
-export function farmKarmaOk(creatureKarma, want, strict = false) {
+/** May this character kill a creature of this karma for a FARM assignment? A strict character takes only what does
+ *  not move its karma the wrong way by the server's arithmetic (the keeper's own karma_strict rule, karmaSafe — pass
+ *  `ownKarma` when it is known); otherwise only the wrong direction is out. A karma-0 creature is always fine: the
+ *  act is worth 0 (player.kod CalculateKarmaChangeFromAct). Unknown karma is refused whenever a direction is
+ *  protected: an assignment is a choice, not a fight already on. */
+export function farmKarmaOk(creatureKarma, want, strict = false, ownKarma = null) {
   if (!want) return true;
   if (creatureKarma == null) return false;
-  if (strict) return karmaSafe(creatureKarma, want);
+  if (strict) return karmaSafe(creatureKarma, want, ownKarma);
   if (want === 'good') return creatureKarma <= 0;
   if (want === 'evil') return creatureKarma >= 0;
   return true;
@@ -261,8 +263,9 @@ export function farmSource(spawns, item, o, c) {
   for (const d of drops) {
     const cr = Object.values(spawns.creatures ?? {}).find(x => x.name === d.creature);
     if (!(num(d.level) > 0)) { refused.push(`${d.creature}: level unknown`); continue; }
+    if (cr?.political_troop === true) { refused.push(`${d.creature} is a faction soldier: a war act, not a farm`); continue; }
     if (d.level > ceiling) { refused.push(`${d.creature} L${d.level} is over the band (${ceiling})`); continue; }
-    if (!farmKarmaOk(d.karma, want, strict)) { refused.push(`${d.creature} (karma ${d.karma}) moves a ${want}${strict ? ' strict' : ''} character's karma the wrong way`); continue; }
+    if (!farmKarmaOk(d.karma, want, strict, o.karma ?? null)) { refused.push(`${d.creature} (karma ${d.karma}) moves a ${want}${strict ? ' strict' : ''} character's karma the wrong way`); continue; }
     for (const room of [...new Set((cr?.sites ?? []).map(s => Number(s.room)))]) {
       if (DEAD_ROOMS.has(room)) continue;
       const reach = roomReachable(room, c);
@@ -273,7 +276,7 @@ export function farmSource(spawns, item, o, c) {
       const others = (spawns.rooms?.[room] ?? []).filter(g => g.huntable !== false);
       const worst = others.reduce((m, g) => Math.max(m, num(g.level) ?? 0), d.level);
       if (worst > ceiling) continue;
-      const strangers = others.filter(g => !farmKarmaOk(g.karma, want, strict)).map(g => g.creature);
+      const strangers = others.filter(g => !farmKarmaOk(g.karma, want, strict, o.karma ?? null)).map(g => g.creature);
       out.push({ item, creature: d.creature, level: d.level, karma: d.karma, per_roll_percent: d.per_roll_percent,
                  room, room_worst: worst, unlisted: listed ? undefined : true,
                  karma_neighbours: strangers.length ? strangers : undefined });
@@ -715,7 +718,8 @@ export function trainingQuarry(spawns, o, c) {
     const hunt = (list ?? []).filter(g => g.huntable !== false);
     const worst = hunt.reduce((m, g) => Math.max(m, num(g.level) ?? 0), 0);
     if (!hunt.length || worst > ceiling) continue;
-    for (const g of hunt) if (num(g.level) > 0 && g.level <= cap && farmKarmaOk(g.karma, want, strict))
+    for (const g of hunt) if (num(g.level) > 0 && g.level <= cap && farmKarmaOk(g.karma, want, strict, o.karma ?? null)
+                              && spawns.creatures?.[String(g.creature).toLowerCase()]?.political_troop !== true)
       out.push({ creature: g.creature, level: g.level, karma: g.karma, room: r, room_worst: worst });
   }
   out.sort((a, b) => b.level - a.level || a.room_worst - b.room_worst || a.room - b.room);

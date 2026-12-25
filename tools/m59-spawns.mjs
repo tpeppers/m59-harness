@@ -268,6 +268,24 @@ export function buildSpawnIndex({ spawnsFile, mapFile, monstersFile, treasureFil
   // ended up with two answers.
   const parentOf = new Map();
   for (const m of mons) if (m.class) parentOf.set(m.class.toLowerCase(), m.parent || '');
+  // KARMA IS INHERITED LIKE ANY OTHER CLASS PROPERTY. DukeTroop, PrincessTroop and
+  // RebelTroop declare no viKarma and get FactionTroop's 0 (troop.kod:189); the Xeochicatl
+  // elementals get 0 and the mummy variants -20. Reading only the class's own line left the
+  // soldiers at null, which every karma gate reads as "unknown" — allowed by the keeper,
+  // refused by the planner — when kod says they are true neutral. Only a DECLARED value
+  // up the chain counts: Monster's own default (monster.kod:225, 0) is not in
+  // monsters.json, and a town NPC is better left unknown than guessed.
+  for (const [cls, meta] of info) {
+    if (meta.karma != null) continue;
+    const seen = new Set([cls]);
+    let up = String(parentOf.get(cls) || '').toLowerCase();
+    while (up && !seen.has(up)) {
+      seen.add(up);
+      const k = info.get(up)?.karma;
+      if (k != null) { meta.karma = k; break; }
+      up = String(parentOf.get(up) || '').toLowerCase();
+    }
+  }
   for (const [cls, meta] of info) {
     meta.political_troop = inheritsClass(parentOf, cls, 'FactionTroop');
     if (!meta.political_troop) continue;
@@ -704,8 +722,10 @@ export function huntingGrounds(spawns, want, { maxDanger = null, limit = 12 } = 
 // KARMA is the third constraint and applies to the schools. A kill is an act worth
 // the NEGATIVE of the victim's karma, so killing something evil pushes you good and
 // vice versa:
-//   want: 'evil'    (Qor)       kill POSITIVE-karma creatures
-//   want: 'good'    (Shal'ille) kill NEGATIVE-karma creatures
+//   want: 'evil'    (Qor)       kill POSITIVE-karma creatures, ranked first; karma-0
+//                               ones are allowed (they cost nothing) but come after,
+//                               because they never move a Qor toward his goal
+//   want: 'good'    (Shal'ille) kill NEGATIVE-karma creatures first, then karma-0
 //   want: 'neutral'             kill karma-0 creatures — no karma moves at all, so
 //                               this is the prey that suits ANY character, and it is
 //                               the only thing that works for a Qor student between
@@ -713,18 +733,21 @@ export function huntingGrounds(spawns, want, { maxDanger = null, limit = 12 } = 
 //                               in the world is far too strong.
 export function preyFor(spawns, level, { want = null, over = 20, limit = 6 } = {}) {
   if (!spawns || !level) return [];
-  const karmaOk = (k) => {
-    if (want === 'evil') return k != null && k > 0;
-    if (want === 'good') return k != null && k < 0;
-    if (want === 'neutral') return k === 0;
-    return true;
-  };
+  // Same rule as karmaSafe (karma 0 is free for everyone); unknown karma is still out,
+  // because a recommendation is a choice, not a fight already on.
+  const karmaOk = (k) => !want || (k != null && karmaSafe(k, want));
+  // `want` asks for PROGRESS as well as safety: prey that actually moves karma toward
+  // the school outranks karma-0 prey that merely leaves it alone.
+  const movesKarma = (k) => (want === 'evil' && k > 0) || (want === 'good' && k < 0);
   // `ceiling` null means "accept any room" — used only by the relaxed second pass.
   const gather = (ceiling) => {
     const out = [];
     for (const c of Object.values(spawns.creatures)) {
       if (c.level == null || c.level <= level || c.level > level + over) continue;
       if (!karmaOk(c.karma)) continue;
+      // Faction soldiers (karma 0 by inheritance) are political: killing one is a war act,
+      // not farming (hunt-books capBlockers refuses them too). Never recommend one.
+      if (c.political_troop === true) continue;
       let rooms = huntingGrounds(spawns, c.name, { maxDanger: ceiling, limit: 20 })
         .filter(r => !r.rejected && r.creature === c.name);
       if (!rooms.length) continue;
@@ -759,8 +782,10 @@ export function preyFor(spawns, level, { want = null, over = 20, limit = 6 } = {
           : {}),
       });
     }
-    // Highest qualifying level first: the fastest advancement still inside the band.
-    return out.sort((a, b) => b.level - a.level).slice(0, limit);
+    // Karma-moving prey first when a school is protected, then highest qualifying level:
+    // the fastest advancement still inside the band.
+    return out.sort((a, b) => movesKarma(b.karma) - movesKarma(a.karma) || b.level - a.level)
+      .slice(0, limit);
   };
 
   const safe = gather(level + over);
@@ -933,20 +958,121 @@ export function farmSourcesFor(spawns, item, { maxLevel = null } = {}) {
   };
 }
 
+// WHAT A KILL DOES TO THE KILLER'S KARMA — the server's arithmetic, not a sign test.
+//
+// Mirrors kod/object/active/holder/nomoveon/battler/player.kod, which is the only
+// authority on this:
+//
+//   CalculateKarmaChangeFromKill (player.kod:6524-6595)
+//     victim karma $                      -> 0
+//     newbie region / arena               -> 0          (not knowable here; ignored)
+//     chaos night (Frenzy) AND NOT bIsMob -> 0          (as run: every monster kill; ignored)
+//     bIsMob AND victim = NEUTRAL (0)     -> 0
+//     swing = KillKarmaSwingMonster (6) if bIsMob, else KillKarmaSwingPlayer (10)
+//     bIsMob, opposite signs, |killer| > |victim| -> swing = KillKarmaSwingNeutral (3)
+//     change = CalculateKarmaChangeFromAct(doer = killer, act = -victim, swing)
+//     bIsMob -> clamp to +/-150
+//
+//   CalculateKarmaChangeFromAct (player.kod:6491-6522)
+//     act = 0                                             -> 0   ("Neutral mobs ... do not change karma")
+//     doer > 0, act > 0, doer > act  (or the mirror < 0)  -> 0   (a good act less good than you costs nothing)
+//     iBase = doer - act
+//     iChange = -((iBase^3)/2500 + 5*iBase)               (kod integer division truncates toward zero)
+//     return iChange / (11 - bound(swing, 1, 10))
+//
+// Inputs are karma in NATURAL units (GetKarma = piKarma/100, truncated); the result is
+// in HUNDREDTHS, which is what AddKarma adds.
+//
+// AS RUN, NOT AS INTENDED. The monster-kill call (player.kod:4920-4925) closes its
+// parentheses one place early, so `#bIsMob=TRUE` becomes an argument of AddKarma, which
+// ignores it: every monster kill is scored on the PLAYER path — swing 10, divisor 1, no
+// neutral swing, no clamp. The live server is consistent with the bug, not the intent:
+// Loial's 2026-12-25 kill order in 544 is consistent with his observed karma (7 6 4 2 0 -1
+// -1) at swing 10 and not at swing 6 (starting fraction assumed 7.00), and Janice's
+// 2026-10-11 frogman run (substrate/karma-run.log) fits swing 10 too. So KILL_KARMA_AS_RUN
+// is the default; KILL_KARMA_AS_INTENDED is the fixed-server reading. Over integer karma the
+// two agree on the sign AND on zero versus nonzero (checked over killer, victim in
+// [-100, 100]): the neutral swing's divisor of 8 is reached only where killer and act share
+// a sign with |killer| > |act|, which CalculateKarmaChangeFromAct already scores 0, and the
+// smallest nonzero change (5) survives a divisor of 5. So karmaSafe gives the same answer
+// under either; only the size differs. A zero-karma victim is free under both (act = 0).
+// As run, a Frenzy (chaos night) also zeroes every monster kill, because `NOT bIsMob` is
+// true on the player path (player.kod:6530); that is not knowable here and is ignored,
+// which only ever refuses more, never less (as do the newbie-region and arena exemptions).
+export const KILL_KARMA_AS_RUN = Object.freeze({ mob: false, swing: 10 });
+export const KILL_KARMA_AS_INTENDED = Object.freeze({ mob: true, swing: 6, neutralSwing: 3 });
+
+export function karmaChangeFromAct(doer, act, swing = 1) {
+  if (doer == null || act == null) return 0;
+  if (act === 0) return 0;
+  if ((doer > 0 && act > 0 && doer > act) || (doer < 0 && act < 0 && doer < act)) return 0;
+  const base = doer - act;
+  const change = -(Math.trunc((base * base * base) / 2500) + 5 * base);
+  const sw = Math.min(10, Math.max(1, swing));
+  return Math.trunc(change / (11 - sw));
+}
+
+export function killKarmaChange(killerKarma, victimKarma, settings = KILL_KARMA_AS_RUN) {
+  if (victimKarma == null) return 0;
+  if (killerKarma == null || killerKarma === '') return null;
+  const killer = Math.trunc(Number(killerKarma));
+  const victim = Number(victimKarma);
+  if (!Number.isFinite(killer) || !Number.isFinite(victim)) return null;
+  const mob = settings?.mob === true;
+  if (mob && victim === 0) return 0;
+  let swing = settings?.swing ?? (mob ? 6 : 10);
+  if (mob && ((killer > 0) !== (victim > 0)) && Math.abs(killer) > Math.abs(victim))
+    swing = settings?.neutralSwing ?? 3;
+  let change = karmaChangeFromAct(killer, -victim, swing);
+  if (mob) change = Math.max(-150, Math.min(150, change));
+  return change + 0;                                  // never -0
+}
+
 // WOULD KILLING THIS MOVE OUR KARMA THE WRONG WAY?
 //
-// A kill is an act worth the NEGATIVE of the victim's karma, so killing something
-// positive pushes you evil and killing something negative pushes you good. `want` is
-// the school being protected, and it reads backwards for exactly that reason.
+// `want` is the direction being protected: 'good' (Shal'ille) must not let karma FALL,
+// 'evil' (Qor) must not let it RISE, 'neutral' must not let it move AWAY from 0.
 //
-// Unknown karma is NOT treated as forbidden. A prohibition invented from missing data
-// would quietly stop a character clearing a room, and the failure would look like
+// 1. A TRUE-NEUTRAL CREATURE (karma 0) IS ALWAYS SAFE, for every character and every
+//    strictness: the act is worth -0 = 0, and CalculateKarmaChangeFromAct returns 0 for
+//    act 0 before it looks at anything else. Narthyl worms, faction soldiers, slimes,
+//    yetis, brambles... (NOT fungus beasts: they are +10 in kod AND on the live server —
+//    see docs/m59-combat.md "Karma and kills".)
+// 2. When the character's own karma is KNOWN (`ownKarma`, natural units), the answer is
+//    killKarmaChange's sign: refused only when the change is nonzero in the wrong
+//    direction. ANY nonzero cost counts — a fungus beast costs a karma-7 good character
+//    0.86 a kill, a karma-0 one 0.50, and it adds up (Loial went 7 -> -1 in three hours),
+//    and Shal'ille casting needs karma >= 10 x spell level (spell.kod:482). Equally, a
+//    same-sign victim weaker than you is free (a karma-20 Shal'ille may kill a -10 larva,
+//    and a karma -20 Qor may kill a +10 fungus beast: costs nothing either way).
+// 3. When it is UNKNOWN, the sign rule, which is exact for every victim on the right
+//    side and conservative for the rest: good takes karma <= 0, evil takes >= 0.
+//
+// Unknown CREATURE karma is NOT treated as forbidden. A prohibition invented from missing
+// data would quietly stop a character clearing a room, and the failure would look like
 // idleness rather than like a rule.
-export function karmaSafe(creatureKarma, want) {
+export function karmaSafe(creatureKarma, want, ownKarma = null, settings = KILL_KARMA_AS_RUN) {
   if (!want || creatureKarma == null) return true;
-  if (want === 'evil') return creatureKarma > 0;
-  if (want === 'good') return creatureKarma < 0;
-  if (want === 'neutral') return creatureKarma === 0;
+  const victim = Number(creatureKarma);
+  // Malformed (NaN, '', a word) is unknown, and unknown is never forbidden (below) — '' in
+  // particular must not slip through Number('') = 0 as "true neutral".
+  if (creatureKarma === '' || !Number.isFinite(victim)) return true;
+  if (victim === 0) return true;
+  const own = ownKarma == null || ownKarma === '' ? NaN : Number(ownKarma);
+  if (Number.isFinite(own)) {
+    const change = killKarmaChange(own, victim, settings);
+    if (change == null) return false;
+    if (want === 'good') return change >= 0;
+    if (want === 'evil') return change <= 0;
+    if (want === 'neutral') {
+      const before = Math.trunc(own) * 100;
+      return Math.abs(before + change) <= Math.abs(before);
+    }
+    return true;
+  }
+  if (want === 'evil') return victim > 0;
+  if (want === 'good') return victim < 0;
+  if (want === 'neutral') return false;           // nonzero victim, own karma unknown
   return true;
 }
 
@@ -1248,9 +1374,9 @@ export function scorePrey(spawns, character, {
           creatures.some(n => c.name.toLowerCase().includes(String(n).toLowerCase())))
       : Object.values(spawns.creatures);
 
-  const karmaOk = (k) => want === 'evil' ? (k != null && k > 0)
-                       : want === 'good' ? (k != null && k < 0)
-                       : want === 'neutral' ? k === 0 : true;
+  const karmaOk = (k) => !want || (k != null && karmaSafe(k, want));   // karma 0 is free
+  // ...but it does not advance a school: with `want` set, karma-moving prey outranks it.
+  const movesKarma = (k) => (want === 'evil' && k > 0) || (want === 'good' && k < 0);
 
   const ceiling = maxHealth + over;
   // `over` (default 20) is the only hard limit: prey more than 20 levels above is a death
@@ -1264,6 +1390,7 @@ export function scorePrey(spawns, character, {
   const rows = [];
   for (const c of pool) {
     if (c.level == null || !karmaOk(c.karma)) continue;
+    if (c.political_troop === true) continue;           // a war act, never a farm (see preyFor)
     if (c.level > ceiling) continue;
 
     const yields = goals.map(g => goalYield(g, c, { maxHealth, stamina }));
@@ -1305,6 +1432,7 @@ export function scorePrey(spawns, character, {
   // Closer to the character's level is safer and more efficient. When goals and score
   // tie, prefer the creature with the smallest level gap.
   rows.sort((a, b) => b.goals_satisfied - a.goals_satisfied
+                   || movesKarma(b.karma) - movesKarma(a.karma)
                    || tiebreak(a, b)
                    || b.score - a.score
                    || Math.abs(a.level - maxHealth) - Math.abs(b.level - maxHealth)

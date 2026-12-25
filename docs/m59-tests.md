@@ -1773,6 +1773,9 @@ the records it describes.
   markdown renderer against the shapes the m59-research corpus uses, the route, and, when
   the corpus is on this machine, every report rendered and checked for leftover syntax) and
   `node tools/m59-prey-test.mjs` (56) and
+  `node tools/m59-karma-kill-test.mjs` (98 — `killKarmaChange` against player.kod as run and as intended,
+  karma 0 never refused, same-sign weaker victims free, the fungus-beast +10 pinned, soldiers inheriting 0,
+  and `karmaForbids` reading the body's own karma) and
   `node tools/m59-spellaudit-test.mjs` (28) and
   `node tools/m59-localclient-test.mjs` (65 — the last ten spawn REAL processes named
   `Meridian.exe`, because every failure mode of the POSIX scan is invisible to a fixture.
