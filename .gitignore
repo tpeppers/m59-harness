@@ -1004,6 +1004,10 @@ substrate/island-admin/
 
 # Faction intel (tools/m59-faction-intel.mjs): what the fleet overheard on this server.
 /substrate/faction-intel.jsonl
+# Faction questioning (tools/m59-faction-ask.mjs): this fleet's policy over the committed defaults. The shape is
+# substrate/faction-ask.example.json, committed beside it. Whether a fleet speaks to NPCs is this machine's order.
+/substrate/faction-ask-*.json
+/substrate/faction-ask.json
 
 # Local Brax route trials, generated rails, coordination and movement receipts.
 /substrate/brax-*

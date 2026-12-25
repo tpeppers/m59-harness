@@ -212,6 +212,76 @@ the protocol's bounded batches, and inventory gains confirm delivery. Offline re
   towns, on two half-hour timers. `node tools/m59-faction-test.mjs` (63 more assertions)
   pins all of the above; the DUM side is `factions.keep_membership`.
 
+## Faction standings — asking the court
+
+**THE SERVER NEVER SAYS HOW STRONG A FACTION IS, BUT SEVEN NPCS WILL, IF ASKED THE RIGHT BARE WORD
+FROM CLOSE ENOUGH.** Operator, 2026-12-24: whenever a character passes through an inn or a faction
+leader's room, ask by default, and keep the answers in the Factions cache so `/faction` shows the
+power standings. `tools/m59-faction-ask.mjs` is the table, the vocabulary, the policy and the
+decision; `SocialPart.factionAsk` (`tools/autopilot/social.mjs`) is the keeper chore, run from the
+pass preamble after the pool of vigor and once after a bank stop; the `FactionAsker` installed on
+every keeper pairs each word with its reply off the event stream.
+
+- **WHO ANSWERS, AND NOBODY ELSE.** Four townspeople give ONE random court rumour for a liege's bare
+  name (`Akardius`, `Kateriina`, `Jonas`): Paddock (Tos inn, 52), D'Franco (Cor Noth inn, 153), Ran
+  er'Hoth (Marion **town square**, 200) and Yevitan (Jasper bank, 376) — `library.kod:1366-1374,
+  1534-1540, 1562-1568, 1625-1631`. The three lieges (Duke 952, Princess 852, Jonas 371) answer a
+  councilor's name exactly, `members` exactly about their own faction, and `token` to their own
+  members only (`library.kod:1302-1311`, `tokngame.kod:764-958`). The other innkeepers have no
+  rumour entries, so "any inn" would be seven silences a day. **Neutral is never rumoured** — the
+  &towns court entries are commented out (`library.kod:1295-1299`) — so its row is the arithmetic.
+- **EARSHOT IS SEVEN SQUARES, BOTH WAYS.** `SayRangeCheck` (`holder.kod:604-627`) drops speech to a
+  monster beyond squared distance 50 in squares and the NPC's reply reaches only users that close
+  to it; nothing comes back either way. The asker measures with `m59-sayrange.mjs`, treats an
+  unknown position as a refusal, may walk inside the room once per visit (unpinned, movement not
+  held, NPC within 20 squares), and records `in_earshot` on every ask.
+- **ONE LINE DECIDES NOTHING.** A town answer is a power line 59% of the time, a membership line
+  30%, scandal filler 11% (`parlia.kod:709-805`), and 10% of power lines are re-rolled at random
+  (`COURT_STATE_WRONG_CHANCE`), so about 8% are wrong: the board takes the majority of at least
+  three lines since the last power shift and within six hours. Membership buckets and councilor
+  reports are exact; token locations are 15% wrong.
+- **SILENCE IS RECORDED AS SILENCE.** Every word is an `ask` row and one `ask_result`: answered,
+  filler, refused, unparsed (the NPC's own sentence kept — the server words a line differently),
+  no_answer, anonymous (a morphed or anonymous asker is ignored, `monster.kod:75-76`), left_room or
+  not_sent. Only a parsed reply becomes an observation. A no_answer or unparsed backs that character
+  off that NPC for ten minutes.
+- **EVERY FLEET KEEPER IN EARSHOT HEARS THE SAME REPLY.** An ask in flight is claimed fleet-wide in
+  `substrate/history/<fleet>/faction-ask-state.json` under `faction-ask.lock` (first writer wins,
+  a busy lock is a skip, never a wait — the `m59-sightings.mjs` lock); a peer that hears the reply
+  leaves it to the asker, and the fold de-duplicates one sentence by its utterance hash within 3 s.
+  A line nobody of ours asked for is kept as `via: overheard`.
+- **WHEN NOT TO SPEAK.** Policy off; a watcher (a person plays it) or a menagerie host; inert (a
+  bot or a journey holds the body); busy, frozen, in combat; a cast hold or trance — the pacer lets
+  `say` through a cast hold, and distill, elusion, engrave, illform, morph and hunt take a spoken
+  word as their target; a trade open; health under half or something landing; a recent PvP death
+  in the room or a live grudge; a player who is not ours in the room (every player hears our word;
+  `strangers: 'ask'` overrides). Then the needs: nothing is said once they are met, about 60-80
+  one-word lines a day for the whole fleet before that.
+- **POLICY, OFF WINS.** `M59_FACTION_ASK=0` in the keeper's environment; the autopilot key
+  `faction_ask` (true / false / null = the fleet's); `substrate/faction-ask-<fleet>.json`
+  (gitignored; `substrate/faction-ask.example.json` is the shape, under the four local-policy rules).
+  A broker handover inherits the old environment, so the fleet file is the switch to use.
+  `autopilot action=status` reports `faction_ask {effective, source, last, why_not}`;
+  `node tools/m59-faction-ask.mjs --fleet prod` prints the effective policy, what is still worth
+  asking at each NPC, and the last day's outcomes.
+- **A BODY WHOSE SOCIAL FACULTY SOMEONE ELSE HOLDS DOES NOT ASK.** A faculty claim (a lend
+  borrower, the RTS commander, any bot through `autopilot action=claim`) writes the claim and never
+  sets `inert`, so the chore checks `facultyHeld('social')` as well as `inert`, before both the word
+  and the walk-up; such a body still records what it overhears. A word said through the keeper's `/action say` (a fleetscript, the broker's
+  `say`) that is a court word near its NPC is attributed as `via: fleetscript`. Phase 2, not built:
+  census steps in the faction-shield fleetscripts, a `faction_ask_now` action for DUM, and a word at
+  a journey hop boundary (`in_transit`, movement code, `#movement`).
+- **WHAT THE BOARD DOES WITH IT.** `/faction` "Court standings": the band and its kod phrase, how
+  many lines agree, from whom and when, STALE after a power shift; points as the band's range
+  intersected with the claims heard (exact council half after a fresh five-councilor census); flags
+  implied at 27.8 points each beside the untouched-server prior 4/4/4/24; the membership bucket and
+  its factor M; the power factor A; and each benefit as a range of base × A × M ÷ 10000
+  (`CalcFactionBonus`, `parlia.kod:998-1074`) — an unknown membership is M 25–100, not 100. The
+  council table marks weak councilors as levers (one returned token flips one, 200 points), token
+  sightings carry their 15% wrong chance, and an ask health card shows the last day's outcomes and
+  every reply that did not parse. The full mechanics are the research report
+  `m59-research/reports/parliament-faction-intrigue.md`.
+
 ## Trading, packs and what a character may hold
 
 - **A CHARACTER CAN BECOME UNABLE TO RECEIVE, AND IT LOOKS EXACTLY LIKE A BROKEN TRADE

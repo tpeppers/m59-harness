@@ -1526,7 +1526,7 @@ the records it describes.
   38→39 anchor `r2c19` can no longer be put back at the head of a list it was narrowed out of;
   an anchor the caller left out is injected with its own live reachability, not a copy of
   another door's) and
-  `node tools/m59-confined-road-test.mjs` (6 � **a confinement that cannot reach its own town**:
+  `node tools/m59-confined-road-test.mjs` (6 � **a confinement that cannot reach its own town**:
   Scooter's ileria band, 544 -> 113 with 554 missing, names exactly 554 -- the fewest rooms to
   add, not whichever equally short road the queue met first; with 554 added there is no gap;
   every case the travel gate owns (no confinement, start or destination outside) is silent; and
@@ -2734,7 +2734,26 @@ into a node solve already under way. That the errand posture lifts `confine_room
 exactly what it found, always. And that both plans compile: the join walks to Roq and only goes home
 when asked; the run sends everyone to the inn and gives only the winner the killing step.
 
-**`m59-faction-intel-test.mjs` (8 groups) — what the fleet overhears about the struggle, and the
+**`m59-faction-ask-test.mjs` (19 groups) — asking the court about faction standings.** Pins
+`tools/m59-faction-ask.mjs` against the kod when a tree is present: every ask word is a real trigger of
+its NPC in `library.kod` (the town words map to the right `FACTION_*`, the lieges answer the five
+councilors, `members` and `token`), no word contains a mood trigger or a quest phrase, and the seven NPCs
+stand in the rooms and squares the kod puts them. Then, with no tree needed: earshot at its boundary
+(squared 50 heard, 52 walked toward, an unknown position refused); `askVerdict` naming each gate by
+reason (policy, watcher, inert, journey, busy, combat, room, NPC absent, cast hold, trance, trade,
+health, landing, PvP death, grudge, stranger, needs met, rate, approach off / already tried / movement
+held / pinned / too far); policy precedence (env kill, character, fleet file, default on) and the four
+local-policy rules on the fleet file; `chooseWord` (fewest current votes at a townsperson, councilors then
+`members` then `token` for members at a liege, nothing once met, a power shift reopening power asks);
+two keepers sharing the lock (an ask in flight blocks the other, gaps and hourly caps hold, a dead
+writer's lock is broken and a live one is a skip); every reply outcome (answered after a greeting,
+unparsed with the text kept and a back-off, no_answer, anonymous, left_room, another NPC ignored); an
+overheard line recorded only when no ask is in flight; a fleetscript word attributed; a watcher and
+`M59_FACTION_ASK=0` never asking but still recording; the broker/keeper/status wiring by source; and the keeper
+chore itself (`SocialPart.factionAsk`) on a fake body: one word said and registered, one walk per visit, a named
+refusal after it, the character switch, and a stranger in the room.
+
+**`m59-faction-intel-test.mjs` (14 groups) — what the fleet overhears about the struggle, and the
 `/faction` board.** The server never reports faction power; `tools/m59-faction-intel.mjs` catches
 the sentences that leak it (flag claims, token returns, councilor thanks and news, townsfolk
 rumours of a power band, the "balance of power" shift, and the 1-in-101 personal bonus hint) into
@@ -2743,7 +2762,15 @@ against `parlia.kod`, `flag.kod`, `token.kod` and `council.kod`; that a broadcas
 name; that the fold dedupes one broadcast heard by many keepers, lets the later claim win and keeps
 two servers apart; `FigurePowerFromCount` and the power half of `CalcFactionBonus`; the Effects
 Part's per-faction benefits (no to-hit for Duke or Princess, unfactioned a quarter and never
-negative, the non-intriguing flat bonus); and that the board renders with its tab and route.
+negative, the non-intriguing flat bonus); and that the board renders with its tab and route. Since
+2026-12-24 also the court's ANSWERS (membership from a townsperson and a liege, token locations, token_none,
+the refusal, a scandal, filler) against `parlia.kod`/`tokngame.kod`; one sentence from three keepers within 3 s
+folding to one vote; the majority and its agreement; a power shift marking votes stale; the membership factor
+ranges (no penalty below 12 intriguers); a returned token staling only its own councilor; `bandPoints` and
+`inferStandings` at the corners, with an exact census and a band that disagrees with the claims; the Court
+standings section, STALE, Neutral never rumoured, the ask health card and the JSON keys; and the incremental
+reader equal to the whole-file fold, reading only appended bytes, waiting out a half-written line and
+restarting on a file cut short.
 
 ## The prism quest — a walk to null is "not going", not "skip the quest"
 

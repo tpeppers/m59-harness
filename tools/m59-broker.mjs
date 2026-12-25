@@ -13762,6 +13762,11 @@ const TOOLS = [
           'character\'s map, say a random line out loud from substrate/pvp-callouts.json ({enemy} is ' +
           'their name). At most two loud characters speak to one arrival, fleet-wide. What is said, and ' +
           'what is heard in the minute after, goes into the PvP record with the quotes. Default false.' },
+      faction_ask: { type: ['boolean', 'null'],
+        description: 'ASK THE COURT (m59-faction-ask.mjs): when idle in the room of a court rumour NPC (Paddock 52, ' +
+          'D\'Franco 153, Ran er\'Hoth 200, Yevitan 376) or a liege (Duke 952, Princess 852, Jonas 371), say one bare ' +
+          'word and record the parsed reply into the faction intel the /faction board reads. null = the fleet file ' +
+          'substrate/faction-ask-<fleet>.json (default ON); false never asks; M59_FACTION_ASK=0 beats both.' },
       pvp_rooms: { type: ['array', 'null'], items: { type: 'integer', minimum: 1 },
         description: 'the MAP room numbers (room.num, never object ids) where this character may ' +
           'fight a PLAYER at all. Set and non-empty, it does NOT return fire after a player hit, ' +
@@ -14546,6 +14551,10 @@ const TOOLS = [
       if (a.pvp_loud !== undefined) {
         if (typeof a.pvp_loud !== 'boolean') throw new Error('pvp_loud must be true or false');
         p.policy.pvpLoud = a.pvp_loud;
+      }
+      if (a.faction_ask !== undefined) {
+        if (a.faction_ask !== null && typeof a.faction_ask !== 'boolean') throw new Error('faction_ask must be true, false or null');
+        p.policy.factionAsk = a.faction_ask === null ? null : a.faction_ask === true;
       }
       // AN UNRECOGNISED KEY IS REFUSED, NEVER DROPPED. `purpose` sat outside a schema for a
       // year with every keeper's audit switched off because a setting that silently does
@@ -22897,7 +22906,8 @@ function serveDashboard(port, { handle = null } = {}) {
           if (e?.credentials?.host) servers.add(`${e.credentials.host}:${e.credentials.port ?? PORT}`);
         }
         characters.sort((a, b) => String(a.character ?? a.agent).localeCompare(String(b.character ?? b.agent)));
-        const opts = { characters: narrowToWho(characters, url.searchParams.get('who')), server: servers.size === 1 ? [...servers][0] : null };
+        const opts = { characters: narrowToWho(characters, url.searchParams.get('who')), server: servers.size === 1 ? [...servers][0] : null,
+                       fleet: FLEET };
         if (url.searchParams.get('format') === 'json') {
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(JSON.stringify(factionReport(opts)));
