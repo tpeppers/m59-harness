@@ -602,9 +602,11 @@ export class PullPart {
     if(!result?.unreachable||result.fought!==false||result.cancelled||result.left_room)return false;
     const room=this.s.world?.room?.num??null,id=result.target_id??result.foe_id??null;
     const live=id!=null?this.s.client?.room?.objects?.get?.(id):null;
-    const at=live??result.quarry??null;
-    if(id==null&&!at)return false;
-    if(at?.col!=null&&at?.row!=null)this.noteUnreachablePrey(room,at.col,at.row);
+    // The SQUARE banned is the one fight() actually tested (result.quarry); the live position only keys the id
+    // deferral, so a quarry that has wandered reopens at once rather than banning a square nobody tried.
+    const tested=result.quarry??live??null,at=live??result.quarry??null;
+    if(id==null&&!tested)return false;
+    if(tested?.col!=null&&tested?.row!=null)this.noteUnreachablePrey(room,tested.col,tested.row);
     const record=id!=null?this.deferPullTarget(room,id,result.reason??'no approach square and fine-grid walk failed'):null;
     if(record){
       record.combat_approach=true;
@@ -613,7 +615,7 @@ export class PullPart {
     if(id!=null&&this.foeId===id)this.foeId=null;
     if(!this.pendingPull)releaseQuarry(this.s.name);
     this.note('ignoring prey we cannot walk to',{
-      target:result.target,target_id:id,at:at?.row!=null?`r${at.row}c${at.col}`:null,reason:result.reason,
+      target:result.target,target_id:id,at:tested?.row!=null?`r${tested.row}c${tested.col}`:null,reason:result.reason,
       headings_tried:result.headings_tried,position:result.position,until:record?.until,
       why:'no coarse square beside it and no fine-grid heading reached one',
       how:'remembered by SQUARE for a few minutes and the exact quarry deferred, so the next pass picks something reachable instead'});

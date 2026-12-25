@@ -203,6 +203,26 @@ test('the keeper remembers an unreachable quarry by square, defers the exact id 
   assert.equal(other.finishFailedCombatApproach({fought:true,landed_hits:1}),false);
 });
 
+test('the fine-grid headings start on the side of the target nearest us',async()=>{
+  // We stand four rows below the quarry: the heading one row below it is the nearest, and goes first.
+  const f=unreachableFixture({steps:()=>0});
+  await fight(f.s,{target:'troll',exactTargetId:10,reach:2,equip:false,loot:false});
+  assert.equal(f.walks.length,8);
+  const fys=f.walks.map(w=>w.fy),fxs=f.walks.map(w=>w.fx);
+  assert.equal(f.walks[0].fy,Math.max(...fys),'the first heading is on our (south) side');
+  assert.ok(f.walks[0].fx>Math.min(...fxs)&&f.walks[0].fx<Math.max(...fxs),'and straight in line with the quarry');
+});
+
+test('a quarry gone from the room is still remembered by the square fight() tested',async()=>{
+  const f=unreachableFixture(),room=f.s.world.room.num;
+  const ap=Object.assign(Object.create(Autopilot.prototype),{s:f.s,policy:{},foeId:10,note(){},noProgress(){}});
+  const r=await fight(f.s,{target:'troll',exactTargetId:10,reach:2,equip:false,loot:false});
+  const tested={...r.quarry};f.c.room.objects.delete(10);
+  assert.equal(ap.finishFailedCombatApproach(r),true);
+  assert.ok(ap.unreachablePreyIn(room)?.has(`${tested.col},${tested.row}`),'the tested square is remembered');
+  assert.equal(ap.foeId,null);
+});
+
 test('an approach_blocked result still takes the blocked path and leaves no square memory',async()=>{
   const f=fixture(),stalls=[],ap=Object.assign(Object.create(Autopilot.prototype),{s:f.s,policy:{},foeId:entry.target_id,
     note(){},noProgress:reason=>stalls.push(reason)});
