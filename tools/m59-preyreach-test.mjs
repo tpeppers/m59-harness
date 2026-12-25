@@ -221,5 +221,18 @@ console.log('--- quarry selection skips proved-unreachable prey, as fight() does
      swing > 0 && AP.slice(swing, swing + 2000).includes('avoid: bystander ? null : this.preyAvoid('));
 }
 
+console.log('\n--- a monster within reach of us is never "unreachable", whatever square it stands on ---');
+{
+  const k = keeper();
+  k.noteUnreachablePrey(599, 40, 20);
+  k.s = { client: { self: { row: 30, col: 40 } } };
+  ok('far from us, the remembered square is avoided', k.preyAvoid(599)({ id: 1, col: 40, row: 20 }) === true);
+  k.s.client.self = { row: 21, col: 41 };
+  ok('within PLAYER_REACH, the same monster is fair game again', k.preyAvoid(599)({ id: 1, col: 40, row: 20 }) === false,
+     'a creature hitting us from a remembered square must still be fought');
+  k.s.client.self = { row: 21, col: 41, predicted: true };
+  ok('but only from a confirmed position', k.preyAvoid(599)({ id: 1, col: 40, row: 20 }) === true);
+}
+
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

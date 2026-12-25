@@ -139,6 +139,79 @@ test('the keeper reports stopped approaches before swing accounting and does not
   assert.equal(ap.pullTargetCooldowns,undefined,'ownership cancellation must not blacklist prey');
 });
 
+// NO COARSE SQUARE, NO FINE HEADING: t12 in Ukgoth (599), prod 2026-12-25, chose the same Guardian of Zjiria on
+// an unreachable spawn square for 18+ minutes, eight 60-step fine walks a pass, never a swing.
+function unreachableFixture({arriveOn=null,steps=s=>s}={}){
+  const f=fixture({captured:false}),walks=[];
+  f.s.walkToMeleeRange=undefined;f.s.world.approachSquare=()=>null;
+  const foe=f.c.room.objects.get(10);Object.assign(f.c.self,{row:foe.row+4,col:foe.col,x:foe.x,y:foe.y+256});
+  f.s.walkFine=async(fx,fy,opts)=>{walks.push({fx,fy,...opts});
+    return walks.length===arriveOn?{arrived:true,steps:3}:{arrived:false,reason:'no_ground_gained',steps:steps(opts.maxSteps)};};
+  return {...f,walks,foe};
+}
+
+test('an unreachable quarry carries a machine flag and spends one bounded fine-grid budget across its headings',async()=>{
+  const {FINE_FALLBACK_STEP_BUDGET}=await h.imp('m59-skills.mjs');
+  const f=unreachableFixture();
+  const r=await fight(f.s,{target:'troll',exactTargetId:10,reach:2,equip:false,loot:false});
+  assert.equal(r.fought,false);assert.equal(r.unreachable,true);assert.equal(r.reason,'no approach square and fine-grid walk failed');
+  assert.equal(r.target_id,10);assert.deepEqual({row:r.quarry.row,col:r.quarry.col},{row:f.foe.row,col:f.foe.col});
+  const total=f.walks.reduce((n,w)=>n+w.maxSteps,0);
+  assert.equal(f.walks[0].maxSteps,60,'the first heading keeps its old allowance');
+  assert.ok(total<=FINE_FALLBACK_STEP_BUDGET,`total ${total} steps within the budget`);
+  assert.ok(f.walks.length<8,'a failed approach no longer walks all eight headings at full length');
+  assert.equal(f.swings.length,0);
+  // A heading that fails at once costs nothing, so every heading still gets its try.
+  const quick=unreachableFixture({steps:()=>0});
+  await fight(quick.s,{target:'troll',exactTargetId:10,reach:2,equip:false,loot:false});
+  assert.equal(quick.walks.length,8);
+  // A walk that reports no step count is charged its whole allowance.
+  const silent=unreachableFixture({steps:()=>undefined});
+  await fight(silent.s,{target:'troll',exactTargetId:10,reach:2,equip:false,loot:false});
+  assert.ok(silent.walks.reduce((n,w)=>n+w.maxSteps,0)<=FINE_FALLBACK_STEP_BUDGET);
+});
+
+test('a heading that arrives still fights exactly as before',async()=>{
+  const f=unreachableFixture({arriveOn:2,steps:()=>5});
+  f.s.walkFine=(orig=>async(fx,fy,opts)=>{const r=await orig(fx,fy,opts);
+    if(r.arrived)Object.assign(f.c.self,{row:f.foe.row+1,col:f.foe.col});return r;})(f.s.walkFine);
+  const r=await fight(f.s,{target:'troll',exactTargetId:10,reach:2,equip:false,loot:false});
+  assert.equal(f.walks.length,2);assert.equal(f.walks[1].maxSteps,60);
+  assert.notEqual(r.unreachable,true);assert.equal(r.fought,true,JSON.stringify(r));
+});
+
+test('the keeper remembers an unreachable quarry by square, defers the exact id and chooses another',async()=>{
+  const f=unreachableFixture(),notes=[],stalls=[],room=f.s.world.room.num;
+  const ap=Object.assign(Object.create(Autopilot.prototype),{s:f.s,policy:{},foeId:10,
+    note:(what,detail)=>notes.push({what,detail}),noProgress:reason=>stalls.push(reason)});
+  const r=await fight(f.s,{target:'troll',exactTargetId:10,reach:2,equip:false,loot:false});
+  assert.equal(ap.finishFailedCombatApproach(r),true);
+  assert.equal(ap.foeId,null);assert.equal(stalls.length,1);
+  assert.ok(ap.unreachablePreyIn(room)?.has(`${f.foe.col},${f.foe.row}`),'the square is remembered');
+  assert.ok(ap.pullTargetCooling(room,10),'the exact quarry is deferred');
+  assert.equal(notes[0].what,'ignoring prey we cannot walk to');
+  assert.equal(ap.preyAvoid(room)(f.foe),true,'the next pass filters it out');
+  // SURVIVAL IS UNTOUCHED: the same monster within reach of us is fought, square memory or not.
+  Object.assign(f.c.self,{row:f.foe.row+1,col:f.foe.col});
+  assert.equal(ap.preyAvoid(room)(f.foe),false,'a monster in reach is never "unreachable"');
+  assert.equal(ap.combatApproachCooling(room,f.foe),false,'nor cooling');
+  // Only the flag counts, and an approach_blocked result keeps its own path (no square memory).
+  const other=Object.assign(Object.create(Autopilot.prototype),{s:f.s,policy:{},note(){},noProgress(){}});
+  assert.equal(other.finishFailedCombatApproach({fought:false,reason:'no approach square and fine-grid walk failed'}),false);
+  assert.equal(other.finishFailedCombatApproach({...r,cancelled:true,reason:'cancelled'}),true);
+  assert.equal(other.unreachablePreySpots,undefined,'a cancelled approach proves nothing about the square');
+  assert.equal(other.finishFailedCombatApproach({fought:true,landed_hits:1}),false);
+});
+
+test('an approach_blocked result still takes the blocked path and leaves no square memory',async()=>{
+  const f=fixture(),stalls=[],ap=Object.assign(Object.create(Autopilot.prototype),{s:f.s,policy:{},foeId:entry.target_id,
+    note(){},noProgress:reason=>stalls.push(reason)});
+  const r=await fight(f.s,{target:'troll',exactTargetId:entry.target_id,reach:2,equip:false,loot:false});
+  assert.equal(r.approach_blocked,true);assert.notEqual(r.unreachable,true);
+  assert.equal(ap.finishFailedCombatApproach(r),true);assert.match(stalls[0],/blocked/);
+  assert.equal(ap.unreachablePreySpots,undefined);
+});
+
 test('hold-position combat retains its wall and never calls the approach planner',async()=>{
   const f=fixture();f.s.walkToMeleeRange=async()=>{throw Error('must retain held position');};
   const r=await fight(f.s,{target:'troll',exactTargetId:entry.target_id,reach:2,holdPosition:true,equip:false,loot:false});

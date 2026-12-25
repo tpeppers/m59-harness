@@ -23,6 +23,7 @@ import { OF } from '../m59-parse.mjs';
 import * as party from '../m59-party.mjs';
 import { creatureByName, karmaSafe, killKarmaChange, loadSpawns } from '../m59-spawns.mjs';
 import { recordTactic } from '../m59-tactics.mjs';
+import { PLAYER_REACH } from '../m59-safespots.mjs';
 import { CLEAR_PATH_MS, FIGHT_BACK_GAP_MS, GOING_STATES, PULSE_MS, REACH, SPAWN_FILE, STARVED_FIGHT_VIGOR, UNREACHABLE_SPOT_MS, advancesUs, crowdedSquares, engagementRefusal, pct } from '../m59-autopilot.mjs';
 
 const OCEAN_RANGED_RETREAT = 'exposed to mollusk rock throws after taking damage';
@@ -496,7 +497,13 @@ export class ThreatPart {
     if (this.policy.ignoreUnreachablePrey === false) return null;
     const bad = this.unreachablePreyIn(room);
     if (!bad) return null;
-    return o => o?.col != null && o?.row != null && bad.has(`${o.col},${o.row}`);
+    // A MONSTER IN REACH IS NOT UNREACHABLE, whatever square it stands on: the memory says we could not walk
+    // beside that square, and something within PLAYER_REACH of us can be hit from where we stand. Without this a
+    // creature hitting us from a remembered square would be filtered out of the hunt AND out of fight() itself.
+    const me = this.s?.client?.self;
+    return o => o?.col != null && o?.row != null && bad.has(`${o.col},${o.row}`) &&
+      !(me && !me.predicted && Number.isFinite(me.row) && Number.isFinite(me.col) &&
+        Math.hypot(o.col - me.col, o.row - me.row) <= PLAYER_REACH);
   }
 
   // A failed rest must choose somewhere else on the next attempt. This is local,

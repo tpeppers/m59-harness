@@ -10,7 +10,7 @@
 //
 // 26 methods: pull, deferCrowdedOceanPull, farmBuffContext, farmBuffAsk, farmBuffPass, castSelfSpell, pullFocusId,
 //   closestPullable, closeOnQuarry, breakOut, pullFollowWaitMs, pullTargetCooling, deferPullTarget,
-//   combatApproachCooling, deferBlockedCombatApproach, finishFailedCombatApproach, finishChasePiece, pendingPullWait,
+//   combatApproachCooling, deferBlockedCombatApproach, deferUnreachableCombatApproach, finishFailedCombatApproach, finishChasePiece, pendingPullWait,
 //   switchFromStalledPull, pullDidNotConvert, pullAttemptFailed, pullConverted, huntRoomCheck,
 //   yieldCheck, equipCheck, equippedNames
 import { closeIfHealed, mayLogoff, mayOverrideLogoff, noteLogoff } from '../m59-healing-session.mjs';
@@ -589,9 +589,44 @@ export class PullPart {
     return true;
   }
 
+  // A QUARRY fight() PROVED IT CANNOT WALK TO: no coarse approach square AND every fine-grid heading failed
+  // (result.unreachable, m59-skills.mjs). Until 2026-12-25 nothing recognised this result -- not approach_blocked,
+  // not a terminal movement reason -- so the target was neither deferred nor remembered, huntPriority ranked it
+  // first again, and t12 spent 18+ minutes in Ukgoth (599) walking at the same Guardian of Zjiria on a spawn
+  // square while reachable trolls went unfought. Both memories, for the same reasons closeOnQuarry has both:
+  // the SQUARE (noteUnreachablePrey) catches a respawn in the same corner, and the exact id (deferPullTarget,
+  // reopened the moment the quarry moves, as deferBlockedCombatApproach does) stops this one being re-ranked.
+  // Neither removes a monster in reach from threat: preyAvoid and the cooldown filter both exempt one within
+  // PLAYER_REACH, and this result only exists for a quarry more than two squares away.
+  deferUnreachableCombatApproach(result) {
+    if(!result?.unreachable||result.fought!==false||result.cancelled||result.left_room)return false;
+    const room=this.s.world?.room?.num??null,id=result.target_id??result.foe_id??null;
+    const live=id!=null?this.s.client?.room?.objects?.get?.(id):null;
+    const at=live??result.quarry??null;
+    if(id==null&&!at)return false;
+    if(at?.col!=null&&at?.row!=null)this.noteUnreachablePrey(room,at.col,at.row);
+    const record=id!=null?this.deferPullTarget(room,id,result.reason??'no approach square and fine-grid walk failed'):null;
+    if(record){
+      record.combat_approach=true;
+      if(at)record.quarry_position=Object.fromEntries(['row','col','x','y'].map(k=>[k,at[k]]));
+    }
+    if(id!=null&&this.foeId===id)this.foeId=null;
+    if(!this.pendingPull)releaseQuarry(this.s.name);
+    this.note('ignoring prey we cannot walk to',{
+      target:result.target,target_id:id,at:at?.row!=null?`r${at.row}c${at.col}`:null,reason:result.reason,
+      headings_tried:result.headings_tried,position:result.position,until:record?.until,
+      why:'no coarse square beside it and no fine-grid heading reached one',
+      how:'remembered by SQUARE for a few minutes and the exact quarry deferred, so the next pass picks something reachable instead'});
+    return true;
+  }
+
   finishFailedCombatApproach(result) {
     if(this.deferBlockedCombatApproach(result)){
       this.noProgress('local combat approach blocked; exact quarry deferred briefly');
+      return true;
+    }
+    if(this.deferUnreachableCombatApproach(result)){
+      this.noProgress('quarry unreachable on foot; square remembered and exact quarry deferred');
       return true;
     }
     if(result?.fought===false&&(result.cancelled||result.left_room||result.reason==='movement_deviation'||isTerminalMovementReason(result.reason))){
