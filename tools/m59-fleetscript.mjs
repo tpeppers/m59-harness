@@ -2086,6 +2086,10 @@ async function castTimeOf(spell) {
   return hit?.cast_time_ms ?? 0;
 }
 
+// Shortest gap between two event polls of castVerified's ear: a poll that returns sooner (a message
+// already queued, or an erroring keeper) waits out the rest, so one listener stays under 4 calls a second.
+export const EAR_MIN_POLL_MS = 250;
+
 /**
  * Cast one spell and say honestly whether it landed.
  *
@@ -2129,9 +2133,17 @@ export async function castVerified(agent, spell, { target = null, cost = null, s
   const said = [];
   let listening = listen;
   const ear = listening ? (async () => {
+    // ONLY MESSAGES WAKE THE EAR, AND IT NEVER SPINS (2026-12-25). Unfiltered, the poll returned on
+    // the first event of any kind, and a character in a fight or a trance emits several a second, so
+    // farm-practice's listeners made ~9,900 broker calls in 30 min (715 in one second for one body),
+    // a third of the call log, while the PC was stalling. A keeper that errors answers
+    // no_event_stream at once, which spun the same way. kinds:['message'] is honoured end to end
+    // (broker wait_for_event -> KeeperProxy.waitFor -> keeper 'events'); the floor covers the rest.
     while (listening) {
-      const ev = await call('wait_for_event', { agent, timeout_ms: 4000 }, 20_000).catch(() => null);
+      const t0 = Date.now();
+      const ev = await call('wait_for_event', { agent, kinds: ['message'], timeout_ms: 4000 }, 20_000).catch(() => null);
       for (const e of (ev?.events ?? [])) if (e?.kind === 'message' && e.text) said.push(String(e.text));
+      if (listening && Date.now() - t0 < EAR_MIN_POLL_MS) await sleep(EAR_MIN_POLL_MS - (Date.now() - t0));
     }
   })() : null;
   let stopped = false;
