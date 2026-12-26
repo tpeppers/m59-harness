@@ -430,6 +430,13 @@ export const LANE_QUEUE_BUDGET_MS = 75_000;
 // not both set off (the commit check at the mouth / the outer end catches what is left).
 export const LANE_POLL_MS = 250, LANE_SETTLE_MS = 1200, LANE_SLICE_MS = 500;
 export const newLaneQueue = () => ({ left_ms: LANE_QUEUE_BUDGET_MS, waited_ms: 0 });
+// AT THE COLUMN MOUTH, ONE MORE LOOK (adversarial review of 6a9b30c4): positions arrive with view lag,
+// so a lane read clear on landing at the mouth is read again after a jittered MOUTH_SETTLE_MS..2x
+// before the body commits to the column. Cheap, and it turns most lagged head-ons into give-ways.
+// A body that ARRIVES on a lane square steps off it up to STEP_OFF_TRIES times, a jittered
+// STEP_OFF_NAP_MS..2x apart, before arrival is reported standing on the lane (bounded, not a wait).
+// The walk to the mouth and the walk to the trigger are each tried up to APPROACH_TRIES times.
+export const MOUTH_SETTLE_MS = 400, STEP_OFF_TRIES = 4, STEP_OFF_NAP_MS = 300, APPROACH_TRIES = 3;
 
 /**
  * QUEUE OUTSIDE THE LANE while another body is in it. Walks to the door's waiting square on `side`
@@ -817,7 +824,14 @@ export async function guildPassage(k, destination, isInterrupted) {
   // ONE QUEUE BUDGET FOR THE WHOLE PASSAGE, and a cap on giving way (a give-way is not a leg).
   const queue = newLaneQueue(), random = k.random ?? Math.random;
   const laneOpts = { guard, sleepFn, isInterrupted, queue, random };
-  let laneWalked = false, gaveWay = 0;
+  let stepOffs = 0, gaveWay = 0;
+  // A short jittered pause on this passage's clock, in interruptible slices (not charged to the queue).
+  const nap = async (lo, hi = 2 * lo) => {
+    for (let left = Math.round(lo + random() * (hi - lo)); left > 0;) {
+      guard(); const step = Math.min(left, LANE_SLICE_MS); await sleepFn(step); left -= step;
+    }
+    guard();
+  };
   for (let leg = 0; leg < 12; leg++) {
     if (isInterrupted()) throw new Error('guild passage paused for survival');
     // A MOATED HALL HAS SQUARES NO SECTION OWNS -- the water and the bridge deck. A body found on one
@@ -847,10 +861,12 @@ export async function guildPassage(k, destination, isInterrupted) {
         trigger_bodies: bodiesOn(c, inner).map(b => b.name) });
     } else if (strictSection === destination) {
       // ARRIVED -- unless on a doorway's lane (its trigger), where the next body through needs to stand.
-      // Walk on to the section's anchor once, off the lane; arrival does not depend on that walk.
+      // Walk on off the lane, up to STEP_OFF_TRIES times (a body in the way moves on; adversarial review
+      // of 6a9b30c4: one blocked try left it on r15c4 / r11c4 / r8c4, blocking the next body out).
+      // Arrival does not depend on that walk: after the last try it is reported where it stands.
       const li = hall.doors.findIndex(d => onSquares(d.lane, c.self.row, c.self.col));
-      if (li >= 0 && !laneWalked) {
-        laneWalked = true;
+      if (li >= 0 && stepOffs < STEP_OFF_TRIES) {
+        if (stepOffs++) await nap(STEP_OFF_NAP_MS);
         const [ar, ac] = hall.doors[li].clear?.[destination > li ? 'inner' : 'outer'] ?? hall.anchors[destination];
         await standUp(s, isInterrupted);
         await s.walkTo(ac, ar, { maxSteps: 30, hardCap: 40, beforeMutation: guard }).catch(() => null);
@@ -906,26 +922,48 @@ export async function guildPassage(k, destination, isInterrupted) {
     };
     // OUT THROUGH THE COLUMN (714's c4, one square wide): walk to its mouth first and re-read the lane
     // ahead THERE, before committing to eight squares nobody can pass in.
+    // A WALK THAT STOPS SHORT OF THE MOUTH (adversarial review of 6a9b30c4) re-queues and walks again:
+    // it used to fall through to the walk to the trigger, which went up the column with no lane check.
+    const mouth = door.column?.[door.column.length - 1];
+    const atMouth = () => !!mouth && c.self.row === mouth[0] && c.self.col === mouth[1];
     if (door.column && !fromStub && !inward && !onSquares(door.lane, c.self.row, c.self.col)) {
-      const mouth = door.column[door.column.length - 1];
-      await standUp(s, isInterrupted);
-      await s.walkTo(mouth[1], mouth[0], { maxSteps: 20, hardCap: 25, beforeMutation: guard }).catch(() => null);
-      await s.confirmPosition?.();
+      for (let t = 0; t < APPROACH_TRIES && !atMouth(); t++) {
+        if (t) {
+          k.note?.('guild column mouth not reached: queueing again', { sector: door.sector,
+            at: { row: c.self.row, col: c.self.col }, try: t });
+          await waitForLane(k, door, laneSide, laneOpts);
+          await nap(LANE_POLL_MS);
+        }
+        await standUp(s, isInterrupted);
+        guard();
+        await s.walkTo(mouth[1], mouth[0], { maxSteps: 20, hardCap: 25, beforeMutation: guard }).catch(() => null);
+        await s.confirmPosition?.();
+      }
     }
     // (Not from the trigger itself: a body in the stub never walks west onto an occupied trigger --
     // going in it leaves east and queues -- so the body on the trigger says the word and goes.)
     if (door.lane && !fromStub && !inward && onSquares(door.lane, c.self.row, c.self.col)
         && !(c.self.row === trigger[0] && c.self.col === trigger[1])) {
-      const ahead = laneAhead(c, door, false);
+      let ahead = laneAhead(c, door, false);
+      // Read clear at the mouth: settle (jittered, >= MOUTH_SETTLE_MS) and read again before committing.
+      if (!ahead.length && atMouth()) { await nap(MOUTH_SETTLE_MS); ahead = laneAhead(c, door, false); }
       if (ahead.length) { await giveWay(ahead, 'column'); continue; }
     }
     // UP TO THREE APPROACHES. Prod 2026-10-27: Kermit (door 59, stopped at r2c33 after 3 steps) and Lew (door 55, r20c18)
     // stopped short with no reason and no canceller, while the same draw worked for Animal half an hour earlier -- the
     // shape of a body briefly in a one-square hall passage during a trek's staging. A short pause and another walk costs
     // seconds; the refusal costs the whole stash.
-    let approach = null, restWaits = 0;
-    for (let tryNo = 0; tryNo < 3 && !(door.lift && liftAt >= 0) && !fromStub; tryNo++) {
+    // BEFORE EVERY WALK TO THE TRIGGER, the lane ahead is read again (adversarial review of 6a9b30c4):
+    // a body that stopped short (or never reached the mouth) and retried 1.5 s later walked into a lane
+    // somebody had entered meanwhile. Not from the trigger itself (that walk is a no-op; the checks
+    // around the press cover it).
+    let approach = null, restWaits = 0, yieldApproach = null;
+    for (let tryNo = 0; tryNo < APPROACH_TRIES && !(door.lift && liftAt >= 0) && !fromStub; tryNo++) {
       if (tryNo) { await sleep(1500); guard(); }
+      if (door.lane && !(c.self.row === trigger[0] && c.self.col === trigger[1])) {
+        const ahead = laneAhead(c, door, inward);
+        if (ahead.length) { yieldApproach = ahead; break; }
+      }
       await standUp(s, isInterrupted);
       approach = await s.walkTo(trigger[1], trigger[0], { maxSteps: 50, hardCap: 60, beforeMutation: guard });
       await s.confirmPosition?.();
@@ -947,6 +985,7 @@ export async function guildPassage(k, destination, isInterrupted) {
         }
       }
     }
+    if (yieldApproach) { await giveWay(yieldApproach, 'approach'); continue; }
     if ((c.self.row !== trigger[0] || c.self.col !== trigger[1]) && !(door.lift && liftAt >= 0)) {
       // WHO STANDS NEAR THE TRIGGER, by name: the likeliest reason a walk in this hall stops short.
       const near = [...(c.room?.objects?.values?.() ?? [])].filter(o => o.id !== c.selfId && Number.isFinite(o.row)

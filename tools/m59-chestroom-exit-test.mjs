@@ -121,6 +121,9 @@ function hall(start, { refuseAcross = false, bodies = [], onSleep = null, world 
   return { k, c, g, map, observed, opened, log, objects, trail, said, slept };
 }
 const sleptMs = slept => slept.reduce((t, w) => t + w.ms, 0);
+// The commit settle at the column mouth r15c4 is a second look before committing, not a queue.
+const atMouth = p => p.row === 15 && p.col === 4;
+const queued = slept => slept.filter(w => !atMouth(w.at));
 
 test('the shipped ceiling table is the version the runtime will apply', () => {
   const table = JSON.parse(readFileSync(new URL('../substrate/m59-ceiling-doors.json', import.meta.url)));
@@ -227,7 +230,7 @@ test('from the chest room, going OUT with the trigger taken: waits in the chest 
     onSleep: ({ objects, slept }) => { if (slept.length >= 3) objects.delete(77); } });
   await guildPassage(k, 0, () => false);
   assert.ok(slept.length >= 3);
-  assert.ok(slept.every(w => w.at.row === 17 && w.at.col === 2), 'queued at r17c2, off the column and its mouth');
+  assert.ok(queued(slept).every(w => w.at.row === 17 && w.at.col === 2), 'queued at r17c2, off the column and its mouth');
   // Every wait was at r17c2, and the column (rows below 15) was entered only after the last visit there.
   const lastWaitSpot = trail.map(p => p.row === 17 && p.col === 2).lastIndexOf(true);
   const firstColumn = trail.findIndex(p => p.row < 15);
@@ -345,6 +348,8 @@ function assertClean({ world, A, B, ra, rb }, label) {
   assert.equal(rb.status, 'fulfilled', `${label}: the body going in: ${rb.reason?.message}`);
   assert.equal(guildSection(A.c.self.row, A.c.self.col), 3, `${label}: out (r${A.c.self.row}c${A.c.self.col})`);
   assert.ok(B.c.self.row >= 15 && guildSection(B.c.self.row, B.c.self.col) === 4, `${label}: in (r${B.c.self.row}c${B.c.self.col})`);
+  // The mouth r15c4 is lane: a body that arrived standing on it blocks the next body out.
+  assert.ok(!onLane(A.c.self) && !onLane(B.c.self), `${label}: both off the lane (out r${A.c.self.row}c${A.c.self.col}, in r${B.c.self.row}c${B.c.self.col})`);
   assert.deepEqual(world.headOn, [], `${label}: no step refused by the other body on the lane`);
   const notReached = [...A.log, ...B.log].filter(e => e.what === 'guild door trigger not reached');
   assert.equal(notReached.length, 0, `${label}: no trigger missed`);
@@ -365,7 +370,7 @@ test('at the column mouth, the outbound body counts a body on r7c8 as ahead with
   await guildPassage(k, 3, () => false);
   assert.ok(log.some(e => e.what === 'guild doorway: giving way' && e.where === 'column'), 'gave way at the mouth');
   assert.ok(slept.length >= 3, 'it waited for the body on the east end');
-  assert.ok(slept.every(w => !onLane(w.at)), 'off the lane: ' + JSON.stringify(slept.map(w => w.at)));
+  assert.ok(queued(slept).every(w => !onLane(w.at)), 'off the lane: ' + JSON.stringify(slept.map(w => w.at)));
   assert.ok(!log.some(e => e.what === 'guild door trigger not reached'));
   assert.equal(guildSection(c.self.row, c.self.col), 3);
 });
@@ -396,4 +401,85 @@ test('two-body release, randomized starts, latency and order (60 runs): both cro
       passwordMs: pw, stepMs: () => st + Math.floor(Math.random() * 4) });
     assertClean(r, `run ${i}: out r${or}c${oc}, in r${ir}c${ic}, password ${pw} ms, step ~${st} ms, ${outFirst ? 'out' : 'in'} first`);
   }
+});
+
+// ------------------------------------------------------------------ adversarial review of 6a9b30c4
+
+test('the walk to the column mouth stops short and the column fills: queues again, never enters the column with a body in it', async () => {
+  const t = hall({ row: 18, col: 4 }, { onSleep: ({ objects, slept }) => { if (slept.length >= 4) objects.delete(77); } });
+  const walk = t.k.s.walkTo;
+  let first = true;
+  t.k.s.walkTo = async (col, row, o) => {
+    if (first && row === 15 && col === 4) {   // stopped short, and meanwhile a body went into the column
+      first = false; t.objects.set(77, { flags: OF.PLAYER, ...OTHER(11, 4) });
+      return { reason: 'no_ground_gained' };
+    }
+    return walk(col, row, o);
+  };
+  await guildPassage(t.k, 3, () => false);
+  assert.ok(t.log.some(e => e.what === 'guild column mouth not reached: queueing again'));
+  assert.ok(t.log.some(e => e.what === 'guild doorway busy: queueing outside it'), 'it queued');
+  const lastWait = t.trail.map(p => p.row === 17 && p.col === 2).lastIndexOf(true);
+  assert.ok(lastWait > 0 && t.trail.findIndex(p => p.row < 15) > lastWait, 'not into the column until it was clear: ' + JSON.stringify(t.trail));
+  assert.ok(!t.log.some(e => e.what === 'guild door trigger not reached'));
+  assert.equal(guildSection(t.c.self.row, t.c.self.col), 3);
+});
+
+test('a walk to the trigger that stops short re-reads the lane before trying again, and gives way', async () => {
+  const t = hall({ row: 18, col: 4 }, { onSleep: ({ objects, slept }) => { if (slept.length >= 4) objects.delete(77); } });
+  const walk = t.k.s.walkTo;
+  let first = true;
+  t.k.s.walkTo = async (col, row, o) => {
+    if (first && row === 7 && col === 4) {    // stopped at r12c4; a body stepped into the stub meanwhile
+      first = false; t.c.self = { row: 12, col: 4 }; t.trail.push({ row: 12, col: 4 });
+      t.objects.set(77, { flags: OF.PLAYER, ...OTHER(7, 6) });
+      return { reason: 'no_ground_gained' };
+    }
+    return walk(col, row, o);
+  };
+  await guildPassage(t.k, 3, () => false);
+  assert.ok(t.log.some(e => e.what === 'guild doorway: giving way' && e.where === 'approach'), 'gave way on the retry');
+  assert.ok(t.said.length >= 1 && t.said.every(x => x.lane === 0), 'never said the word with the stub occupied');
+  assert.equal(guildSection(t.c.self.row, t.c.self.col), 3);
+});
+
+test('arriving on the lane with the step-off blocked: tries again, and ends off the lane', async () => {
+  const t = hall({ row: 9, col: 10 });
+  const walk = t.k.s.walkTo;
+  let refusals = 2;
+  t.k.s.walkTo = async (col, row, o) => {
+    if (row === 18 && col === 4 && refusals > 0) { refusals--; return { reason: 'object_blocked' }; }
+    return walk(col, row, o);
+  };
+  await guildPassage(t.k, 4, () => false);
+  assert.equal(refusals, 0, 'both refusals were spent');
+  assert.ok(!onLane(t.c.self), `off the lane (r${t.c.self.row}c${t.c.self.col})`);
+  assert.equal(guildSection(t.c.self.row, t.c.self.col), 4);
+});
+
+test('arriving on the lane with the step-off always blocked: a bounded number of tries, then arrival where it stands', async () => {
+  const t = hall({ row: 9, col: 10 });
+  const walk = t.k.s.walkTo;
+  let tries = 0;
+  t.k.s.walkTo = async (col, row, o) => {
+    if (row === 18 && col === 4) { tries++; return { reason: 'object_blocked' }; }
+    return walk(col, row, o);
+  };
+  await guildPassage(t.k, 4, () => false);
+  assert.ok(tries >= 2 && tries <= 4, `${tries} step-off tries`);
+  assert.equal(guildSection(t.c.self.row, t.c.self.col), 4);
+  assert.ok(sleptMs(t.slept) < 10_000, 'and the pauses between them are short');
+});
+
+test('at the column mouth the lane is read a second time after a settle of at least 400 ms', async () => {
+  // Clear on landing; a lagged position shows a body in the column during the settle.
+  const t = hall({ row: 18, col: 4 }, { onSleep: ({ c, objects, slept }) => {
+    if (c.self.row === 15 && c.self.col === 4 && !objects.has(77) && !slept.done) { slept.done = true; objects.set(77, { flags: OF.PLAYER, ...OTHER(10, 4) }); }
+    else if (slept.length >= 6) objects.delete(77);
+  } });
+  await guildPassage(t.k, 3, () => false);
+  const settle = t.slept.filter(w => atMouth(w.at));
+  assert.ok(sleptMs(settle.slice(0, 1)) >= 400 || sleptMs(settle) >= 400, 'settled at the mouth: ' + JSON.stringify(settle));
+  assert.ok(t.log.some(e => e.what === 'guild doorway: giving way' && e.where === 'column'), 'gave way on the second reading');
+  assert.equal(guildSection(t.c.self.row, t.c.self.col), 3);
 });
