@@ -8,9 +8,10 @@
 // (tools/autopilot/source.mjs) rebuilds the original single-file text for source-shape tests;
 // the `@part` markers are what it splices on.
 //
-// 26 methods: pull, deferCrowdedOceanPull, farmBuffContext, farmBuffAsk, farmBuffPass, castSelfSpell, pullFocusId,
+// 32 methods: pull, deferCrowdedOceanPull, farmBuffContext, farmBuffAsk, farmBuffPass, castSelfSpell, pullFocusId,
 //   closestPullable, closeOnQuarry, breakOut, pullFollowWaitMs, pullTargetCooling, deferPullTarget,
-//   combatApproachCooling, deferBlockedCombatApproach, deferUnreachableCombatApproach, finishFailedCombatApproach, finishChasePiece, pendingPullWait,
+//   combatApproachCooling, quarryBackoffResetSquares, quarryBackoffMs, approachBackoffRoom, quarryContact,
+//   quarryApproachFailed, deferBlockedCombatApproach, deferUnreachableCombatApproach, finishFailedCombatApproach, finishChasePiece, pendingPullWait,
 //   switchFromStalledPull, pullDidNotConvert, pullAttemptFailed, pullConverted, huntRoomCheck,
 //   yieldCheck, equipCheck, equippedNames
 import { closeIfHealed, mayLogoff, mayOverrideLogoff, noteLogoff } from '../m59-healing-session.mjs';
@@ -458,11 +459,15 @@ export class PullPart {
         return { closed: false, target: name, ...terminal };
       }
       if(!out.cancelled&&c.self&&!c.self.predicted&&['movement_deviation','object_blocked','no_ground_gained','spinning_without_packets'].includes(out.reason)){
-        const deferred=this.deferPullTarget(s.world?.room?.num,foe.id,`approach refused: ${out.reason}`);
-        if(deferred)deferred.approachSignature=quarryApproachSignature(s,c.room.objects.get(foe.id));
-        this.note('quarry approach deferred until its inputs change',{
-          target:name,at:`r${foe.row}c${foe.col}`,reason:out.reason,
-          until:deferred?.until,why:'retrying the same approach from the same pose and room bodies is a loop'});
+        // The first failure: deferred until its inputs change, as always. A repeat without contact backs it off for
+        // longer each time instead (quarryApproachFailed), which the ranking cannot reopen on a moved quarry.
+        const deferred=this.quarryApproachFailed(s.world?.room?.num,foe.id,`approach refused: ${out.reason}`,{target:name});
+        if(deferred&&!deferred.backoff){
+          deferred.approachSignature=quarryApproachSignature(s,c.room.objects.get(foe.id));
+          this.note('quarry approach deferred until its inputs change',{
+            target:name,at:`r${foe.row}c${foe.col}`,reason:out.reason,
+            until:deferred?.until,why:'retrying the same approach from the same pose and room bodies is a loop'});
+        }
       }
       return { closed: false, target: name, why: out.reason || 'could not get to it' };
     }
@@ -552,6 +557,16 @@ export class PullPart {
       const foe=this.s?.client?.room?.objects?.get?.(id),at=record.quarry_position;
       if(!foe||['row','col','x','y'].some(k=>foe[k]!==at[k])){store.delete(key);return null;}
     }
+    // A BACKED-OFF QUARRY (quarryApproachFailed) is NOT reopened by its position or the room's bodies changing:
+    // a fast monster and a busy room change both on every pass, which is exactly how the loop it ends survived.
+    // It reopens on contact, on coming close, on vanishing (a kill, a despawn), or when its time is up.
+    if(record.backoff){
+      const foe=this.s?.client?.room?.objects?.get?.(id),me=this.s?.client?.self;
+      const near=foe&&me&&!me.predicted&&Math.hypot(foe.row-me.row,foe.col-me.col)<=this.quarryBackoffResetSquares();
+      if(!foe||near){store.delete(key);this._approachFails?.delete(key);return null;}
+      if(record.until<=now){store.delete(key);return null;}
+      return record;
+    }
     if(record.approachSignature&&record.approachSignature!==quarryApproachSignature(this.s,this.s?.client?.room?.objects?.get?.(id))){
       store.delete(key);return null;
     }
@@ -570,6 +585,73 @@ export class PullPart {
   combatApproachCooling(room,foe) {
     const cooling=this.pullTargetCooling(room,foe?.id),me=this.s?.client?.self;
     return !!cooling?.combat_approach&&!!me&&Math.hypot(foe.row-me.row,foe.col-me.col)>PLAYER_REACH;
+  }
+
+  // ESCALATING BACK-OFF PER QUARRY. One failed approach defers the exact quarry for the usual pull cooldown (30 s)
+  // and keys it on the approach's inputs, so a changed pose or room reopens it -- unchanged. But a fast monster
+  // and a room with other bodies change those inputs on every pass, and huntPriority puts the same quarry first
+  // again the moment it reopens. t12, Ukgoth (599), 2026-12-26 02:40-03:05Z: one Guardian of Zjiria ~25 squares
+  // off, on a reachable square, chosen every pass for 25+ minutes -- "quarry approach deferred until its inputs
+  // change", "too far to approach this pass", movement_deviation, again -- while the trolls beside the body went
+  // unfought. So failures are COUNTED per quarry (room:id) without contact, and the second and later ones defer it
+  // for 60 s, 2 min, 4 min, capped at 5 min (policy.quarryBackoffMaxMs), by time alone (`record.backoff`).
+  // Contact (a landed hit on it, `quarryContact`), its disappearance (a kill, a despawn), coming within
+  // `quarryBackoffResetSquares` (4) and leaving the room all start the count again. SURVIVAL IS UNTOUCHED: the
+  // ranking filter (passFarm) and preyAvoid exempt anything within PLAYER_REACH, and a monster attacking us in
+  // melee is that close, which resets its back-off besides. A chase piece that moves is progress and never counts.
+  quarryBackoffResetSquares() {
+    return Math.max(PLAYER_REACH, Number(this.policy?.quarryBackoffResetSquares ?? 4));
+  }
+
+  quarryBackoffMs(failures) {
+    const base = Math.max(3_000, Number(this.policy?.pullTargetCooldownMs ?? 30_000));
+    const max = Math.max(base, Number(this.policy?.quarryBackoffMaxMs ?? 300_000));
+    return Math.min(max, base * 2 ** Math.max(0, (Number(failures) || 1) - 1));
+  }
+
+  approachBackoffRoom(room) {
+    if (room == null || this._approachFailRoom === room) return;
+    this._approachFailRoom = room;
+    this._approachFails?.clear();
+    for (const [k, r] of this.pullTargetCooldowns ?? []) if (r?.backoff && r.room !== room) this.pullTargetCooldowns.delete(k);
+  }
+
+  // A LANDED HIT ON (or the kill of) this exact quarry: its failure count and any back-off are over.
+  quarryContact(room, id) {
+    if (room == null || id == null) return;
+    const key = `${room}:${id}`;
+    this._approachFails?.delete(key);
+    const r = this.pullTargetCooldowns?.get(key);
+    if (r?.backoff) this.pullTargetCooldowns.delete(key);
+  }
+
+  // One more failed approach on this quarry. Returns the cooldown record it laid down (null when none), with
+  // `failures`. The first failure defers it exactly as before (`firstDefers`, the plain pull cooldown); the
+  // second and later ones back it off for longer each time and say so.
+  quarryApproachFailed(room, id, why, { now = Date.now(), firstDefers = true, target = null } = {}) {
+    if (room == null || id == null) return null;
+    this.approachBackoffRoom(room);
+    const fails = (this._approachFails ??= new Map()), key = `${room}:${id}`;
+    const prev = fails.get(key);
+    // A failure long after the last one is a new episode, not the next rung of the old one.
+    const stale = prev && now - prev.lastAt > 2 * this.quarryBackoffMs(prev.failures) + 60_000;
+    const failures = prev && !stale ? prev.failures + 1 : 1;
+    fails.set(key, { room, id, failures, lastAt: now });
+    if (failures < 2) {
+      if (!firstDefers) return null;
+      const record = this.deferPullTarget(room, id, why, now);
+      if (record) record.failures = 1;
+      return record;
+    }
+    const ms = this.quarryBackoffMs(failures);
+    const record = { room, id, at: now, until: now + ms, why, backoff: true, failures, combat_approach: true };
+    (this.pullTargetCooldowns ??= new Map()).set(key, record);
+    if (this.foeId === id) this.foeId = null;
+    if (!this.pendingPull) releaseQuarry(this.s?.name);
+    this.note('quarry backed off after repeated failed approaches - choosing another quarry', {
+      target, target_id: id, failures, backoff_ms: ms, until: record.until, reason: why,
+      why: 'each failed approach without contact lengthens the deferral; contact, a kill, coming close or leaving the room resets it' });
+    return record;
   }
 
   deferBlockedCombatApproach(result) {
@@ -632,6 +714,13 @@ export class PullPart {
       return true;
     }
     if(result?.fought===false&&(result.cancelled||result.left_room||result.reason==='movement_deviation'||isTerminalMovementReason(result.reason))){
+      // A REPEATED movement_deviation on the same quarry is the same loop as closeOnQuarry's. The first one still
+      // only returns control (firstDefers:false); the second and later back the quarry off (quarryApproachFailed).
+      if(result.reason==='movement_deviation'&&!result.cancelled&&!result.left_room&&!this.s.client?.self?.predicted){
+        const id=result.target_id??result.foe_id??null,foe=id!=null?this.s.client?.room?.objects?.get?.(id):null,me=this.s.client?.self;
+        if(foe&&me&&Math.hypot(foe.row-me.row,foe.col-me.col)>PLAYER_REACH)
+          this.quarryApproachFailed(this.s.world?.room?.num??null,id,'combat approach: movement_deviation',{firstDefers:false,target:result.target});
+      }
       this.note('combat approach returned control',{
         reason:result.reason,cancelled:!!result.cancelled,position:result.position??result.deviation?.position,
         deviation:result.deviation,why:'no attack occurred; the next pass must decide from the confirmed movement failure'});
