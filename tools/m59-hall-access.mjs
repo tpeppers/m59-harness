@@ -70,8 +70,13 @@ export async function waitForRecovery(call, agent, { atLeast = 0.95, maxMs = 8 *
     await sleepFn(everyMs);
   }
 }
+// A DOORWAY ANOTHER BODY IS STANDING IN (m59-guild-passage's lane queue ran out): nothing about this
+// body to recover from -- waitForRecovery would return at once at full health -- so give the other
+// body pauseMs to clear it.
+export const DOORWAY_OCCUPIED = /the doorway is occupied/i;
 // One pause between attempts: a survival cancel waits out the rest; anything else waits pauseMs.
 async function pauseBefore(call, agent, why, { pauseMs, sleepFn, recovery }) {
+  if (DOORWAY_OCCUPIED.test(String(why ?? ''))) { await sleepFn(pauseMs); return null; }
   if (SURVIVAL_CANCEL.test(String(why ?? '')) || DOOR_NOT_CROSSED.test(String(why ?? ''))) return waitForRecovery(call, agent, { sleepFn, ...recovery });
   await sleepFn(pauseMs); return null;
 }

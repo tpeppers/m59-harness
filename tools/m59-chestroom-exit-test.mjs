@@ -26,39 +26,55 @@ import { readFileSync } from 'node:fs';
 import { sharedRoomGeometry, STEP_MASK_VERSION } from './m59-roo.mjs';
 import { attachStepMasks } from './m59-routes.mjs';
 import { applyCeilingDoors } from './m59-ceiling-doors.mjs';
-import { guildPassage, guildSection, doors, doorwayAt, bodiesOn, HALLS, LANE_BACKOFF_MS } from './m59-guild-passage.mjs';
+import { guildPassage, guildSection, doors, doorwayAt, bodiesOn, HALLS, LANE_QUEUE_BUDGET_MS, waitForLane } from './m59-guild-passage.mjs';
 import { OF } from './m59-parse.mjs';
 
 const OPEN = { 59: 190, 55: 230, 53: 240, 3: 250 };
 
-function hall(start, { refuseAcross = false, bodies = [], onSleep = null } = {}) {
+// `world` shares one map, geometry, door state and set of bodies between two sessions (`selfId`
+// tells them apart); `concurrent` makes every step and every clock sleep yield to the event loop,
+// so two passages interleave square by square, and leaves the doors to the passages (no shut at the
+// start of each walk, which would slam a door the other body just opened).
+function makeWorld() {
   const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url)));
   attachStepMasks(map);
-  const g = sharedRoomGeometry(map.rooms[714]), observed = new Map(), opened = [], log = [];
+  const g = sharedRoomGeometry(map.rooms[714]), observed = new Map();
   applyCeilingDoors(map, 714, observed);
+  return { map, g, observed, objects: new Map(), opened: [] };
+}
+const tick = () => new Promise(r => setImmediate(r));
+
+function hall(start, { refuseAcross = false, bodies = [], onSleep = null, world = makeWorld(), selfId = 1,
+                       concurrent = false, name = 'Self' } = {}) {
+  const { map, g, observed, objects, opened } = world, log = [];
   // Other bodies: players standing still, which the mover cannot step onto (object_blocked).
-  const objects = new Map(bodies.map(b => [b.id, { flags: OF.PLAYER, ...b }]));
+  for (const b of bodies) objects.set(b.id, { flags: OF.PLAYER, ...b });
   const trail = [{ ...start }], said = [];
-  const c = { selfId: 1, self: { ...start }, room: { id: 2572, sectorHeights: observed, objects }, evSeq: 0, events: [],
+  const c = { selfId, self: { ...start }, room: { id: 2572, sectorHeights: observed, objects }, evSeq: 0, events: [],
     waitFor: async ({ since, match }) => ({ events: c.events.filter(e => e.seq > since && (!match || match(e))) }) };
+  // In a shared world this session's own body is one of the objects the other session sees.
+  if (concurrent) objects.set(selfId, { id: selfId, flags: OF.PLAYER, name, get row() { return c.self.row; }, get col() { return c.self.col; } });
   const open = id => {
-    opened.push(id); observed.set(id, { type: 5, height: OPEN[id] });
+    // Concurrent, the door carries when it opened, as the live sector-height reading does: the other
+    // body reads "open" from it (doorOpenNow) while it is open.
+    opened.push(id); observed.set(id, { type: 5, height: OPEN[id], ...(concurrent ? { at: Date.now() } : {}) });
     c.events.push({ kind: 'sector-height', sector: id, room: 2572, height: OPEN[id], speed: 0,
       at: Date.now(), seq: ++c.evSeq });
     applyCeilingDoors(map, 714, observed);
   };
-  const shutAll = () => { observed.clear(); applyCeilingDoors(map, 714, observed); };
+  const shutAll = () => { if (concurrent) return; observed.clear(); applyCeilingDoors(map, 714, observed); };
   c.go = () => {
     const { row, col } = c.self;
     if (col === 28 && [3, 4].includes(row)) open(59);
     else if (col === 10 && [18, 19].includes(row)) open(55);
     else if (col === 13 && [11, 13].includes(row)) open(53);
   };
-  const occupied = (row, col) => [...objects.values()].some(o => o.row === row && o.col === col);
+  const occupied = (row, col) => [...objects.values()].some(o => o.id !== selfId && o.row === row && o.col === col);
   const lands = (row, col) => !occupied(row, col) && g.moverStepLands(c.self.row, c.self.col, row, col) &&
     !(refuseAcross && c.self.row === 7 && c.self.col === 7 && row === 7 && col === 8);
   const s = { need: () => c, world: { geometry: g }, pacer: { submit: async (_k, fn) => fn() },
     async step(col, row) {
+      if (concurrent) await tick();
       if (!lands(row, col)) return { moved: false, reason: occupied(row, col) ? 'object_blocked' : 'the mover refused the step' };
       c.self = { row, col }; trail.push({ row, col }); return { moved: true };
     },
@@ -69,6 +85,7 @@ function hall(start, { refuseAcross = false, bodies = [], onSleep = null } = {})
       const path = g.path(c.self.row, c.self.col, row, col);
       if (!path.found) return { reason: 'coarse grid failed (no route through the geometry)' };
       for (const next of path.steps) {
+        if (concurrent) await tick();
         if (!lands(next.row, next.col)) return { reason: occupied(next.row, next.col) ? 'object_blocked' : 'no_ground_gained' };
         c.self = { row: next.row, col: next.col }; trail.push({ ...c.self });
       }
@@ -77,10 +94,14 @@ function hall(start, { refuseAcross = false, bodies = [], onSleep = null } = {})
   const slept = [];
   const k = { s, note: (what, facts) => log.push({ what, ...facts }),
     sayHallPassword: async () => { said.push({ ...c.self, lane: bodiesOn(c, doors[3].lane).length }); open(3); return { ok: true }; },
-    // The lane backoff runs on this clock: `onSleep` lets a test move the other bodies between waits.
-    clock: { now: Date.now, sleep: async ms => { slept.push({ ms, at: { ...c.self } }); onSleep?.({ c, objects, slept }); } } };
+    // The lane queue runs on this clock: `onSleep` lets a test move the other bodies between waits.
+    clock: { now: Date.now, sleep: async ms => {
+      slept.push({ ms, at: { ...c.self } }); onSleep?.({ c, objects, slept });
+      if (concurrent) await new Promise(r => setTimeout(r, Math.max(1, ms / 25)));
+    } } };
   return { k, c, g, map, observed, opened, log, objects, trail, said, slept };
 }
+const sleptMs = slept => slept.reduce((t, w) => t + w.ms, 0);
 
 test('the shipped ceiling table is the version the runtime will apply', () => {
   const table = JSON.parse(readFileSync(new URL('../substrate/m59-ceiling-doors.json', import.meta.url)));
@@ -187,20 +208,97 @@ test('from the chest room, going OUT with the trigger taken: waits in the chest 
   const { k, c, slept, said, trail } = hall({ row: 17, col: 4 }, { bodies: [OTHER(7, 4)],
     onSleep: ({ objects, slept }) => { if (slept.length >= 3) objects.delete(77); } });
   await guildPassage(k, 0, () => false);
-  assert.equal(slept.length, 3);
-  assert.ok(slept.every(w => w.at.row === 16 && w.at.col === 5), 'queued at r16c5, off the column');
-  // Every wait was at r16c5, and the column (rows below 15) was entered only after the last visit there.
-  const lastWaitSpot = trail.map(p => p.row === 16 && p.col === 5).lastIndexOf(true);
+  assert.ok(slept.length >= 3);
+  assert.ok(slept.every(w => w.at.row === 17 && w.at.col === 2), 'queued at r17c2, off the column and its mouth');
+  // Every wait was at r17c2, and the column (rows below 15) was entered only after the last visit there.
+  const lastWaitSpot = trail.map(p => p.row === 17 && p.col === 2).lastIndexOf(true);
   const firstColumn = trail.findIndex(p => p.row < 15);
   assert.ok(lastWaitSpot > 0 && firstColumn > lastWaitSpot, 'did not set foot in the column while the lane was busy: ' + JSON.stringify(trail));
   assert.ok(said.length >= 1 && said.every(x => x.lane === 0), 'the word was only said with no other body on the lane');
   assert.equal(guildSection(c.self.row, c.self.col), 0);
 });
 
-test('a doorway that never clears: a bounded wait, then the refusal hall-access retries, and no word said', async () => {
+test('a doorway that never clears: one bounded queue for the whole passage, then the refusal hall-access retries, and no word said', async () => {
   const { k, slept, said } = hall({ row: 17, col: 4 }, { bodies: [OTHER(7, 5, 'Piggy', 78)] });
   await assert.rejects(guildPassage(k, 0, () => false),
     /guild door 3 could not be crossed: the doorway is occupied \(Piggy at r7c5\)/);
-  assert.equal(slept.length, LANE_BACKOFF_MS.length, 'every backoff step, no more');
+  const total = sleptMs(slept);
+  assert.ok(total >= LANE_QUEUE_BUDGET_MS && total < LANE_QUEUE_BUDGET_MS + 2000, `queued ${total} ms, the budget and no more`);
+  assert.ok(slept.every(w => w.ms <= 500), 'in slices of half a second at most (an interruption is seen in time)');
   assert.equal(said.length, 0);
+});
+
+// ------------------------------------------------------------------ review of c8bc297a: the column and the east end
+
+test('the lane runs from the column mouth r15c4 up c4 and along row 7 to r7c8; the waiting squares are off it', () => {
+  const d = doors[3];
+  for (let r = 8; r <= 15; r++) assert.ok(onLane({ row: r, col: 4 }), `r${r}c4 is lane`);
+  assert.deepEqual(d.lane[0], [15, 4], 'ordered from the inner mouth');
+  assert.deepEqual(d.lane[d.lane.length - 1], [7, 8], 'to the outer end');
+  for (const side of ['inner', 'outer']) {
+    assert.ok(!onLane({ row: d.wait[side][0], col: d.wait[side][1] }), `wait.${side} is off the lane`);
+    assert.ok(!onLane({ row: d.clear[side][0], col: d.clear[side][1] }), `clear.${side} is off the lane`);
+    assert.notDeepEqual(d.clear[side], d.wait[side], `an arrival does not walk onto the ${side} queue`);
+  }
+});
+
+test('from the chest room, going OUT with a body in the COLUMN: queues at r17c2, never enters the column', async () => {
+  const { k, c, slept, trail } = hall({ row: 18, col: 4 }, { bodies: [OTHER(11, 4)],
+    onSleep: ({ objects, slept }) => { if (slept.length >= 4) objects.delete(77); } });
+  await guildPassage(k, 3, () => false);
+  assert.deepEqual(slept[0].at, { row: 17, col: 2 });
+  const lastWaitSpot = trail.map(p => p.row === 17 && p.col === 2).lastIndexOf(true);
+  assert.ok(trail.findIndex(p => p.row < 15) > lastWaitSpot, 'not into the column until it was clear');
+  assert.equal(guildSection(c.self.row, c.self.col), 3);
+});
+
+test('going IN from the stub with a body in the COLUMN: out east and queue, never west onto the column', async () => {
+  const { k, c, slept, trail } = hall({ row: 7, col: 6 }, { bodies: [OTHER(10, 4)],
+    onSleep: ({ objects, slept }) => { if (slept.length >= 2) objects.delete(77); } });
+  await guildPassage(k, 4, () => false);
+  const firstWait = trail.findIndex(p => p.row === 9 && p.col === 10);
+  assert.ok(firstWait > 0 && trail.slice(0, firstWait).every(p => p.col >= 6), 'east first: ' + JSON.stringify(trail.slice(0, firstWait + 1)));
+  assert.deepEqual(slept[0].at, { row: 9, col: 10 });
+  assert.ok(c.self.row >= 15, `then in (r${c.self.row}c${c.self.col})`);
+});
+
+test('the EAST END GIVES WAY: on r7c8 heading in with a body in the stub, it steps back to r9c10 and says nothing until it clears', async () => {
+  const { k, c, slept, said, log } = hall({ row: 7, col: 8 }, { bodies: [OTHER(7, 6)],
+    onSleep: ({ objects, slept }) => { if (slept.length >= 3) objects.delete(77); } });
+  await guildPassage(k, 4, () => false);
+  assert.ok(log.some(e => e.what === 'guild doorway: giving way' && e.where === 'outer end'));
+  assert.deepEqual(slept[0].at, { row: 9, col: 10 }, 'queued on the hall side, off the lane');
+  assert.ok(slept.every(w => !onLane(w.at)));
+  assert.ok(said.length >= 1 && said.every(x => x.lane === 0), 'never said the word with the stub occupied');
+  assert.ok(c.self.row >= 15, `then in (r${c.self.row}c${c.self.col})`);
+});
+
+test('the queue sleeps in slices and stops on an interruption', async () => {
+  const { k } = hall({ row: 17, col: 2 }, { bodies: [OTHER(7, 5)] });
+  let n = 0;
+  const sleepFn = async ms => { assert.ok(ms <= 500, `a slice of ${ms} ms`); n++; };
+  await assert.rejects(waitForLane(k, doors[3], 'inner', { sleepFn, guard: () => { if (n >= 3) throw new Error('guild passage paused for survival'); } }),
+    /paused for survival/);
+  assert.equal(n, 3, 'seen within a slice');
+});
+
+test('two bodies released on opposite sides in the same tick: both cross, no head-on, no refusal', async () => {
+  const world = makeWorld();
+  const A = hall({ row: 17, col: 2 }, { world, selfId: 1, concurrent: true, name: 'Out' });
+  const B = hall({ row: 9, col: 10 }, { world, selfId: 2, concurrent: true, name: 'In' });
+  const [ra, rb] = await Promise.allSettled([guildPassage(A.k, 3, () => false), guildPassage(B.k, 4, () => false)]);
+  assert.equal(ra.status, 'fulfilled', `the body going out: ${ra.reason?.message}`);
+  assert.equal(rb.status, 'fulfilled', `the body going in: ${rb.reason?.message}`);
+  assert.equal(guildSection(A.c.self.row, A.c.self.col), 3);
+  assert.ok(B.c.self.row >= 15 && guildSection(B.c.self.row, B.c.self.col) === 4, `in (r${B.c.self.row}c${B.c.self.col})`);
+  assert.ok(!onLane(A.c.self) && !onLane(B.c.self), 'both off the lane at the end');
+  // Neither body's walk was ever stopped by the other on the lane.
+  const blocked = [...A.log, ...B.log].filter(e => e.what === 'guild door trigger not reached');
+  assert.equal(blocked.length, 0);
+  // Both orders of release, for the other tie.
+  const world2 = makeWorld();
+  const B2 = hall({ row: 9, col: 10 }, { world: world2, selfId: 2, concurrent: true, name: 'In' });
+  const A2 = hall({ row: 17, col: 2 }, { world: world2, selfId: 1, concurrent: true, name: 'Out' });
+  const r2 = await Promise.allSettled([guildPassage(B2.k, 4, () => false), guildPassage(A2.k, 3, () => false)]);
+  assert.ok(r2.every(r => r.status === 'fulfilled'), r2.map(r => r.reason?.message).join(' | '));
 });
