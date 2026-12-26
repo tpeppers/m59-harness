@@ -478,19 +478,24 @@ export async function waitForLane(k, door, side, { guard = () => {}, sleepFn = s
 /**
  * THE BODIES AHEAD ON THE LANE for a body about to commit to it, `inward` or out. `lane` is ordered
  * inner mouth -> outer end; ahead is toward the end it is heading for, so the front of a queue never
- * waits on the body behind it. THE EAST END GIVES WAY: a body on the outer end (r7c8) heading in waits
- * for anything ahead of it, so a body heading out does not count one standing there -- unless the
- * door is open, when it may already be walking in.
+ * waits on the body behind it.
+ *
+ * A BODY ON THE OUTER END (r7c8) IS AHEAD OF ONE GOING OUT, door open or shut (review of 1d7e3fd5).
+ * It used to be skipped while the door read shut ("the east end gives way"), but a body heading in
+ * checks once on landing there and then says the word: for the password's round trip and the door
+ * event (~0.3-1 s live) it stands on r7c8, committed, with the door still reading shut -- and the body
+ * at the column mouth set off up the column into it. Counting it costs no liveness: `waitForLane`
+ * already counts every lane square, r7c8 included, so a body PARKED there (not passing) held the
+ * outbound queue before this check was ever reached; here it only turns a head-on into a give-way.
+ * The inbound side closes its half of the window by re-reading this, door open, before it steps into
+ * the stub (`guildPassage`). Two bodies that read each other in the same tick both give way; the
+ * queue's jittered settle splits them, the give-way cap and the passage's queue budget bound it.
  */
-export function laneAhead(c, door, inward, room = LEGACY_HALL) {
+export function laneAhead(c, door, inward) {
   const lane = door.lane ?? [];
   const at = lane.findIndex(([r, cc]) => r === c.self.row && cc === c.self.col);
   const i = at >= 0 ? at : inward ? lane.length : -1;
-  const ahead = inward ? lane.slice(0, i) : lane.slice(i + 1);
-  const end = lane[lane.length - 1];
-  const squares = inward || !end ? ahead
-    : ahead.filter(([r, cc]) => !(r === end[0] && cc === end[1]) || doorOpenNow(c, room, door));
-  return bodiesOn(c, squares);
+  return bodiesOn(c, inward ? lane.slice(0, i) : lane.slice(i + 1));
 }
 
 // THE BAKED LINE ACROSS EACH DOOR, AND WHY THERE IS ONE.
@@ -911,7 +916,7 @@ export async function guildPassage(k, destination, isInterrupted) {
     // going in it leaves east and queues -- so the body on the trigger says the word and goes.)
     if (door.lane && !fromStub && !inward && onSquares(door.lane, c.self.row, c.self.col)
         && !(c.self.row === trigger[0] && c.self.col === trigger[1])) {
-      const ahead = laneAhead(c, door, false, room);
+      const ahead = laneAhead(c, door, false);
       if (ahead.length) { await giveWay(ahead, 'column'); continue; }
     }
     // UP TO THREE APPROACHES. Prod 2026-10-27: Kermit (door 59, stopped at r2c33 after 3 steps) and Lew (door 55, r20c18)
@@ -965,9 +970,10 @@ export async function guildPassage(k, destination, isInterrupted) {
     }
     // THE EAST END GIVES WAY: a body on the outer end of a lane, heading in, with a body ahead of it
     // in the stub or the column (one coming out), steps back to the hall-side waiting square and queues.
-    // This is checked on landing on the trigger, which also covers a body that STARTED on it.
+    // This is checked on landing on the trigger, which also covers a body that STARTED on it -- and
+    // again with the door open, just before the first step into the stub (below).
     if (door.lane && !fromStub && inward) {
-      const ahead = laneAhead(c, door, true, room);
+      const ahead = laneAhead(c, door, true);
       if (ahead.length) { await giveWay(ahead, 'outer end'); continue; }
     }
     // `lastPress` is the scene of the last press that did not open (m59-door-refusal.mjs): the
@@ -985,7 +991,7 @@ export async function guildPassage(k, destination, isInterrupted) {
         pressSuffix(ride.lastPress));
       continue;
     }
-    let crossed = false, refused = 0, lastPress = null;
+    let crossed = false, refused = 0, lastPress = null, yieldTo = null;
     for (let attempt = 0; attempt < 3 && !crossed; attempt++) {
       if (isInterrupted()) throw new Error('guild passage paused for survival');
       await standUp(s, isInterrupted);
@@ -1057,6 +1063,14 @@ export async function guildPassage(k, destination, isInterrupted) {
         }
         continue;
       }
+      // THE COMMIT, FROM THE INBOUND SIDE (review of 1d7e3fd5): the door is open and nothing has moved
+      // yet. Read the lane ahead -- the stub and the whole column -- once more, with no await between
+      // this reading and the first step: a body that reached the column mouth while the word was in
+      // flight is seen here, and this body steps back off the lane to queue instead of walking into it.
+      if (door.lane && inward && !fromStub) {
+        const ahead = laneAhead(c, door, true);
+        if (ahead.length) { yieldTo = ahead; break; }
+      }
       // Do not coalesce across the entrance: its first and second hotplates
       // occupy consecutive squares and must be crossed in order. Confirm each
       // short step, then plan from the body's actual position.
@@ -1099,6 +1113,7 @@ export async function guildPassage(k, destination, isInterrupted) {
         while (Date.now() < retryAt && !isInterrupted()) await sleep(100);
       }
     }
+    if (yieldTo) { await giveWay(yieldTo, 'door open'); continue; }
     if (!crossed && inward && door.stub && doorwayAt(c.self.row, c.self.col, room)) continue;
     // LEFT THE STUB ONLY TO GET OUT OF THE WAY: queue outside until the lane is clear, then go in.
     if (crossed && fromStub?.exit) { await waitForLane(k, door, 'outer', laneOpts); continue; }

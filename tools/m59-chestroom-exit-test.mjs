@@ -30,23 +30,34 @@ import { guildPassage, guildSection, doors, doorwayAt, bodiesOn, HALLS, LANE_QUE
 import { OF } from './m59-parse.mjs';
 
 const OPEN = { 59: 190, 55: 230, 53: 240, 3: 250 };
+const onLane = p => doors[3].lane.some(([r, c]) => r === p.row && c === p.col);
 
 // `world` shares one map, geometry, door state and set of bodies between two sessions (`selfId`
 // tells them apart); `concurrent` makes every step and every clock sleep yield to the event loop,
 // so two passages interleave square by square, and leaves the doors to the passages (no shut at the
 // start of each walk, which would slam a door the other body just opened).
+// The parsed map is read once (it is most of a run's time): a world never outlives the next one's
+// creation, and creating one resets every door in the geometry with its own empty `observed`.
+let MAP = null;
 function makeWorld() {
-  const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url)));
-  attachStepMasks(map);
+  const map = MAP ??= (() => { const m = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url)));
+    attachStepMasks(m); return m; })();
   const g = sharedRoomGeometry(map.rooms[714]), observed = new Map();
   applyCeilingDoors(map, 714, observed);
-  return { map, g, observed, objects: new Map(), opened: [] };
+  // `headOn` records every step one passage body refused because another stood on a LANE square:
+  // the face-off in the one-square doorway the lane logic exists to prevent.
+  return { map, g, observed, objects: new Map(), opened: [], headOn: [] };
 }
 const tick = () => new Promise(r => setImmediate(r));
+const later = ms => new Promise(r => setTimeout(r, ms));
 
+// `stepMs` (a number, or a function returning one) delays every step, and `passwordMs` the server's
+// answer to the word, in real time: the live round trip in which the door is not yet seen open.
 function hall(start, { refuseAcross = false, bodies = [], onSleep = null, world = makeWorld(), selfId = 1,
-                       concurrent = false, name = 'Self' } = {}) {
-  const { map, g, observed, objects, opened } = world, log = [];
+                       concurrent = false, name = 'Self', stepMs = 0, passwordMs = 0, random = null } = {}) {
+  const { map, g, observed, objects, opened, headOn } = world, log = [];
+  const delay = v => typeof v === 'function' ? v() : v;
+  const pace = async () => { const ms = delay(stepMs); if (ms > 0) await later(ms); else await tick(); };
   // Other bodies: players standing still, which the mover cannot step onto (object_blocked).
   for (const b of bodies) objects.set(b.id, { flags: OF.PLAYER, ...b });
   const trail = [{ ...start }], said = [];
@@ -70,12 +81,16 @@ function hall(start, { refuseAcross = false, bodies = [], onSleep = null, world 
     else if (col === 13 && [11, 13].includes(row)) open(53);
   };
   const occupied = (row, col) => [...objects.values()].some(o => o.id !== selfId && o.row === row && o.col === col);
+  const blockedBy = (row, col) => {
+    if (concurrent && onLane({ row, col })) headOn.push({ name, at: { ...c.self }, into: { row, col } });
+    return 'object_blocked';
+  };
   const lands = (row, col) => !occupied(row, col) && g.moverStepLands(c.self.row, c.self.col, row, col) &&
     !(refuseAcross && c.self.row === 7 && c.self.col === 7 && row === 7 && col === 8);
   const s = { need: () => c, world: { geometry: g }, pacer: { submit: async (_k, fn) => fn() },
     async step(col, row) {
-      if (concurrent) await tick();
-      if (!lands(row, col)) return { moved: false, reason: occupied(row, col) ? 'object_blocked' : 'the mover refused the step' };
+      if (concurrent) await pace();
+      if (!lands(row, col)) return { moved: false, reason: occupied(row, col) ? blockedBy(row, col) : 'the mover refused the step' };
       c.self = { row, col }; trail.push({ row, col }); return { moved: true };
     },
     // Every walk starts with the doors shut: they close five seconds after opening, and a
@@ -85,15 +100,19 @@ function hall(start, { refuseAcross = false, bodies = [], onSleep = null, world 
       const path = g.path(c.self.row, c.self.col, row, col);
       if (!path.found) return { reason: 'coarse grid failed (no route through the geometry)' };
       for (const next of path.steps) {
-        if (concurrent) await tick();
-        if (!lands(next.row, next.col)) return { reason: occupied(next.row, next.col) ? 'object_blocked' : 'no_ground_gained' };
+        if (concurrent) await pace();
+        if (!lands(next.row, next.col)) return { reason: occupied(next.row, next.col) ? blockedBy(next.row, next.col) : 'no_ground_gained' };
         c.self = { row: next.row, col: next.col }; trail.push({ ...c.self });
       }
       return { arrived: true };
     } };
   const slept = [];
-  const k = { s, note: (what, facts) => log.push({ what, ...facts }),
-    sayHallPassword: async () => { said.push({ ...c.self, lane: bodiesOn(c, doors[3].lane).length }); open(3); return { ok: true }; },
+  const k = { s, note: (what, facts) => log.push({ what, ...facts }), ...(random ? { random } : {}),
+    sayHallPassword: async () => {
+      said.push({ ...c.self, lane: bodiesOn(c, doors[3].lane).length });
+      const ms = delay(passwordMs); if (ms > 0) await later(ms);
+      open(3); return { ok: true };
+    },
     // The lane queue runs on this clock: `onSleep` lets a test move the other bodies between waits.
     clock: { now: Date.now, sleep: async ms => {
       slept.push({ ms, at: { ...c.self } }); onSleep?.({ c, objects, slept });
@@ -150,7 +169,6 @@ test('a crossing that stops in the doorway is not reported as crossed', async ()
 // Six bodies deadlocked in door 3's stub r7c4..r7c7 for five hours: r7c5..r7c7 are filed with the
 // chests, so a body there read "at the chests" and, going out, walked WEST to the trigger r7c4 --
 // where two bodies heading out needed the stub free to cross east.
-const onLane = p => doors[3].lane.some(([r, c]) => r === p.row && c === p.col);
 const OTHER = (row, col, name = 'Janice', id = 77) => ({ id, row, col, name });
 
 test('the stub r7c5..r7c7 is door 3\'s doorway; the trigger, the across square and every other hall have none', () => {
@@ -301,4 +319,81 @@ test('two bodies released on opposite sides in the same tick: both cross, no hea
   const A2 = hall({ row: 17, col: 2 }, { world: world2, selfId: 1, concurrent: true, name: 'Out' });
   const r2 = await Promise.allSettled([guildPassage(B2.k, 4, () => false), guildPassage(A2.k, 3, () => false)]);
   assert.ok(r2.every(r => r.status === 'fulfilled'), r2.map(r => r.reason?.message).join(' | '));
+});
+
+// ------------------------------------------------------------------ the password window (review of 1d7e3fd5)
+//
+// Between the inbound body's lane check on r7c8 and the door being seen open (the password's round
+// trip and the door event, ~0.3-1 s live), an outbound body at the column mouth read r7c8 as "the
+// east end, it gives way" and committed to the column, while the inbound one walked into the stub:
+// head-on. Reproduced with 200-500 ms of password latency and 60 ms a step, starts r16c4 and r7c9.
+const seeded = seed => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+async function release({ out, inn, outFirst = true, stepMs = 0, passwordMs = 0, seed = 1 }) {
+  const world = makeWorld();
+  const mk = (start, id, name) => hall(start, { world, selfId: id, concurrent: true, name, stepMs, passwordMs, random: seeded(seed * 31 + id) });
+  const order = outFirst ? [['out', out, 1, 'Out'], ['in', inn, 2, 'In']] : [['in', inn, 2, 'In'], ['out', out, 1, 'Out']];
+  const bodies = Object.fromEntries(order.map(([k, start, id, name]) => [k, mk(start, id, name)]));
+  const runs = order.map(([k]) => guildPassage(bodies[k].k, k === 'out' ? 3 : 4, () => false));
+  const [r1, r2] = await Promise.allSettled(runs);
+  const res = Object.fromEntries(order.map(([k], i) => [k, i ? r2 : r1]));
+  return { world, A: bodies.out, B: bodies.in, ra: res.out, rb: res.in };
+}
+function assertClean({ world, A, B, ra, rb }, label) {
+  assert.equal(ra.status, 'fulfilled', `${label}: the body going out: ${ra.reason?.message}`);
+  assert.equal(rb.status, 'fulfilled', `${label}: the body going in: ${rb.reason?.message}`);
+  assert.equal(guildSection(A.c.self.row, A.c.self.col), 3, `${label}: out (r${A.c.self.row}c${A.c.self.col})`);
+  assert.ok(B.c.self.row >= 15 && guildSection(B.c.self.row, B.c.self.col) === 4, `${label}: in (r${B.c.self.row}c${B.c.self.col})`);
+  assert.deepEqual(world.headOn, [], `${label}: no step refused by the other body on the lane`);
+  const notReached = [...A.log, ...B.log].filter(e => e.what === 'guild door trigger not reached');
+  assert.equal(notReached.length, 0, `${label}: no trigger missed`);
+}
+
+test('the password window: password latency and slow steps, out from r16c4 and in from r7c9, both orders -- no head-on', async () => {
+  for (const outFirst of [true, false]) for (const passwordMs of [200, 350, 500]) {
+    const r = await release({ out: { row: 16, col: 4 }, inn: { row: 7, col: 9 }, outFirst, stepMs: 60, passwordMs });
+    assertClean(r, `${outFirst ? 'out' : 'in'} first, password ${passwordMs} ms`);
+  }
+});
+
+test('at the column mouth, the outbound body counts a body on r7c8 as ahead with the door shut, and gives way', async () => {
+  // Starting ON the mouth (on the lane) skips the outside queue: only the commit check stands between it
+  // and the column. The door reads shut, as it does while the body on r7c8 waits for its password.
+  const { k, c, slept, log } = hall({ row: 15, col: 4 }, { bodies: [OTHER(7, 8)],
+    onSleep: ({ objects, slept }) => { if (slept.length >= 3) objects.delete(77); } });
+  await guildPassage(k, 3, () => false);
+  assert.ok(log.some(e => e.what === 'guild doorway: giving way' && e.where === 'column'), 'gave way at the mouth');
+  assert.ok(slept.length >= 3, 'it waited for the body on the east end');
+  assert.ok(slept.every(w => !onLane(w.at)), 'off the lane: ' + JSON.stringify(slept.map(w => w.at)));
+  assert.ok(!log.some(e => e.what === 'guild door trigger not reached'));
+  assert.equal(guildSection(c.self.row, c.self.col), 3);
+});
+
+test('the inbound body re-reads the lane with the door open, before it steps into the stub, and gives way', async () => {
+  // The column is clear when it lands on r7c8; a body reaches the mouth while the word is in flight.
+  const t = hall({ row: 7, col: 8 }, {
+    onSleep: ({ objects }) => objects.delete(77) });
+  const say = t.k.sayHallPassword;
+  let n = 0;
+  t.k.sayHallPassword = async () => { if (n++ === 0) t.objects.set(77, { flags: OF.PLAYER, ...OTHER(15, 4) }); return say(); };
+  await guildPassage(t.k, 4, () => false);
+  const gave = t.log.filter(e => e.what === 'guild doorway: giving way');
+  assert.ok(gave.some(e => e.where === 'door open'), 'gave way with the door open: ' + JSON.stringify(gave));
+  assert.ok(t.trail.findIndex(p => p.row === 7 && p.col <= 7) > t.trail.findIndex(p => p.row === 9 && p.col === 10),
+    'not into the stub before it had stepped back off the lane: ' + JSON.stringify(t.trail));
+  assert.ok(t.c.self.row >= 15, `then in (r${t.c.self.row}c${t.c.self.col})`);
+});
+
+test('two-body release, randomized starts, latency and order (60 runs): both cross, never head-on', async () => {
+  const outs = [[16, 2], [16, 4], [16, 6], [17, 2], [17, 4], [18, 3], [18, 4], [19, 5], [20, 4]];
+  const ins = [[7, 9], [7, 10], [8, 9], [8, 10], [9, 9], [9, 10], [6, 9], [5, 10], [10, 8]];
+  const rnd = seeded(714);
+  for (let i = 0; i < 60; i++) {
+    const [or, oc] = outs[Math.floor(rnd() * outs.length)], [ir, ic] = ins[Math.floor(rnd() * ins.length)];
+    const pw = Math.floor(rnd() * 300), st = Math.floor(rnd() * 8), outFirst = rnd() < 0.5;
+    const r = await release({ out: { row: or, col: oc }, inn: { row: ir, col: ic }, outFirst, seed: i + 1,
+      passwordMs: pw, stepMs: () => st + Math.floor(Math.random() * 4) });
+    assertClean(r, `run ${i}: out r${or}c${oc}, in r${ir}c${ic}, password ${pw} ms, step ~${st} ms, ${outFirst ? 'out' : 'in'} first`);
+  }
 });
