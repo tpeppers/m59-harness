@@ -146,6 +146,8 @@ export class PassFarmPart {
   async passFarm(ctx) {
     const { s, c, room, v, hp } = ctx;
     const farming = this.mode === 'farm' && this.policy?.neverAttack !== true;
+    // A changed room ends every quarry back-off (pull.mjs quarryApproachFailed) before any branch below can return.
+    this.approachBackoffRoom(room?.num);
     // Before any work is chosen: is there an unfinished journey to pick back up? Ahead of
     // the `work` claim check on purpose — resuming restores a decision that was ALREADY
     // made and interrupted, it does not make a new directional one, so it is not the

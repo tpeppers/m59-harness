@@ -3000,9 +3000,12 @@ async function fightWithIntent(s, {
     : false;
 
   const approachStopped=walk=>walk?.cancelled||walk?.left_room||walk?.reason==='movement_deviation'||isTerminalMovementReason(walk?.reason);
-  const approachFailure=walk=>({ ...walk, fought:false, arrived:false, target:foeName,foe_id:foe.id,target_id:foe.id,log,
-    note:'the combat approach returned control with its confirmed movement result; no fallback or attack was sent' });
   const localDistance=meBefore?Math.hypot(foe.col-meBefore.col,foe.row-meBefore.row):0;
+  // start_distance: the straight distance before the approach, so the keeper can tell a deviation that closed real
+  // ground from one that gained nothing (Autopilot.approachGainedGround). Null when our own position was not known.
+  const approachFailure=walk=>({ ...walk, fought:false, arrived:false, target:foeName,foe_id:foe.id,target_id:foe.id,log,
+    start_distance:meBefore&&!meBefore.predicted?+localDistance.toFixed(2):null,
+    note:'the combat approach returned control with its confirmed movement result; no fallback or attack was sent' });
   // CHASE ON FOOT: WALK AS IF TO STAND ON TOP OF IT (m59-chase.mjs). Operator 2026-11-05, the Icky Cave: a quarry
   // three squares off across a ledge is fifty steps away on foot, and the local approach below searches a box
   // around the two points that cannot contain the stairs. So the walker's own planner is asked first, and when the

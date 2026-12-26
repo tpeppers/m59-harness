@@ -8,6 +8,7 @@ import {
   spotClaimedByAnotherExclusive,
 } from './m59-autopilot.mjs';
 import { beginPullProgress } from './m59-pull-progress.mjs';
+import { PLAYER_REACH } from './m59-safespots.mjs';
 
 let passed = 0;
 async function test(name, fn) {
@@ -158,7 +159,7 @@ function backoffKeeper({ guardian = { row: 30, col: 5 }, troll = { row: 6, col: 
 function rank(k, now) {
   const me = k.s.client.self, found = [...k.s.client.room.objects.values()].filter(o => {
     if (!k.pullTargetCooling(599, o.id, now)) return true;
-    return Math.hypot(o.col - me.col, o.row - me.row) <= 2;
+    return Math.hypot(o.col - me.col, o.row - me.row) <= PLAYER_REACH;
   });
   return k.huntPriorityOrder(found, null).map(o => o.id);
 }
@@ -228,15 +229,105 @@ await test('contact, proximity, a kill and leaving the room each reset the back-
   }
 });
 
-await test('a backed-off monster within reach is never skipped', async () => {
+await test('a backed-off monster that comes for us is ranked again: its back-off resets on proximity', async () => {
   const { k, guardian } = backoffKeeper();
   let now = Date.now();
   k.quarryApproachFailed(599, 20, 'x', { now: now - 40_000 });
   k.quarryApproachFailed(599, 20, 'x', { now });
   assert.deepEqual(rank(k, now + 1), [21]);
   Object.assign(guardian, { row: 6, col: 6 }); // it came for us
-  assert.deepEqual(rank(k, now + 1), [20, 21], 'in reach: ranked, and first, as survival requires');
+  assert.deepEqual(rank(k, now + 1), [20, 21], 'close: ranked, and first');
+  assert.equal(k.pullTargetCooling(599, 20, now + 1), null, 'the proximity reset, not the filter, reopened it');
   assert.equal(k.combatApproachCooling(599, guardian), false);
+});
+
+await test('the PLAYER_REACH exemption keeps a backed-off monster in reach when our position is predicted', async () => {
+  const { k, guardian, self } = backoffKeeper();
+  let now = Date.now();
+  k.quarryApproachFailed(599, 20, 'x', { now: now - 40_000 });
+  k.quarryApproachFailed(599, 20, 'x', { now });
+  self.predicted = true; // no proximity reset on a predicted pose
+  Object.assign(guardian, { row: 6, col: 6 });
+  assert.ok(k.pullTargetCooling(599, 20, now + 1)?.backoff, 'still backed off');
+  assert.deepEqual(rank(k, now + 1), [20, 21], 'in reach: the exemption ranks it, and first');
+});
+
+await test('two deviating approaches that closed ground do not back the quarry off', async () => {
+  const { k, guardian, self } = backoffKeeper();
+  // fight()'s chase path: each piece walked 6 steps and closed 5 squares before deviating.
+  for (const d of [25, 20]) {
+    Object.assign(self, { row: 5 + (25 - d) + 5, col: 5 });
+    const r = { fought: false, reason: 'movement_deviation', target: 'Guardian of Zjiria', target_id: 20, steps: 6, start_distance: d };
+    assert.equal(k.finishFailedCombatApproach(r), true);
+  }
+  assert.equal(k.pullTargetCooldowns?.get('599:20'), undefined, 'neither counted');
+  assert.equal(k._approachFails?.get('599:20'), undefined);
+  // Deviating in place (no steps, no ground) still counts and backs off from the second.
+  for (let i = 0; i < 2; i++)
+    k.finishFailedCombatApproach({ fought: false, reason: 'movement_deviation', target_id: 20, steps: 0, start_distance: 15 });
+  assert.equal(k.pullTargetCooldowns.get('599:20')?.backoff, true);
+  // closeOnQuarry's walk: a walk that covers ground before deviating is not deferred at all.
+  const { k: k2, self: me2, guardian: g2 } = backoffKeeper();
+  k2.s.walkTo = async () => { me2.row += 6; return { arrived: false, steps: 6, reason: 'movement_deviation' }; };
+  await k2.closeOnQuarry(g2); await k2.closeOnQuarry(g2);
+  assert.equal(k2.pullTargetCooldowns?.get('599:20'), undefined, 'closing walks are progress');
+  assert.ok(k2.notes.some(n => n.what.startsWith('approach stopped short but gained ground')));
+});
+
+await test('a changed room is seen inside pullTargetCooling, before any farm branch runs', async () => {
+  const { k } = backoffKeeper();
+  let now = 5_000;
+  k.quarryApproachFailed(599, 20, 'x', { now }); now += 31_000;
+  k.quarryApproachFailed(599, 20, 'x', { now });
+  k.s.world.room.num = 598; // walked out; passFarm's later call never ran
+  assert.equal(k.pullTargetCooling(599, 20, now + 1), null);
+  assert.equal(k._approachFails.size, 0);
+  const src = Autopilot.prototype.passFarm.toString();
+  assert.ok(src.indexOf('this.approachBackoffRoom(room?.num);') < src.indexOf('resumeSuspendedJourney'),
+    'passFarm checks the room before its first HANDLED return');
+});
+
+await test('a recycled id naming another creature inherits no back-off and no count', async () => {
+  const { k, objects, guardian } = backoffKeeper();
+  let now = 5_000;
+  k.quarryApproachFailed(599, 20, 'x', { now }); now += 31_000;
+  const rec = k.quarryApproachFailed(599, 20, 'x', { now });
+  assert.equal(rec.nameRsc, 20);
+  guardian.nameRsc = 99; // the id now names something else
+  assert.equal(k.pullTargetCooling(599, 20, now + 1), null);
+  assert.equal(k.quarryApproachFailed(599, 20, 'x', { now: now + 2 }).failures, 1);
+  // A count whose id left the room is dropped at the next room check.
+  objects.delete(20);
+  k.approachBackoffRoom(599);
+  assert.equal(k._approachFails.has('599:20'), false);
+});
+
+await test('a backed-off quarry that hurts us from range is no longer backed off', async () => {
+  for (const how of ['by id', 'from range', 'poisoned', 'melee present']) {
+    const { k } = backoffKeeper();
+    const now = Date.now();
+    k.quarryApproachFailed(599, 20, 'x', { now: now - 40_000 });
+    k.quarryApproachFailed(599, 20, 'x', { now });
+    k.inReachOfUs = () => how === 'melee present' ? [{ id: 21 }] : [];
+    if (how === 'by id') k.s.combat = { monsterHits: [{ id: 20, at: now - 1_000 }] };
+    else { k.s.damagedAt = now - 1_000; k.s.client.poisoned = () => how === 'poisoned'; }
+    const after = k.pullTargetCooling(599, 20, now + 1);
+    if (how === 'by id' || how === 'from range') assert.equal(after, null, how);
+    else assert.ok(after?.backoff, `${how}: the hit is explained otherwise, back-off stands`);
+  }
+});
+
+await test('a chase abandoned twice backs the quarry off for 60 s', async () => {
+  const { k } = backoffKeeper();
+  const piece = { closing: true, moved: false, foe_id: 20, target: 'Guardian of Zjiria', reason: 'no route' };
+  k.finishChasePiece(piece); k.finishChasePiece(piece); // two idle pieces: abandoned
+  const first = k.pullTargetCooldowns.get('599:20');
+  assert.ok(first && !first.backoff && Math.abs(first.until - first.at - 30_000) < 5, 'first abandonment: 30 s');
+  k.pullTargetCooldowns.delete('599:20'); // its 30 s run out
+  k.finishChasePiece(piece); k.finishChasePiece(piece);
+  const second = k.pullTargetCooldowns.get('599:20');
+  assert.equal(second.backoff, true);
+  assert.ok(Math.abs(second.until - second.at - 60_000) < 5, 'second abandonment: 60 s');
 });
 
 await test('a fight() movement_deviation on a distant quarry counts, backing off only from the second', async () => {

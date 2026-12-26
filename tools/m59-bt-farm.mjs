@@ -38,6 +38,7 @@ import * as skills from './m59-skills.mjs';
 import { beginPullProgress } from './m59-pull-progress.mjs';
 import * as party from './m59-party.mjs';
 import { keeperOrigin } from './m59-move-origin.mjs';
+import { PLAYER_REACH } from './m59-safespots.mjs';
 
 // The combat/rest skill set, shaped the way the nodes below consume it. This is
 // the module that used to be m59-combat.mjs -- it was renamed to m59-skills.mjs
@@ -592,8 +593,13 @@ export function fightNode(keeper) {
     const c = bb.client;
     const room = bb.room;
     let found = keeper._btFarmFoundTargets();
-    if (typeof keeper.pullTargetCooling === 'function')
-      found = found.filter(o => !keeper.pullTargetCooling(room?.num, o.id));
+    // A cooling quarry is skipped unless it is within PLAYER_REACH -- the same exemption as passFarm's filter, so a
+    // backed-off monster swinging at us is fought even when our own position is predicted (no proximity reset).
+    if (typeof keeper.pullTargetCooling === 'function') {
+      const me = c?.self;
+      found = found.filter(o => !keeper.pullTargetCooling(room?.num, o.id) ||
+        (!!me && Math.hypot(o.col - me.col, o.row - me.row) <= PLAYER_REACH));
+    }
     if (!found.length) return FAILURE;
 
     // Rank quarries
