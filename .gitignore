@@ -1114,3 +1114,5 @@ substrate/rescue-travel/
 /substrate/ocean-courier-*.lock
 # The GOAP distiller's ledger (tools/m59-distill-run.mjs): one fleet's decisions and outcomes, named characters.
 /substrate/distill-*.jsonl
+# max-mysticism.mjs per-character record (boon applied at, rank read, join attempts, last status), written by a run.
+/substrate/max-mysticism/

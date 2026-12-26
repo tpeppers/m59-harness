@@ -3,6 +3,7 @@
 //   max-faction-shield agents=t5                       find, farm, stop at "a supreme hero"
 //   max-faction-shield agents=t5 rooms=568,557         farm only these flag rooms
 //   max-faction-shield agents=t5 home=39 minutes=240   come back afterwards; a longer budget
+//   max-faction-shield agents=t2 goal=great            stop at "a great warrior" (rank 7: a Princess shield's +5)
 //
 // Operator's request, 2026-10-13. The sequel to `faction-shield.mjs`, which EARNS the shield; this
 // one ranks it up. Everything below is read from the server source (Meridian59/kod).
@@ -96,13 +97,31 @@ export function readRank(description) {
 export const isMaxed = rank => !!rank && rank.min >= TOP_RANK.min;
 
 /**
+ * HOW HIGH IS HIGH ENOUGH. `supreme` (the default, and this script's original goal) is the top band;
+ * `great` is "a great warrior", rank 7 -- the first rank at which a PrincessShield's
+ * UpdateRankPowers gives +5 mysticism and intellect instead of +3 (prinshld.kod), which is all
+ * max-mysticism.mjs needs. A goal is a band's lowest rank, so the band read off the shield meets it
+ * only when even its bottom rank does.
+ */
+export const GOALS = Object.freeze({ great: 7, supreme: TOP_RANK.min });
+export function goalKey(goal) {
+  const k = lower(goal || 'supreme');
+  if (!(k in GOALS)) throw new Error(`unknown rank goal "${goal}" -- ${Object.keys(GOALS).join(' | ')}`);
+  return k;
+}
+export const meetsGoal = (rank, goal = 'supreme') => !!rank && rank.min >= GOALS[goalKey(goal)];
+/** The title of the band a goal starts in ("a great warrior" for `great`). */
+export const goalTitle = goal => RANKS.find(r => r.min <= GOALS[goalKey(goal)] && GOALS[goalKey(goal)] <= r.max).title;
+
+/**
  * HOW MANY ENEMY TROOPS STAND BETWEEN THIS BAND AND THE TOP ONE. One rank per kill, so it is the
  * distance from the band's ends to rank 9, the first rank that reads "a supreme hero". A range,
  * because the band hides which of its two ranks the shield is on.
  */
-export function killsToMax(rank) {
+export function killsToMax(rank, goal = 'supreme') {
   if (!rank) return null;
-  return { min: Math.max(0, TOP_RANK.min - rank.max), max: Math.max(0, TOP_RANK.min - rank.min) };
+  const to = GOALS[goalKey(goal)];
+  return { min: Math.max(0, to - rank.max), max: Math.max(0, to - rank.min) };
 }
 
 /** Who holds a flagpole, from its description: duke | princess | rebel | 'none', or null. */
@@ -189,7 +208,7 @@ export const script = {
   recipe: {
     effect: 'The soldier shield in the pack reads "Your rank within <army> is: a supreme hero." ' +
             '(rank 9 or 10 — the description cannot say which)',
-    run: 'max-faction-shield agents=<a> [rooms=<flag rooms>] [minutes=180] [home=<room>]',
+    run: 'max-faction-shield agents=<a> [goal=supreme|great] [rooms=<flag rooms>] [minutes=180] [home=<room>]',
     needs: ['a soldier shield — earn one with faction-shield.mjs',
             'a body that can stand up to level 70-145 troops, up to four at once, all hostile to it'],
     cost: {
@@ -218,9 +237,13 @@ export const script = {
     threat_flat: { type: 'number', default: 90, describe: 'flat engagement band over max health for the farm; ' +
                    '90 admits the level-145 top roll from 55 max health (prefarm-equipment uses the same)' },
     home: { type: 'number', describe: 'room to walk back to afterwards; omit to stay in the flag room' },
+    goal: { default: 'supreme', describe: 'supreme = "a supreme hero" (rank 9+); great = "a great warrior" (rank 7+, ' +
+            'where a Princess shield gives +5 mysticism/intellect)' },
   },
 
-  async steps({ rooms: roomsArg, max_rooms: maxRooms, minutes, threat_flat: threatFlat, home }) {
+  async steps({ rooms: roomsArg, max_rooms: maxRooms, minutes, threat_flat: threatFlat, home, goal: goalArg }) {
+    const goal = goalKey(goalArg);
+    const atGoal = rank => meetsGoal(rank, goal);
     const override = roomsArg ? String(roomsArg).split(',').map(Number).filter(Number.isFinite) : null;
     const maxR = Math.max(1, Number(maxRooms) || 10);
     // EVERY ROOM ANY LEG COULD CHOOSE, declared up front so trapCheck sees the whole set.
@@ -246,10 +269,11 @@ export const script = {
       if (!s.rank)
         return { ok: false, why: `holds the ${s.shield} but its description carried no rank line ` +
                  '("Your rank within ... is: ...") — refusing rather than farming blind' };
-      if (isMaxed(s.rank)) {
+      if (atGoal(s.rank)) {
         state.done = true;
-        return { ok: true, outcome: 'already_max', faction: s.faction,
-                 note: `NO-OP: the ${s.shield} already reads "${s.rank.title}" (rank 9-10), the top band` };
+        return { ok: true, outcome: isMaxed(s.rank) ? 'already_max' : 'already_at_goal', faction: s.faction, goal,
+                 note: `NO-OP: the ${s.shield} already reads "${s.rank.title}" (rank ${s.rank.min}-${s.rank.max}), ` +
+                       `at or above the goal "${goalTitle(goal)}"` };
       }
       if (s.in_use === false)
         return { ok: false, why: `the ${s.shield} is in the pack but not in use — kills only count through ` +
@@ -260,15 +284,15 @@ export const script = {
       state.confine = Array.isArray(pol.confineRooms) && pol.confineRooms.length ? pol.confineRooms : null;
       state.saved = { mode: ap?.mode ?? ap?.autopilot?.mode ?? null, hunt: pol.hunt ?? null,
                       assignedRoom: pol.assignedRoom ?? null, threatCeiling: pol.threatCeiling ?? null };
-      const need = killsToMax(s.rank);
-      return { ok: true, faction: s.faction, rank: s.rank.title, ranks: `${s.rank.min}-${s.rank.max}`,
+      const need = killsToMax(s.rank, goal);
+      return { ok: true, faction: s.faction, goal, rank: s.rank.title, ranks: `${s.rank.min}-${s.rank.max}`,
                kills_needed: need.min === need.max ? need.min : `${need.min}-${need.max}`,
                hunting: state.enemyTroops };
     }, 'preflight: the shield');
 
     // ------------------------------------------------------------ plan the search
     const plan = verify(async ({ agent: me, call, state }) => {
-      if (state.done) return { ok: true, skipped: 'already at the top rank' };
+      if (state.done) return { ok: true, skipped: 'already at the goal rank' };
       const eta = {};
       for (const r of candidates) {
         const e = await call('travel_estimate', { from: state.here, to: r }, 15_000).catch(() => null);
@@ -315,7 +339,7 @@ export const script = {
           console.log(`  ${me}: shield rank now "${s.rank.title}" (${s.rank.min}-${s.rank.max})`);
         state.rank = s.rank;
       }
-      return { done: isMaxed(state.rank), rank: state.rank?.title ?? null,
+      return { done: atGoal(state.rank), rank: state.rank?.title ?? null,
                ...(s.rank ? {} : { why: 'the shield\'s rank line could not be read this time' }) };
     };
 
@@ -371,8 +395,8 @@ export const script = {
           if (!state.faction) return { ok: true, outcome: 'no_shield' };
           const s = await readShield(call, me).catch(() => ({}));
           const rank = s.rank ?? state.rank;
-          return { ok: true, outcome: isMaxed(rank) ? 'max' : 'not_max', faction: state.faction,
-                   rank: rank?.title ?? 'unreadable', farmed_in: state.farmRoom ?? null,
+          return { ok: true, outcome: isMaxed(rank) ? 'max' : atGoal(rank) ? 'at_goal' : 'not_max', faction: state.faction,
+                   goal, rank: rank?.title ?? 'unreadable', farmed_in: state.farmRoom ?? null,
                    note: isMaxed(rank) ? 'rank 9 or 10 — the description cannot say which' : undefined };
         }, 'could not read the shield at the end'), always: true },
     ];
