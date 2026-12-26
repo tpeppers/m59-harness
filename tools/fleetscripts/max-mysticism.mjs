@@ -2,14 +2,17 @@
 //
 //   max-mysticism agents=t2                         everything that is not already true (mode=full)
 //   max-mysticism agents=t2 mode=maintain           only what has lapsed: the rose boon, the shield's rank
-//   max-mysticism agents=t2 mode=status             read-only report: each stage, what is due and when
+//   max-mysticism agents=t2 mode=status             report: each stage, what is due and when (a RUN: it takes the
+//                                                   keeper lease; the lease-free read is readStatus(), which the
+//                                                   background keeper uses: max-mysticism-keeper.mjs --status)
 //   max-mysticism agents=t2 goal=supreme home=714   rank to the top band; walk back to 714 afterwards
-//   max-mysticism agents=t2 rose_from=t20           take the Rose from Lew even if he is not standing here
+//   bring-to agents=t20 to=t2 item=rose amount=1    a fleetmate's Rose is brought over FIRST, by the operator:
+//                                                   this script never moves (or trades with) another body
 //   max-mysticism agents=t2 halls=714,713           which guild halls' chests may be searched for a Rose
 //
 // Operator's request, 2026-12-26: Pepe joins the Princess, earns her soldier shield, kills enemy soldiers
-// for its +5, finds a Rose (his pack, the fleet's packs, the cached guild chests of his guild and its
-// allies), drops it under the mimosa in Marion with no stranger near enough to take it, and picks the
+// for its +5, finds a Rose (his pack, the cached guild chests of his guild and its allies; a fleetmate's
+// Rose is named with the bring-to line that fetches it), drops it under the mimosa in Marion with no stranger near enough to take it, and picks the
 // SAME rose back up -- and the whole thing composable, so a timer can re-drop the rose and re-rank the
 // shield in the background of his reveal training (~/m59-supervisors/max-mysticism-keeper.mjs).
 //
@@ -37,21 +40,25 @@
 // THE ROSE IS NEVER LEFT ON THE FLOOR ON PURPOSE. Any player whose square is within 7 (Manhattan) of the
 // item can take it (user.kod UserGet: iRow_dist + iCol_dist > 7 is refused) and nothing protects a dropped
 // item, so the drop waits (bounded) until no non-fleet player is within that reach plus a margin, the get
-// step is `always` (it runs on every failure path once the rose has been dropped), and success is the Rose
-// read back in the pack, by id first and by name second.
+// is sent straight after the drop (the tree's answer is read afterwards from a cursor taken before), the
+// get-it-back step is `always` and runs whenever a drop was SENT and no successful read has shown the rose
+// back, the walk home is skipped while it may still be on the floor, and success is the Rose counted back
+// in the pack.
 //
 // STATE THAT OUTLIVES A RUN goes to substrate/max-mysticism/<agent>.json (gitignored: written by a running
-// fleet): when the boon was applied, the mysticism it was measured against, the rank last read, the last join
-// attempt (the quest engine's "not tried recently" lockout) and the last status. mode=status writes its verdict
-// there too, which is what the background keeper reads.
+// fleet): when the boon was applied, the mysticism it was measured against, the rank last read, the quest
+// trail (a letter still running, a soldier stage and its kill, a "join"/"soldier" met by silence -- written AS
+// IT HAPPENS, so a run killed half-way still leaves it; the next run resumes from it, see questLocks) and the
+// last status in the status view (what full would do), which is what the background keeper reads.
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { walk, verify, walkTo, crawlTo, gate, ungate, observe, onlyWhen, knownCharacters }
+import { walk, verify, walkTo, crawlTo, gate, ungate, observe, onlyWhen, knownCharacters, vitalsOf }
   from '../m59-fleetscript.mjs';
 import { composeTask } from '../m59-fleetlib.mjs';
 import { fleetName } from '../m59-fleetpath.mjs';
-import { script as factionShield, proseSince, cursorNow, membership } from './faction-shield.mjs';
+import { script as factionShield, proseSince, cursorNow, membership, JOIN_SILENCE, SOLDIER_SILENCE }
+  from './faction-shield.mjs';
 import { script as maxFactionShield, readShield, meetsGoal, goalKey, goalTitle, killsToMax }
   from './max-faction-shield.mjs';
 import { withdrawWithRecovery } from '../m59-hall-access.mjs';
@@ -133,12 +140,17 @@ export function strangersNear(objects, { fleet = new Set(), at = TREE, reach = P
   return out;
 }
 
+/** The two REPL lines that bring a fleetmate's Rose over, run by the operator (this script moves only its own body). */
+export const bringRoseLine = (donor, me) => `bring-to agents=${donor} to=${me} item=rose amount=1`;
+
 /**
- * WHERE THE ROSE COMES FROM, IN ORDER: our own pack; a fleetmate standing in our room; the fleetmate the
- * operator named (rose_from=<agent>, who is then walked over by the broker's `supply`); a cached chest in
- * a hall this character may open (newest reading first). Everything else found is listed as not usable,
- * with why, so a refusal can say where the roses ARE. `override` narrows it: 'pack', '<agent>', or
- * 'hall:<room>' / '<room>'.
+ * WHERE THE ROSE COMES FROM, IN ORDER: our own pack; a cached chest in a hall this character may open (newest
+ * reading first). A FLEETMATE'S ROSE IS NEVER TAKEN FROM INSIDE THIS RUN: handing it over drives the donor's body
+ * (a trade, or the broker's `supply` walking it across the map), and that body was never declared, locked or
+ * checked for another job, an operator override or a DUM claim -- a raw call() inside a verify gets past every
+ * guarantee the runner gives the bodies it holds. So a fleet Rose is listed, not usable, with the `bring-to` line
+ * that brings it over first (rose_from=<agent> names the one to suggest). Everything found but not usable is listed
+ * with why, so a refusal can say where the roses ARE. `override` narrows it: 'pack', '<agent>', 'hall:<room>' / '<room>'.
  */
 export function rankRoseSources({ me = null, own = 0, here = null, fleet = [], chests = [], halls = [], override = null } = {}) {
   const ov = override == null || override === '' ? null : lower(override);
@@ -149,15 +161,11 @@ export function rankRoseSources({ me = null, own = 0, here = null, fleet = [], c
     if (!f || f.agent === me || !(f.count > 0)) continue;
     const named = ov === lower(f.agent) || (f.character && ov === lower(f.character));
     const colocated = here != null && Number(f.room) === Number(here);
-    let usable = !f.piloted && !f.held && (named || (colocated && !ov));
-    const why = f.piloted ? 'a person is piloting this character'
-      : f.held ? `held: ${f.held}`
-      : named ? (colocated ? 'named by rose_from, standing here' : 'named by rose_from: the broker walks it over')
-      : colocated ? (ov ? 'standing here, but rose_from names another source' : 'standing in this room')
-      : `in room ${f.room ?? '?'} -- name it with rose_from=${f.agent} to have it walked over`;
-    if (ov && !named && !colocated) usable = false;
+    const why = (f.piloted ? 'a person is piloting this character; ' : '') +
+      `in room ${f.room ?? '?'} -- this script never moves another character: run "${bringRoseLine(f.agent, me ?? '<me>')}" ` +
+      'first, then this again';
     out.push({ kind: 'fleet', agent: f.agent, character: f.character ?? null, room: f.room ?? null,
-               count: f.count, colocated, named, usable, why });
+               count: f.count, colocated, named, usable: false, why });
   }
   const allowed = new Set(halls.map(Number));
   const chestRows = chests.filter(c => c && c.count > 0)
@@ -171,7 +179,8 @@ export function rankRoseSources({ me = null, own = 0, here = null, fleet = [], c
                why: !may ? `hall ${c.hall} is not one this character's guild (or an ally) holds -- pass halls=${c.hall} if it may`
                     : ov && !named ? 'rose_from names another source' : 'a cached chest reading (it may have been emptied since)' });
   }
-  const rank = s => (s.kind === 'pack' ? 0 : s.kind === 'fleet' ? (s.colocated ? 1 : 2) : 3);
+  // Not usable, a fleet Rose still sorts the one rose_from named (then a colocated one) first, for the refusal.
+  const rank = s => (s.kind === 'pack' ? 0 : s.kind === 'chest' ? 1 : s.named ? 2 : s.colocated ? 3 : 4);
   return out.sort((a, b) => (Number(b.usable) - Number(a.usable)) || (rank(a) - rank(b)));
 }
 
@@ -195,10 +204,13 @@ export function describeRoseSearch(sources = [], { looked = [] } = {}) {
  * `due_at` it is presumed on, after it presumed off (a drop while it is still on costs a walk and says
  * "ponder", nothing worse). Returns { active: true|false|null, how, due_at }.
  */
-export function boonState({ now = Date.now(), record = null, mysticism = null, rank = null, boonHours = 2 } = {}) {
+export function boonState({ now = Date.now(), record = null, mysticism = null, rank = null, rankKnown = true, boonHours = 2 } = {}) {
   const b = record?.boon ?? null;
   const dueAt = b?.applied_at ? b.applied_at + boonHours * 3600_000 : null;
-  if (b && Number.isFinite(b.base) && Number.isFinite(Number(mysticism))) {
+  // MEASURED ONLY WHEN THE SHIELD'S SHARE IS KNOWN. A shield worn but unread (its rank line, or the pack itself,
+  // did not come back) still adds its +3/+5 to the mysticism read, so subtracting 0 for it would read a lapsed
+  // boon as on -- and nothing would be re-dropped. `rankKnown` false sends the reading to the clock instead.
+  if (rankKnown && b && Number.isFinite(b.base) && mysticism != null && Number.isFinite(Number(mysticism))) {
     const above = Number(mysticism) - shieldBonus(rank) - b.base;
     return { active: above >= BOON_AMOUNT, how: 'measured', above, due_at: dueAt };
   }
@@ -207,36 +219,149 @@ export function boonState({ now = Date.now(), record = null, mysticism = null, r
 }
 
 /**
- * WHAT IS DUE, from a live reading. `live` = { faction, shield: {rank, in_use}|null, mysticism, rose };
- * returns per stage { due: bool, why } plus `next_due_at` (ms, or null when something is due now or
- * nothing can be predicted). maintain never joins or earns a shield; status reports what full would do.
+ * THE QUEST ENGINE'S CLOCKS, FROM THE RECORD. Both Princess quests leave a trail a second run must respect:
+ *   * the join hands a Letter with a 1 h deadline (questengine.kod node 4). While it runs, a fresh "join" is
+ *     ignored (the quest is already active), so a re-run must RESUME it (faction-shield join_ask=<recipient>);
+ *     once it has run out the quest has failed, and Q_PLAYER_NOTTRIED_RECENTLY refuses another for
+ *     piQuestHistoryRecentTime (3600 s of logged-in time -- `lockoutHours`).
+ *   * the soldier quest's kill nodes have 3 h each (nodes 212, 213); same rule: resume within it
+ *     (faction-shield resume=1|2), locked out for `lockoutHours` after it.
+ *   * a "join" or "soldier" said and answered by SILENCE is recorded as tried (`join_tried_at`,
+ *     `soldier_tried_at`): silence is what a lockout sounds like, so it locks for `lockoutHours` too.
+ * Wall-clock time is at least logged-in time, so a lock computed on the wall clock can only end EARLY (a retry
+ * that meets silence and is recorded again) -- never strand a quest that could have been resumed: a resume
+ * window closes `marginMin` before its node's deadline.
+ * Returns { join: { resume_target, until, why }, soldier: { resume, until, why } } (fields null when not set).
+ */
+export function questLocks(record = null, now = Date.now(), { lockoutHours = 1, letterHours = 1, nodeHours = 3,
+                                                               joinMarginMin = 5, nodeMarginMin = 15 } = {}) {
+  const H = 3600_000, L = lockoutHours * H;
+  const out = { join: { resume_target: null, until: null, why: null }, soldier: { resume: null, until: null, why: null } };
+  const lockFrom = (slot, until, why) => { if (until > now && until > (slot.until ?? 0)) { slot.until = until; slot.why = why; } };
+  const j = record?.join;
+  if (j?.asked_at && j.target) {
+    const end = j.asked_at + letterHours * H;
+    if (now < end - joinMarginMin * 60_000) {
+      out.join.resume_target = j.target;
+      out.join.why = `the letter for ${j.target} was handed at ${new Date(j.asked_at).toISOString()} -- deliver it (1 h node)`;
+    } else lockFrom(out.join, end + L, `the letter for ${j.target} ran out at ${new Date(end).toISOString()}`);
+  }
+  if (record?.join_tried_at) lockFrom(out.join, record.join_tried_at + L,
+    `"join" met silence at ${new Date(record.join_tried_at).toISOString()}`);
+  const s = record?.soldier;
+  if (s?.assigned_at && (s.stage === 1 || s.stage === 2)) {
+    const end = s.assigned_at + nodeHours * H;
+    if (now < end - nodeMarginMin * 60_000) {
+      out.soldier.resume = s.stage;
+      out.soldier.why = `soldier stage ${s.stage} (${s.target ?? '?'}) assigned at ${new Date(s.assigned_at).toISOString()}` +
+        `${s.killed ? ', killed, not yet reported' : ''} -- resume it (3 h node)`;
+    } else lockFrom(out.soldier, end + L, `soldier stage ${s.stage} ran out at ${new Date(end).toISOString()}`);
+  }
+  if (record?.soldier_tried_at) lockFrom(out.soldier, record.soldier_tried_at + L,
+    `"soldier" met silence at ${new Date(record.soldier_tried_at).toISOString()}`);
+  return out;
+}
+
+/**
+ * WHAT A RUN OF faction-shield LEFT BEHIND, as a record patch -- pure, from its run state (the composed steps share
+ * `state` with this script). `prev` is the record before; `runStartedAt` keeps a "tried" stamp to the first one of
+ * this run; `last` is the return value of the step that has just run (the run records it into state.results only
+ * afterwards). Returns null when nothing changed.
+ *   * a shield (or a promotion): every quest trail cleared.
+ *   * joined: the join trail cleared.
+ *   * a letter handed (state.joinAsk, not a resumed one): join = { target, room, asked_at }.
+ *   * "join" said and the liege silent (JOIN_SILENCE): join_tried_at -- and ONLY then: a walk refused before the
+ *     word was said is not a try, and blocks nothing.
+ *   * a soldier stage named (state.stage): soldier = { stage, target, assigned_at, killed }, assigned_at kept while
+ *     the stage number stays the same (a resume continues the same node).
+ *   * "soldier" said and the liege silent (SOLDIER_SILENCE): soldier_tried_at.
+ */
+export function questProgress({ prev = null, state = {}, now = Date.now(), runStartedAt = 0, last = null,
+                                joinSilence = null, soldierSilence = null } = {}) {
+  const p = prev ?? {};
+  const patch = {};
+  const failedWith = why => why != null && [...Object.values(state.results ?? {}), last]
+    .some(r => r && r.ok === false && r.why === why);
+  if (state.hasShield || state.promoted) {
+    for (const k of ['join', 'join_tried_at', 'soldier', 'soldier_tried_at']) if (p[k] != null) patch[k] = null;
+    return Object.keys(patch).length ? patch : null;
+  }
+  if (state.joined || (state.joinAsk && state.needJoin === false)) {
+    if (p.join != null) patch.join = null;
+    if (p.join_tried_at != null) patch.join_tried_at = null;
+  } else if (state.joinAsk && !state.resumedJoin && lower(p.join?.target) !== lower(state.joinAsk.target)) {
+    patch.join = { target: state.joinAsk.target, room: state.joinAsk.room ?? null, asked_at: now };
+  } else if (!state.joinAsk && failedWith(joinSilence) && !(p.join_tried_at >= runStartedAt)) {
+    patch.join_tried_at = now;
+  }
+  const st = state.stage;
+  if (st?.n === 1 || st?.n === 2) {
+    const same = p.soldier?.stage === st.n;
+    const next = { stage: st.n, target: st.target ?? p.soldier?.target ?? null,
+                   assigned_at: same && p.soldier?.assigned_at ? p.soldier.assigned_at : now, killed: !!st.killed };
+    if (!same || p.soldier.killed !== next.killed || p.soldier.target !== next.target) patch.soldier = next;
+  } else if (failedWith(soldierSilence) && !(p.soldier_tried_at >= runStartedAt)) {
+    patch.soldier_tried_at = now;
+  }
+  return Object.keys(patch).length ? patch : null;
+}
+
+/** INTRIGUING (player.kod PlayerIsIntriguing): PFLAG_PKILL_ENABLE -- set by base max health >= 30 (PKILL_ENABLE_HP)
+ *  or a guild -- AND base max health >= 40 (INTRIGUE_ENABLE_HP) or a level-5 spell at the enabling percent. The
+ *  in-game SAFETY toggle is a different flag (user.kod UC_SAFETY sets PFLAG_SAFETY 0x4; intrigue reads
+ *  PFLAG_PKILL_ENABLE 0x400) and has nothing to do with it. Only the health half is readable on the wire, so a
+ *  body under 40 is reported, not presumed: an adept may still qualify. */
+export const INTRIGUE_HP = 40;
+export const SOLDIER_HP = 75;
+
+/**
+ * WHAT IS DUE, from a live reading. `live` = { faction, shield: {rank, in_use}|{unreadable}|null, mysticism,
+ * max_health, rose }; returns per stage { due: bool, why } plus `next_due_at` (ms, or null when something is due
+ * now). maintain never joins or earns a shield; status reports what full would do.
+ * AN UNREADABLE SHIELD DECIDES NOTHING: the rank, the tree (whose measurement needs the shield's share) and the
+ * join/shield stages are all `blocked`, so a failed pack read never sends a body to the Princess for a shield it
+ * already wears, and never reads a lapsed boon as on.
  */
 export function computeDue({ now = Date.now(), mode = 'full', goal = 'great', record = null, live = {},
                              boonHours = 2, recheckMin = 20, lockoutHours = 1 } = {}) {
   const g = goalKey(goal);
   const faction = live.faction ?? 'unknown';
-  const shield = live.shield ?? null;
+  const unreadable = live.shield?.unreadable === true;
+  const shield = unreadable ? null : live.shield ?? null;
+  const maxHp = live.max_health == null || !Number.isFinite(Number(live.max_health)) ? null : Number(live.max_health);
   const stages = {};
   const maintain = mode === 'maintain';
-  const lockoutUntil = record?.join_tried_at ? record.join_tried_at + lockoutHours * 3600_000 : null;
-  if (shield) stages.join = { due: false, why: 'carries the Princess shield' };
+  const locks = questLocks(record, now, { lockoutHours });
+  const at = t => new Date(t).toISOString();
+  if (unreadable) stages.join = { due: false, blocked: true, why: 'the pack (and so the shield) could not be read' };
+  else if (shield) stages.join = { due: false, why: 'carries the Princess shield' };
   else if (faction === 'princess') stages.join = { due: false, why: 'already a Princess member' };
   else if (['duke', 'rebel', 'jonas'].includes(faction))
     stages.join = { due: false, blocked: true, why: `in the ${faction} faction -- leaving it is not something this script does` };
   else if (faction === 'neutral') {
     stages.join = maintain ? { due: false, why: 'neutral, but maintain never joins (run mode=full)' }
-      : lockoutUntil && now < lockoutUntil
-        ? { due: false, blocked: true, until: lockoutUntil, why: `a join was tried at ${new Date(record.join_tried_at).toISOString()} -- ` +
-            `the quest engine refuses a retry for ${lockoutHours}h of logged-in time (Q_PLAYER_NOTTRIED_RECENTLY)` }
-        : { due: true, why: 'neutral: join the Princess' };
+      : maxHp != null && maxHp < INTRIGUE_HP
+        ? { due: false, blocked: true, outcome: 'not_intriguing', why: `maximum health ${maxHp} is under ${INTRIGUE_HP}: not ` +
+            '"intriguing" (player.kod PlayerIsIntriguing), so "join" would be ignored -- unless a level-5 spell qualifies' }
+      : locks.join.resume_target ? { due: true, resume_target: locks.join.resume_target, why: locks.join.why }
+      : locks.join.until ? { due: false, blocked: true, until: locks.join.until, why: `${locks.join.why} -- the quest engine ` +
+            `refuses a retry until about ${at(locks.join.until)} (${lockoutHours}h of logged-in time, Q_PLAYER_NOTTRIED_RECENTLY)` }
+      : { due: true, why: 'neutral: join the Princess' };
   } else stages.join = { due: false, blocked: true, why: `faction unreadable (${faction})` };
 
-  stages.shield = shield ? { due: false, why: 'carries the Princess shield' }
+  stages.shield = unreadable ? { due: false, blocked: true, why: 'the shield could not be read' }
+    : shield ? { due: false, why: 'carries the Princess shield' }
     : stages.join.blocked ? { due: false, blocked: true, why: 'needs the join first' }
     : maintain ? { due: false, blocked: true, why: 'no Princess shield -- maintain never earns one (run mode=full)' }
+    : maxHp != null && maxHp < SOLDIER_HP ? { due: false, blocked: true, why: `maximum health ${maxHp} is under ` +
+        `${SOLDIER_HP} (the soldier quest's Q_R2_HAS_HEALTH_LEVEL)` }
+    : locks.soldier.resume ? { due: true, resume: locks.soldier.resume, why: locks.soldier.why }
+    : locks.soldier.until ? { due: false, blocked: true, until: locks.soldier.until, why: `${locks.soldier.why} -- ` +
+        `no new soldier quest until about ${at(locks.soldier.until)}` }
     : { due: true, why: 'earn the Princess soldier shield' };
 
-  if (shield) {
+  if (unreadable) stages.rank = { due: false, blocked: true, why: 'shield unreadable' };
+  else if (shield) {
     const rank = shield.rank ?? null;
     if (!rank) stages.rank = { due: false, blocked: true, why: 'the shield\'s rank line could not be read' };
     else if (meetsGoal(rank, g)) stages.rank = { due: false, rank: rank.title, why: `"${rank.title}" meets the goal "${goalTitle(g)}"` };
@@ -245,17 +370,55 @@ export function computeDue({ now = Date.now(), mode = 'full', goal = 'great', re
                       why: `"${rank.title}" is below "${goalTitle(g)}"` }; }
   } else stages.rank = { due: !maintain && stages.shield.due, why: stages.shield.due ? 'after the shield' : 'no shield' };
 
-  const boon = boonState({ now, record, mysticism: live.mysticism, rank: shield?.rank ?? null, boonHours });
-  stages.tree = boon.active === true
-    ? { due: false, boon, why: `the boon is on (${boon.how})` }
+  const boon = boonState({ now, record, mysticism: live.mysticism, rank: shield?.rank ?? null,
+                           rankKnown: !unreadable && (!shield || !!shield.rank), boonHours });
+  stages.tree = unreadable ? { due: false, blocked: true, boon, why: 'shield unreadable: the boon cannot be measured' }
+    : boon.active === true ? { due: false, boon, why: `the boon is on (${boon.how})` }
     : { due: true, boon, why: boon.active === false ? `the boon is off (${boon.how})` : 'no boon on record' };
 
   const dueNow = Object.values(stages).some(s => s.due);
-  const next = dueNow ? null
-    : Math.min(...[stages.tree.boon?.due_at && stages.tree.boon.how === 'clock' ? stages.tree.boon.due_at : null,
-                   now + recheckMin * 60_000].filter(Number.isFinite));
-  return { mode, goal: g, due_now: dueNow, stages, next_due_at: Number.isFinite(next) ? next : null };
+  let next = null;
+  if (!dueNow) {
+    const recheck = now + recheckMin * 60_000;
+    // A BOON MEASURED ON, WITH ITS DROP TIME KNOWN, CANNOT LAPSE BEFORE applied_at + boonHours (wall time is at least
+    // logged-in time), so nothing is gained by looking sooner. A clock-only boon is looked at when it may lapse.
+    const treeNext = boon.how === 'measured' && boon.active && boon.due_at ? Math.max(recheck, boon.due_at)
+      : boon.how === 'clock' && boon.due_at ? Math.min(boon.due_at, recheck) : recheck;
+    // A lock that ends sooner is worth a look then (full mode may have work at that moment).
+    next = Math.min(treeNext, ...[stages.join.until, stages.shield.until].filter(u => Number.isFinite(u) && u > now));
+  }
+  return { mode, goal: g, due_now: dueNow, stages, next_due_at: next };
 }
+
+/** The record's `last_status` for a reading, the one shape the background keeper reads. */
+export const statusRecord = (due, at = Date.now()) => ({
+  at, mode: due.mode, goal: due.goal, due_now: due.due_now, next_due_at: due.next_due_at,
+  stages: Object.fromEntries(Object.entries(due.stages).map(([k, v]) => [k, { due: v.due, why: v.why,
+    ...(v.blocked ? { blocked: true } : {}), ...(v.until ? { until: v.until } : {}),
+    ...(v.resume ? { resume: v.resume } : {}), ...(v.resume_target ? { resume_target: v.resume_target } : {}) }])),
+});
+
+/**
+ * WHAT A DROP LEFT, from the pack read straight after the immediate get (null when that read failed) and the tree's
+ * answer. `on_floor`: false only on a SUCCESSFUL read showing every rose back; true when the read shows fewer;
+ * null when unknown -- and unknown is treated as on the floor by the get-it-back step. `dropped`: true when the tree
+ * answered (it answers only a drop), false only when the rose never left (read back in full, no answer, the drop
+ * call failed), null otherwise.
+ */
+export function roseAfterDrop({ before = 1, after = null, reply = null, dropError = false } = {}) {
+  const read = after != null && Number.isFinite(Number(after));
+  const on_floor = !read ? null : Number(after) < Number(before);
+  const dropped = reply ? true : on_floor === true ? true : read && dropError ? false : null;
+  return { on_floor, dropped };
+}
+
+/** The Manhattan distance from a body to a floor object, null when either square is unreadable. */
+export const squaresBetween = (a, b) => {
+  const v = [a?.row, a?.col, b?.row, b?.col];
+  if (!v.every(x => x != null && Number.isFinite(Number(x)))) return null;   // Number(null) is 0, never a square
+  const [r1, c1, r2, c2] = v.map(Number);
+  return Math.abs(r1 - r2) + Math.abs(c1 - c2);
+};
 
 /** The halls this character may open: its guild's, its allies', plus any the operator listed. */
 export function allowedHalls({ guild = null, hallOf = () => null, alliesOf = () => [], extra = [] } = {}) {
@@ -298,20 +461,56 @@ const packOf = async (call, agent) => {
   return Array.isArray(r?.items) ? r : null;
 };
 
-/** Everything the stages decide on, read live and read-only. */
-export async function readLive(call, agent) {
-  const [st, inv, m] = [await statusOf(call, agent), await packOf(call, agent), await membership(call, agent)];
-  const shield = await readShield(call, agent).catch(e => ({ error: e.message }));
-  const princessShield = shield?.faction === 'princess' ? shield : null;
+/** Membership from the broker's cache, never a profile refresh (a quiet read for status). */
+async function cachedMembership(call, agent) {
+  const r = await call('faction_status', { agent, refresh: false }, 40_000).catch(() => null);
+  return r?.faction && r.faction !== 'unknown' ? { faction: r.faction, soldier: !!r.soldier, via: 'faction_status (cached)' }
+    : { faction: 'unknown', soldier: false, via: null };
+}
+
+/**
+ * Everything the stages decide on, read live and read-only. `quiet` (status reads): no faction-intel line from the
+ * shield read and no profile refresh -- nothing but reads. The shield comes back in three states, never two:
+ *   null -- the pack was read and holds no Princess shield;
+ *   { unreadable: true } -- the pack read failed, so whether a shield is worn is NOT known;
+ *   { rank, in_use, title } -- worn (rank null when its line could not be read).
+ */
+export async function readLive(call, agent, { quiet = false } = {}) {
+  const st = await statusOf(call, agent);
+  const inv = await packOf(call, agent);
+  const m = quiet ? await cachedMembership(call, agent) : await membership(call, agent);
+  const shield = await readShield(call, agent, quiet ? { record: false } : {}).catch(e => ({ error: e.message }));
+  const unreadable = !!shield?.error || !inv;
+  const princessShield = !unreadable && shield?.faction === 'princess' ? shield : null;
+  const vit = vitalsOf(st);
   return {
     room: Number(st?.where?.num ?? NaN), mysticism: mysticismOf(st),
-    faction: princessShield ? 'princess' : shield?.faction && !shield.none ? shield.faction : m.faction,
+    max_health: Number.isFinite(Number(vit?.max)) && vit?.max != null ? Number(vit.max) : null,
+    faction: princessShield ? 'princess' : !unreadable && shield?.faction && !shield.none ? shield.faction : m.faction,
     faction_via: princessShield ? 'shield' : m.via,
-    shield: princessShield ? { rank: shield.rank ?? null, in_use: shield.in_use ?? null, title: shield.rank?.title ?? null } : null,
-    other_shield: shield?.faction && shield.faction !== 'princess' ? shield.faction : null,
+    shield: unreadable ? { unreadable: true, why: shield?.error ?? 'the pack could not be read' }
+      : princessShield ? { rank: shield.rank ?? null, in_use: shield.in_use ?? null, title: shield.rank?.title ?? null } : null,
+    other_shield: !unreadable && shield?.faction && shield.faction !== 'princess' ? shield.faction : null,
     rose: inv ? roseCount(inv.items) : null,
     pack_read: !!inv,
   };
+}
+
+/**
+ * A LEASE-FREE STATUS: the reads of mode=status without a fleetscript run around them -- no busy mark, no keeper
+ * lease, no journey cancelled, no job on the board, no faction-intel line, no profile refresh. It writes
+ * `last_status` to the record and returns { live, due }. The background keeper calls this every round
+ * (~/m59-supervisors/max-mysticism-keeper.mjs), so a check costs reveal training nothing; mode=status (a run,
+ * which takes the lease) is for a hand read inside a REPL session.
+ */
+export async function readStatus(call, agent, { goal = 'great', boonHours = 2, recheckMin = 20, lockoutHours = 1,
+                                                now = Date.now() } = {}) {
+  const live = await readLive(call, agent, { quiet: true });
+  const record = readRecord(agent);
+  const due = computeDue({ now, mode: 'status', goal, record, live, boonHours, recheckMin, lockoutHours });
+  writeRecord(agent, { last_status: { ...statusRecord(due, now), via: 'readStatus' },
+                       ...(live.mysticism != null ? { mysticism: live.mysticism } : {}) });
+  return { live, due };
 }
 
 function fleetNamesFor(fleet) {
@@ -373,9 +572,12 @@ export const script = {
             'mysticism boon is on; the Rose is back in the pack.',
     run: 'max-mysticism agents=<a> [mode=full|maintain|status] [goal=great|supreme] [home=<room>] ' +
          '[rose_from=<agent|hall:room>] [halls=<rooms>] [minutes=180]',
-    needs: ['maximum health 75+ for the soldier quest (Q_R2_HAS_HEALTH_LEVEL); safety OFF (intriguing) to join',
+    needs: ['maximum health 75+ for the soldier quest (Q_R2_HAS_HEALTH_LEVEL); "intriguing" to join -- base maximum ' +
+            'health 40+ (or a level-5 spell at the enabling percent). The in-game safety toggle is NOT part of it ' +
+            '(PFLAG_SAFETY 0x4 vs PFLAG_PKILL_ENABLE 0x400) and may stay on',
             'neutral, or already a Princess member -- any other faction is refused',
-            'a Rose somewhere this script can see (own pack, a fleet pack, a cached guild chest)'],
+            'a Rose in the pack or in a cached chest of a hall this character may open. A fleetmate\'s Rose is ' +
+            'brought over first by the operator (bring-to), never taken from inside this run'],
     cost: {
       money: 'nothing',
       time: 'join + shield: an hour or two; rank: three troop kills from a new shield; the tree: a walk to Marion',
@@ -401,12 +603,13 @@ export const script = {
     goal: { default: 'great', describe: 'great = "a great warrior" (rank 7, the +5 band); supreme = "a supreme hero"' },
     home: { type: 'number', describe: 'room to walk back to afterwards (only if the run moved)' },
     minutes: { type: 'number', default: 180, describe: 'troop-farming budget for the rank stage' },
-    rose_from: { describe: 'pack | <agent> | hall:<room> -- force where the Rose comes from' },
+    rose_from: { describe: 'pack | hall:<room> -- force where the Rose comes from; <agent> only names the fleetmate ' +
+                 'whose bring-to line a refusal suggests (another body is never moved by this script)' },
     halls: { describe: 'comma list of guild hall rooms whose chests may be searched (default: the guild registry\'s ' +
              'hall for this character\'s guild and its allies)' },
     boon_hours: { type: 'number', default: 2, describe: 'logged-in hours a boon lasts at the least (boon.kod: 2 ticks)' },
     recheck_min: { type: 'number', default: 20, describe: 'status: how soon to look again when nothing is due' },
-    lockout_hours: { type: 'number', default: 1, describe: 'join retry lockout after a failed join (questengine ' +
+    lockout_hours: { type: 'number', default: 1, describe: 'retry lockout after a failed join or soldier quest (questengine ' +
                      'piQuestHistoryRecentTime 3600 s of logged-in time; raise it if the server says otherwise)' },
     wait_s: { type: 'number', default: 180, describe: 'how long to wait at the tree for strangers to move off' },
     margin: { type: 'number', default: 3, describe: 'squares added to the 7-square pickup reach for the stranger check' },
@@ -425,6 +628,15 @@ export const script = {
                    lockoutHours: Number(p.lockout_hours) || 1 };
     const mm = st => (st.mm ??= {});
     const due = (st, k) => mm(st).due?.stages?.[k]?.due === true;
+    // What the reading means for the background keeper: always the status view (what full would do), whatever this
+    // run's mode, so a maintain run never hides a lost shield from it.
+    const statusOfLive = (record, live) => statusRecord(computeDue({ mode: 'status', goal, record, live, ...opts }));
+
+    // THE QUEST TRAIL, READ AT COMPILE TIME: a letter still running is resumed (join_ask), a soldier stage still
+    // inside its 3 h node is resumed (resume=1|2) -- saying "join" or "soldier" again while a quest is active is
+    // answered by silence, so a re-run that did not resume failed every time until the node ran out.
+    const runStartedAt = Date.now();
+    const locks0 = questLocks(p.agent ? readRecord(p.agent) : null, runStartedAt, { lockoutHours: opts.lockoutHours });
 
     const hereNow = verify(async ({ agent: me, state }) => {
       const room = Number((await observe(me).catch(() => null))?.room);
@@ -437,54 +649,76 @@ export const script = {
       const m = mm(state);
       m.agent = me;
       m.mode = mode;
-      const live = await readLive(call, me);
+      const live = await readLive(call, me, { quiet: mode === 'status' });
       if (Number.isFinite(live.room)) state.here = live.room;
       m.live = live;
       m.record = readRecord(me);
       m.mysticismStart = live.mysticism;
       m.due = computeDue({ mode, goal, record: m.record, live, ...opts });
       const s = m.due.stages;
-      const report = { mode, goal, here: state.here ?? null, mysticism: live.mysticism, faction: live.faction,
-        shield: live.shield ? live.shield.title ?? 'rank unreadable' : 'none', rose_in_pack: live.rose,
+      const report = { mode, goal, here: state.here ?? null, mysticism: live.mysticism, max_health: live.max_health,
+        faction: live.faction,
+        shield: live.shield?.unreadable ? 'UNREADABLE' : live.shield ? live.shield.title ?? 'rank unreadable' : 'none',
+        rose_in_pack: live.rose,
         due: Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v.due ? `DUE: ${v.why}` : v.why])),
         next_due_at: m.due.next_due_at ? new Date(m.due.next_due_at).toISOString() : null };
       writeRecord(me, { faction: live.faction, mysticism: live.mysticism,
         rank: live.shield?.rank ? { ...live.shield.rank, checked_at: Date.now() } : m.record?.rank ?? null,
-        last_status: { at: Date.now(), mode, goal, due_now: m.due.due_now, next_due_at: m.due.next_due_at,
-                       stages: Object.fromEntries(Object.entries(s).map(([k, v]) => [k, { due: v.due, why: v.why, ...(v.blocked ? { blocked: true } : {}) }])) } });
+        last_status: { ...statusOfLive(m.record, live), via: `preflight (${mode})` },
+        // A shield READ in the pack ends every quest trail (a leftover would only ever be skipped, but it is not true).
+        ...(live.shield && !live.shield.unreadable ? { join: null, join_tried_at: null, soldier: null, soldier_tried_at: null } : {}) });
       if (live.other_shield)
         return { ok: false, outcome: 'other_faction', ...report, why: `carries the ${live.other_shield} soldier shield -- ` +
                  'a Princess shield needs that faction left first, which this script does not do' };
       if (mode === 'status') return { ok: true, outcome: m.due.due_now ? 'due' : 'nothing_due', ...report };
-      // ANOTHER FACTION IS A REFUSAL; a join lockout or an unreadable faction only skips the join and the shield --
-      // the rose does not depend on them.
+      // ANOTHER FACTION IS A REFUSAL; a join lockout, a body that is not intriguing or an unreadable faction only
+      // skips the join and the shield -- the rose does not depend on them.
       if (['duke', 'rebel', 'jonas'].includes(live.faction) && !live.shield)
         return { ok: false, outcome: 'other_faction', ...report, why: s.join.why };
-      return { ok: true, ...report };
+      return { ok: true, ...(s.join.outcome ? { outcome: s.join.outcome } : {}), ...report };
     }, 'preflight: the world');
 
     if (mode === 'status') return [preflight];
 
     // ------------------------------------------------------------ 1+2: join and shield (faction-shield)
+    // EVERY verify of the composed quest reports what it left to the record AS IT HAPPENS (questProgress), so a run
+    // that dies or is killed half-way still leaves the trail the next run resumes from.
+    const noteQuest = (me, state, last) => {
+      const patch = questProgress({ prev: readRecord(me), state, now: Date.now(), runStartedAt, last,
+                                    joinSilence: JOIN_SILENCE, soldierSilence: SOLDIER_SILENCE });
+      if (patch) writeRecord(me, patch, { event: 'quest', ...Object.fromEntries(Object.entries(patch)
+        .map(([k, v]) => [k, v && typeof v === 'object' ? (v.stage ?? v.target ?? true) : v])) });
+      return patch;
+    };
+    const tracked = steps => steps.map(s => (s.do === 'verify' && typeof s.fn === 'function'
+      ? { ...s, fn: async ctx => { const r = await s.fn(ctx); try { noteQuest(ctx.agent, ctx.state, r); } catch { /* the run goes on */ } return r; } }
+      : s));
+    const questParams = { faction: 'princess', ...(p.rooms ? { rooms: String(p.rooms) } : {}),
+      ...(locks0.soldier.resume ? { resume: locks0.soldier.resume } : {}),
+      ...(locks0.join.resume_target ? { join_ask: locks0.join.resume_target } : {}) };
     const shieldStage = mode === 'full'
-      ? onlyWhen(st => due(st, 'join') || due(st, 'shield'), await composeTask('faction-shield',
-          { faction: 'princess', ...(p.rooms ? { rooms: String(p.rooms) } : {}) }, p,
-          { scripts: SCRIPTS, what: 'stage join+shield (faction-shield)' }))
+      ? onlyWhen(st => due(st, 'join') || due(st, 'shield'), tracked(await composeTask('faction-shield', questParams, p,
+          { scripts: SCRIPTS, what: 'stage join+shield (faction-shield)' })))
       : [];
     const afterShield = { ...verify(async ({ agent: me, call, state }) => {
       const m = mm(state);
       if (!(due(state, 'join') || due(state, 'shield'))) return { ok: true, skipped: true };
-      const s = await readShield(call, me).catch(() => ({}));
+      noteQuest(me, state, null);
+      const s = await readShield(call, me).catch(e => ({ error: e.message }));
       if (s?.faction === 'princess') {
         m.due.stages.rank = s.rank && !meetsGoal(s.rank, goal) ? { due: true, why: `new shield "${s.rank.title}"` }
           : { due: false, why: s.rank ? `"${s.rank.title}"` : 'rank unreadable' };
-        writeRecord(me, { faction: 'princess', join_tried_at: null }, { event: 'shield', rank: s.rank?.title ?? null });
+        writeRecord(me, { faction: 'princess', join: null, join_tried_at: null, soldier: null, soldier_tried_at: null },
+                    { event: 'shield', rank: s.rank?.title ?? null });
         return { ok: true, shield: s.rank?.title ?? 'rank unreadable' };
       }
-      const f = await membership(call, me);
-      if (due(state, 'join') && f.faction === 'neutral')
-        writeRecord(me, { join_tried_at: Date.now() }, { event: 'join_failed' });
-      return { ok: true, warning: `no Princess shield after the stage (faction ${f.faction})` };
+      // No shield: the rank stage has nothing to rank (max-faction-shield would refuse and unwind the plan).
+      m.due.stages.rank = { due: false, why: s?.error ? 'shield unreadable after the quest' : 'no shield after the quest' };
+      const rec = readRecord(me) ?? {};
+      return { ok: true, warning: s?.error ? `the shield could not be read after the stage: ${s.error}` : 'no Princess shield after the stage',
+               quest: { join: rec.join ?? null, join_tried_at: rec.join_tried_at ?? null,
+                        soldier: rec.soldier ?? null, soldier_tried_at: rec.soldier_tried_at ?? null },
+               resumes: questParams.resume || questParams.join_ask ? { resume: questParams.resume ?? null, join_ask: questParams.join_ask ?? null } : null };
     }, 'could not read the shield after the quest'), always: true };
 
     // ------------------------------------------------------------ 3: rank (max-faction-shield)
@@ -514,19 +748,26 @@ export const script = {
       let sources = rankRoseSources({ me, own, here: state.here, override: p.rose_from });
       if (!sources.some(s => s.usable)) {
         const names = fleetNamesFor(fleet);
-        const fl = await fleetRoses(call, me, fleet);
-        looked.push(`${[...new Set(knownCharacters(fleet).values())].length - 1} fleet packs`);
         const { guild, halls } = hallsFor(names.characterOf(me), extraHalls);
         const chests = chestRoses();
         looked.push(`cached chests (${guild ? `guild ${guild}` : 'guild unknown'}; may open ${halls.length ? halls.join(', ') : 'none'})`);
-        m.fleetRoses = fl;
-        sources = rankRoseSources({ me, own, here: state.here, fleet: fl, chests, halls, override: p.rose_from });
+        sources = rankRoseSources({ me, own, here: state.here, chests, halls, override: p.rose_from });
+        if (!sources.some(s => s.usable)) {
+          // Read-only: where the fleet's roses are, for the refusal. Nobody else is moved.
+          const fl = await fleetRoses(call, me, fleet);
+          looked.push(`${[...new Set(knownCharacters(fleet).values())].length - 1} fleet packs`);
+          m.fleetRoses = fl;
+          sources = rankRoseSources({ me, own, here: state.here, fleet: fl, chests, halls, override: p.rose_from });
+        }
       }
       m.sources = sources;
       m.rose = sources.find(s => s.usable) ?? null;
-      if (!m.rose) return { ok: false, outcome: 'no_rose', looked, sources, why: describeRoseSearch(sources, { looked }) };
-      return { ok: true, from: m.rose.kind, ...(m.rose.agent ? { agent: m.rose.agent } : {}),
-               ...(m.rose.hall ? { hall: m.rose.hall } : {}), looked };
+      if (!m.rose) {
+        const donor = sources.find(s => s.kind === 'fleet') ?? null;
+        return { ok: false, outcome: donor ? 'rose_in_fleet' : 'no_rose', looked, sources,
+                 ...(donor ? { bring: bringRoseLine(donor.agent, me) } : {}), why: describeRoseSearch(sources, { looked }) };
+      }
+      return { ok: true, from: m.rose.kind, ...(m.rose.hall ? { hall: m.rose.hall } : {}), looked };
     }, 'no Rose to drop');
     const fromChest = st => (treeDue(st) && mm(st).rose?.kind === 'chest' ? mm(st).rose.hall : null);
     const fetchRose = [
@@ -535,27 +776,17 @@ export const script = {
       rv(async ({ agent: me, call, state }) => {
         const m = mm(state);
         if (m.rose.kind === 'pack') return { ok: true, carried: true };
-        const before = roseCount((await packOf(call, me))?.items ?? []);
-        let r;
-        if (m.rose.kind === 'chest') {
-          r = await withdrawWithRecovery(call, me, [{ item: 'rose', amount: 1 }]);
-          r = { ok: r.ok, why: r.why };
-        } else {
-          // A FLEET DONOR: resolved here, at run time (an id is a handle), and the receiver's count decides.
-          const inv = await packOf(call, m.rose.agent);
-          const item = inv?.items?.find(isRose);
-          if (!item) return { ok: false, why: `${m.rose.agent} no longer carries a Rose` };
-          r = await call('supply', { from: m.rose.agent, to: me,
-            what: [{ id: item.id, amount: 1, name: String(item.name) }],
-            ...(Number.isFinite(inv.ids_as_of) ? { ids_as_of: inv.ids_as_of } : {}) }, 600_000)
-            .catch(e => ({ error: e.message }));
-          r = { ok: !!r?.supplied, why: r?.reason ?? r?.error ?? null };
+        const beforeInv = await packOf(call, me);
+        if (!beforeInv) return { ok: false, why: 'could not read the pack before the draw' };
+        const before = roseCount(beforeInv.items);
+        const r = await withdrawWithRecovery(call, me, [{ item: 'rose', amount: 1 }]).catch(e => ({ ok: false, why: e.message }));
+        const afterInv = await packOf(call, me);
+        if (afterInv && roseCount(afterInv.items) > before) {
+          writeRecord(me, {}, { event: 'rose', from: 'chest', hall: m.rose.hall });
+          return { ok: true, from: 'chest', hall: m.rose.hall, roses: roseCount(afterInv.items) };
         }
-        const after = roseCount((await packOf(call, me))?.items ?? []);
-        if (after > before) { writeRecord(me, {}, { event: 'rose', from: m.rose.kind, agent: m.rose.agent ?? null, hall: m.rose.hall ?? null });
-          return { ok: true, from: m.rose.kind, roses: after }; }
-        return { ok: false, why: `the Rose did not arrive from ${m.rose.kind === 'chest' ? `hall ${m.rose.hall}` : m.rose.agent}` +
-                 (r.why ? `: ${r.why}` : '') };
+        return { ok: false, why: `the Rose did not arrive from hall ${m.rose.hall}` +
+                 (afterInv ? '' : ' (the pack could not be read back)') + (r?.why ? `: ${r.why}` : '') };
       }, 'the Rose did not arrive'),
     ];
 
@@ -604,72 +835,94 @@ export const script = {
                    ` stayed within reach for ${Number(p.wait_s) || 180}s` };
         return { ok: true, clear: true, far: v.far.map(s => s.name) };
       }, 'a stranger could take the Rose'),
-      // THE DROP. The id is resolved from a fresh read immediately before it; the cursor is taken before.
+      // THE DROP, AND THE GET AT ONCE. The rose is ON THE FLOOR from the moment the drop is sent -- `m.dropped` is set
+      // before the call, so a timed-out call, a failed read or anything else afterwards still sends the get-it-back
+      // step to the floor. The get follows the drop with nothing in between: the tree hears the drop as the item
+      // lands (marion.kod NewHold), so nothing is gained by leaving it there, and every second on the floor is a
+      // second a passing player covers (a stranger check of reach + margin is a snapshot, not a fence). The tree's
+      // answer is read AFTERWARDS from the cursor taken before the drop, so it is not missed. Only a SUCCESSFUL pack
+      // read showing every rose back proves the floor is clear (roseAfterDrop).
       rv(async ({ agent: me, call, state }) => {
         const m = mm(state);
         const inv = await packOf(call, me);
         const rose = inv?.items?.find(isRose);
         if (!rose?.id) return { ok: false, why: 'no Rose in the pack to drop' };
-        const st = await statusOf(call, me);
-        m.before = mysticismOf(st);
+        m.before = mysticismOf(await statusOf(call, me));
         m.cursor = await cursorNow(call, me);
         m.rosesBefore = roseCount(inv.items);
+        m.dropped = { id: rose.id, at: Date.now() };
         const r = await call('act', { agent: me, verb: 'drop', target: rose.id,
                                       ...(Number(rose.amount) > 1 ? { amount: 1 } : {}) }, 30_000)
           .catch(e => ({ error: e.message }));
-        // DROPPED unless the pack still holds as many roses as before: the get must run whenever it might be down.
-        await sleep(1500);
-        const after = roseCount((await packOf(call, me))?.items ?? inv.items);
-        m.dropped = after < m.rosesBefore ? { id: rose.id, at: Date.now() } : null;
-        if (!m.dropped) return { ok: false, why: `the drop did not leave the pack${r?.error ? `: ${r.error}` : ''}` };
-        const heard = await proseSince(call, me, m.cursor, 6000);
+        // An object keeps its id from pack to floor; a split stack's dropped part does not -- the next step finds that one.
+        await call('act', { agent: me, verb: 'get', target: rose.id }, 30_000).catch(() => null);
+        const heard = await proseSince(call, me, m.cursor, 4000);
         m.heard = heard.lines;
         m.verdict = readTreeReply(heard.lines);
-        return { ok: true, dropped: rose.id, reply: m.verdict ?? 'nothing recognised' };
+        const after = await packOf(call, me);
+        const v = roseAfterDrop({ before: m.rosesBefore, after: after ? roseCount(after.items) : null,
+                                  reply: m.verdict, dropError: !!r?.error });
+        if (v.on_floor === false) m.regrabbed = true;
+        if (v.dropped === false) return { ok: false, why: `the drop did not happen${r?.error ? `: ${r.error}` : ''}` };
+        return { ok: true, dropped: rose.id, reply: m.verdict ?? 'nothing recognised',
+                 rose: v.on_floor === false ? 'back in the pack' : v.on_floor ? 'still on the floor' : 'pack unread' };
       }, 'the drop'),
-      // THE SAME ROSE BACK, ON EVERY PATH THAT DROPPED IT.
+      // THE SAME ROSE BACK, ON EVERY PATH THAT MAY HAVE DROPPED IT: whenever a drop was sent and no successful read has
+      // shown it back. Not grabFromFloor (m59-inventory.mjs): its success is "a rose is in the pack", which a body
+      // carrying two reads as done with one still on the floor; this counts against the count before the drop.
       { ...verify(async ({ agent: me, call, state }) => {
           const m = mm(state);
-          if (!m.dropped || m.regrabbed) return { ok: true, skipped: 'nothing on the floor' };
+          if (!m.dropped) return { ok: true, skipped: 'nothing was dropped' };
+          if (m.regrabbed) return { ok: true, skipped: 'already back in the pack' };
+          const want = m.rosesBefore ?? 1;
           for (let i = 0; i < 6; i++) {
+            const inv = await packOf(call, me);
+            if (inv && roseCount(inv.items) >= want) { m.regrabbed = true; return { ok: true, rose: 'back in the pack', tries: i }; }
             const view = await call('look', { agent: me }, 30_000).catch(() => null);
-            const you = view?.you;
             const floor = (view?.objects ?? []).filter(o => !o.is_player && isRose(o));
-            const dist = o => (you ? Math.abs(Number(o.row) - Number(you.row)) + Math.abs(Number(o.col) - Number(you.col)) : 0);
+            const dist = o => squaresBetween(view?.you, o) ?? 99;
             const pick = floor.find(o => o.id === m.dropped.id) ?? floor.sort((a, b) => dist(a) - dist(b))[0];
-            if (pick) await call('act', { agent: me, verb: 'get', target: pick.id }, 30_000).catch(() => null);
+            if (pick) {
+              // user.kod UserGet refuses SILENTLY past 7 squares (Manhattan): close in first, to 5 to be sure.
+              const d = squaresBetween(view?.you, pick);
+              if ((d == null || d > 5) && pick.col != null && pick.row != null)
+                await call('walk_to', { agent: me, col: Number(pick.col), row: Number(pick.row), arrive_within: 1 }, 60_000).catch(() => null);
+              await call('act', { agent: me, verb: 'get', target: pick.id }, 30_000).catch(() => null);
+            } else if (view && inv && i >= 2) break;    // read twice over: no rose on the floor, none back -- taken
             await sleep(1500);
-            const n = roseCount((await packOf(call, me))?.items ?? []);
-            if (n >= (m.rosesBefore ?? 1)) { m.regrabbed = true; return { ok: true, rose: 'back in the pack', same_id: pick?.id === m.dropped.id }; }
-            if (!pick && i >= 2) break;
           }
+          const inv = await packOf(call, me);
+          if (inv && roseCount(inv.items) >= want) { m.regrabbed = true; return { ok: true, rose: 'back in the pack', tries: 6 }; }
           const view = await call('look', { agent: me }, 30_000).catch(() => null);
           const others = (view?.objects ?? []).filter(o => o.is_player && !o.is_self).map(o => o.name);
           writeRecord(me, {}, { event: 'rose_lost', near: others });
-          return { ok: false, outcome: 'rose_not_recovered', why: `THE ROSE IS NOT BACK IN THE PACK after six tries. ` +
-                   `Players in the room: ${others.join(', ') || 'none'} (a fleetmate's keeper may have looted it -- check fleet packs)` };
+          return { ok: false, outcome: 'rose_not_recovered', why: `THE ROSE IS NOT BACK IN THE PACK after six tries` +
+                   `${inv ? '' : ' (the pack could not be read)'}. Players in the room: ${others.join(', ') || 'none'} ` +
+                   '(a fleetmate\'s keeper may have looted it -- check fleet packs). The body stays here: the walk home is skipped' };
         }, 'the Rose was not picked back up'), roseCleanup: true },
       { ...ungate(TREE_GATE), roseCleanup: true },
-      // THE BOON, MEASURED AND RECORDED.
+      // THE BOON, MEASURED AND RECORDED. The base is written only when the shield's share is KNOWN (no shield read, or
+      // a Princess shield whose rank line was read); otherwise the record keeps no base and the clock decides later.
       rv(async ({ agent: me, call, state }) => {
         const m = mm(state);
         await sleep(1500);
         const st = await statusOf(call, me);
         const now = mysticismOf(st);
-        const s = await readShield(call, me, { record: false }).catch(() => ({}));
-        const bonus = shieldBonus(s?.rank ?? null);
+        const s = await readShield(call, me, { record: false }).catch(e => ({ error: e.message }));
+        const known = !s?.error && (s?.none === true || (s?.faction === 'princess' ? !!s.rank : !!s?.faction));
+        const bonus = s?.faction === 'princess' ? shieldBonus(s.rank ?? null) : 0;
         const rose = m.verdict;
         const delta = Number.isFinite(now) && Number.isFinite(m.before) ? now - m.before : null;
         const granted = rose === 'granted' || (delta != null && delta >= BOON_AMOUNT);
         if (granted) {
-          const base = Number.isFinite(m.before) ? m.before - bonus : null;
+          const base = known && Number.isFinite(m.before) ? m.before - bonus : null;
           writeRecord(me, { boon: { applied_at: Date.now(), base, with_boon: now, verdict: 'granted' } },
                       { event: 'boon', mysticism: [m.before, now] });
-          return { ok: true, outcome: 'granted', mysticism: `${m.before} -> ${now}` };
+          return { ok: true, outcome: 'granted', mysticism: `${m.before} -> ${now}`, ...(known ? {} : { note: 'shield unread: no base recorded' }) };
         }
         if (rose === 'already') {
           const prev = readRecord(me)?.boon ?? {};
-          writeRecord(me, { boon: { ...prev, base: Number.isFinite(now) ? now - bonus - BOON_AMOUNT : prev.base ?? null,
+          writeRecord(me, { boon: { ...prev, base: known && Number.isFinite(now) ? now - bonus - BOON_AMOUNT : prev.base ?? null,
                                     seen_active_at: Date.now(), verdict: 'already' } }, { event: 'boon_already_on' });
           return { ok: true, outcome: 'already_on', note: 'the tree said "ponder the meaning of life": the boon was already on' };
         }
@@ -682,13 +935,16 @@ export const script = {
     // for the hour must not cost the boon, so the rose stage's steps are `always` -- they run while the plan
     // unwinds -- and guard themselves instead: each one is skipped once a rose step has failed (`roseFailed`,
     // set by every rose verify that fails), except the get-it-back step and the gate release, which run
-    // whenever a rose is on the floor or the gate is held.
+    // whenever a rose may be on the floor or the gate is held.
     const roseGo = st => treeDue(st) && !mm(st).roseFailed;
     const roseStage = [...fetchRose, ...tree].map(s => {
       if (s.roseCleanup) return { ...s, always: true };
       const own = typeof s.when === 'function' ? s.when : null;
       return { ...s, always: true, when: st => roseGo(st) && (!own || own(st)) };
     });
+    // A ROSE THAT MAY STILL BE ON THE FLOOR KEEPS THE BODY BESIDE IT: walking off leaves it to the room's dispose
+    // timer (room.kod: at least 60 s after a drop) and to anyone passing.
+    const roseLeftBehind = st => !!mm(st).dropped && !mm(st).regrabbed;
 
     return [
       preflight,
@@ -698,16 +954,21 @@ export const script = {
       hereNow,
       ...roseStage,
       ...(home == null ? [] : [{ ...walk(st => (st.here != null && mm(st).due?.due_now ? home : st.here), { candidates: [home] }),
-                                 always: true }]),
+                                 always: true, when: st => !roseLeftBehind(st) }]),
       { ...verify(async ({ agent: me, call, state }) => {
           const m = mm(state);
-          const live = await readLive(call, me).catch(() => ({}));
-          const due2 = computeDue({ mode: mode === 'full' ? 'maintain' : mode, goal, record: readRecord(me), live, ...opts });
-          writeRecord(me, { mysticism: live.mysticism ?? null, last_run: { at: Date.now(), mode, goal,
-            mysticism: [m.mysticismStart ?? null, live.mysticism ?? null], due_after: due2.due_now, next_due_at: due2.next_due_at } });
-          return { ok: true, outcome: due2.due_now ? 'still_due' : 'max', mysticism: `${m.mysticismStart ?? '?'} -> ${live.mysticism ?? '?'}`,
-                   shield: live.shield?.title ?? 'none', rose_in_pack: live.rose,
-                   still_due: Object.entries(due2.stages).filter(([, v]) => v.due).map(([k, v]) => `${k}: ${v.why}`),
+          const live = await readLive(call, me, { quiet: true }).catch(() => ({}));
+          const record = readRecord(me);
+          const due2 = computeDue({ mode: mode === 'full' ? 'maintain' : mode, goal, record, live, ...opts });
+          writeRecord(me, { mysticism: live.mysticism ?? null,
+            last_status: { ...statusOfLive(record, live), via: `end of run (${mode})` },
+            last_run: { at: Date.now(), mode, goal, mysticism: [m.mysticismStart ?? null, live.mysticism ?? null],
+                        due_after: due2.due_now, next_due_at: due2.next_due_at,
+                        ...(roseLeftBehind(state) ? { rose_left_behind: true } : {}) } });
+          return { ok: true, outcome: roseLeftBehind(state) ? 'rose_left_behind' : due2.due_now ? 'still_due' : 'max',
+                   mysticism: `${m.mysticismStart ?? '?'} -> ${live.mysticism ?? '?'}`,
+                   shield: live.shield?.unreadable ? 'UNREADABLE' : live.shield?.title ?? 'none', rose_in_pack: live.rose,
+                   still_due: Object.entries(due2.stages ?? {}).filter(([, v]) => v.due).map(([k, v]) => `${k}: ${v.why}`),
                    next_due_at: due2.next_due_at ? new Date(due2.next_due_at).toISOString() : null };
         }, 'could not read the end state'), always: true },
     ];
