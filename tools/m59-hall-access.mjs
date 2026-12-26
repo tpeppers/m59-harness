@@ -131,7 +131,7 @@ export async function withdrawWithRecovery(call, agent, wants, { retries = 1, pa
            ...(wants.some(isIdWant) ? { arrived_ids: arrivedIds, took_ids: r?.took_ids ?? [], short_ids: r?.short_ids ?? [],
                                          refused_ids: r?.refused_ids ?? [], returned_ids: r?.returned_ids ?? [],
                                          stopped: r?.stopped ?? null, chest_ids_stale: !!r?.chest_ids_stale } : {}),
-           why: r?.ok ? (gotAny ? (r?.stopped ?? null) : (r?.stopped ?? 'the keeper reported a draw but nothing arrived in the pack')) : (r?.why ?? r?.error ?? 'no reason given'),
+           why: r?.ok ? (gotAny ? (r?.stopped ?? r?.why ?? null) : (r?.stopped ?? r?.why ?? 'the keeper reported a draw but nothing arrived in the pack')) : (r?.why ?? r?.error ?? 'no reason given'),
            attempts: Math.min(attempts + 1, retries + 1) };
 }
 

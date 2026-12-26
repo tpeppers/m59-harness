@@ -109,11 +109,11 @@ section('the cache keeps one row per object, its grade, and no object ids');
 // ------------------------------------------------------------------ 4. the keeper
 // A hall with chests; get/put move objects between a chest and the pack. `onGet(o)` may rewrite what arrives (a recycled
 // id), `beforeGet` may start a save.
-function fakeKeeper(chests, { onGet = null, beforeGet = null } = {}) {
+function fakeKeeper(chests, { onGet = null, beforeGet = null, self = { row: 18, col: 4 }, walkTo = async () => ({}) } = {}) {
   const notes = [], gets = [], puts = [];
   const objects = new Map(chests.map(ch => [ch.id, { id: ch.id, name: 'chest', nameRsc: ch.id, row: ch.row, col: ch.col }]));
   const c = {
-    evSeq: 0, events: [], self: { row: 18, col: 4 }, me: { name: 'Tester' }, saveCount: 3, savePausedAt: null,
+    evSeq: 0, events: [], self: { ...self }, me: { name: 'Tester' }, saveCount: 3, savePausedAt: null,
     room: { objects }, inventory: [{ id: 900, name: 'hammer', rarity: 0 }],
     rsc: { get: (r) => (objects.has(r) ? 'chest' : null) },
     requestInventory() {},
@@ -147,10 +147,12 @@ function fakeKeeper(chests, { onGet = null, beforeGet = null } = {}) {
     },
     async waitFor({ since = 0, kinds = [] } = {}) { return { events: this.events.filter(e => e.seq > since && kinds.includes(e.kind)) }; },
   };
+  const confirms = [];
   const s = { name: 'Tester', need: () => c, client: c, world: { room: { num: 714 } },
-    pacer: { submit: async (_kind, fn) => fn() }, walkTo: async () => ({}) };
+    pacer: { submit: async (_kind, fn) => fn() }, walkTo: (col, row) => walkTo(c, col, row),
+    confirmPosition: async () => { confirms.push({ ...c.self }); } };
   const k = Object.create(Autopilot.prototype);
-  Object.assign(k, { s, name: 'Tester', policy: {}, note: (what, facts) => notes.push({ what, ...facts }), tradeFact: () => {},
+  Object.assign(k, { s, name: 'Tester', policy: {}, confirms, note: (what, facts) => notes.push({ what, ...facts }), tradeFact: () => {},
     hallHere: () => ({ ok: true, room: 714 }), reachHallChests: async () => ({ ok: true, steps: [] }) });
   return { k, c, notes, gets, puts };
 }
@@ -268,6 +270,46 @@ section('rule 3: what arrives is judged by name and grade; anything else goes st
   const rd2 = await f2.k.hallWithdraw([], {});
   const r2 = await f2.k.hallWithdraw([{ id: 52, item: 'short sword', grade: 'normal' }], { chestIdsAsOf: rd2.chest_ids_as_of });
   ok(f2.puts.includes(77) && r2.stopped && !(r2.took_ids ?? []).length, 'a different object arriving is put back too, and stops it', JSON.stringify(r2));
+}
+
+// ------------------------------------------------------------------ 5. out of a get's reach (714, 2026-12-25)
+// Six bodies stood in door 3's stub, 12+ squares from every chest; the walk to the chest failed in silence, every get
+// went out anyway and was refused by UserGet's 7-square rule (user.kod:3634), and the reply said only `refused`.
+section('a chest out of a get\'s reach is not asked, and the reply says why');
+{
+  const { k, gets, notes } = fakeKeeper(INCIDENT(), { self: { row: 7, col: 5 } });   // r18c2 is 11 + 3 = 14 away
+  const r = await k.hallWithdraw([{ item: 'herbs', amount: 10 }], {});
+  ok(gets.length === 0, 'no get is sent to a chest 14 squares away', JSON.stringify(gets));
+  ok(r.ok === false && /not within 7 of any chest \(body r7c5/.test(r.why ?? ''), 'ok:false, why names the rule and the body', JSON.stringify(r.why));
+  ok(r.diag.herbs.refused === 0 && r.diag.herbs.tries === 0, 'and it is NOT counted as a refusal', JSON.stringify(r.diag.herbs));
+  ok(r.diag.herbs.chests_out_of_reach === 1 && r.diag.herbs.distance === 14 && r.diag.herbs.position?.row === 7,
+     'diag: chests_out_of_reach, distance, position', JSON.stringify(r.diag.herbs));
+  ok(JSON.stringify(r.chests_out_of_reach) === JSON.stringify([{ slot: 'r18c2', distance: 14 }]), 'the reply lists the chest and distance',
+     JSON.stringify(r.chests_out_of_reach));
+  ok(k.confirms.length >= 1, 'the position is asked of the server before a chest is called out of reach');
+  ok(r.short.herbs === 10, 'and every unit is short', JSON.stringify(r.short));
+  ok(notes.some(n => n.what === 'hall withdrawal for an errand' && /not within 7/.test(n.why ?? '')), 'the keeper note carries it too');
+}
+section('the walk that closes the distance still draws; a chest beyond 7 beside one within it is reported, not fatal');
+{
+  const walked = fakeKeeper(INCIDENT(), { self: { row: 7, col: 5 }, walkTo: async (c, col, row) => { c.self = { row: row - 1, col }; return {}; } });
+  const r = await walked.k.hallWithdraw([{ item: 'herbs', amount: 10 }], {});
+  ok(r.ok === true && r.took.herbs === 10 && !r.why && !r.chests_out_of_reach, 'a walk that lands within 7: drawn as before', JSON.stringify(r));
+  const two = [...INCIDENT(), { id: 2579, row: 30, col: 30, items: [{ id: 60, name: 'emerald', amount: 5 }] }];
+  const m = fakeKeeper(two);
+  const r2 = await m.k.hallWithdraw([{ item: 'herbs', amount: 5 }, { item: 'emerald', amount: 2 }], {});
+  ok(r2.ok === true && r2.took.herbs === 5 && r2.short.emerald === 2, 'herbs from the near chest; emeralds short', JSON.stringify(r2));
+  ok(/1 of 2 chest\(s\) out of a get's reach from r18c4: r30c30 at 38/.test(r2.why ?? ''), 'why names the far chest', JSON.stringify(r2.why));
+  ok(!m.gets.includes(60), 'and nothing was asked of it');
+}
+section('by id: a chest out of reach is not read for ids, and the short says why');
+{
+  const near = fakeKeeper(INCIDENT());
+  const rd = await near.k.hallWithdraw([], {});
+  const far = fakeKeeper(INCIDENT(), { self: { row: 7, col: 5 } });
+  const r = await far.k.hallWithdraw([{ id: 52, item: 'short sword', grade: 'normal' }], { chestIdsAsOf: rd.chest_ids_as_of });
+  ok(far.gets.length === 0 && r.ok === false, 'nothing asked, ok:false', JSON.stringify({ gets: far.gets, ok: r.ok }));
+  ok(/out of a get's reach/.test(r.short_ids?.[0]?.why ?? ''), 'short_ids says out of reach, not "taken already"', JSON.stringify(r.short_ids));
 }
 
 section('the plumbing carries the grade (source shape: the broker is not importable)');

@@ -655,12 +655,35 @@ export class HallPart {
     const hall = await this.reachHallChests().catch(e => ({ ok: false, why: e?.message ?? String(e) }));
     if (!hall.ok) return { ok: false, why: hall.why, steps: hall.steps, took: {}, short: allShort() };
     const chests = [...(c.room?.objects?.values?.() ?? [])].filter(o => /chest/i.test(nameOf(o)));
+    // WALK TO THE CHEST, THEN SAY WHETHER A GET CAN REACH IT. UserGet (user.kod:3634) refuses past a
+    // row + column distance of STOCKPILE_GET_REACH (7) with a sentence and nothing on the wire; UserPut has
+    // no range at all. The walk's failure used to be swallowed and the gets went out anyway: in 714 on
+    // 2026-12-25 six bodies stood in door 3's stub, 12+ squares from every chest, every get "refused"
+    // (took 0) while their deposits kept working, which hid the cause for five hours. So the position is
+    // re-read after the walk and a chest out of reach is not asked: { ok, distance, position }.
+    const reachOf = (chest) => {
+      const me = c.self;
+      if (!me || !Number.isFinite(chest.row) || !Number.isFinite(chest.col) || !Number.isFinite(me.row) || !Number.isFinite(me.col))
+        return { ok: true, distance: null, position: null };
+      const distance = Math.abs(me.row - chest.row) + Math.abs(me.col - chest.col);
+      return { ok: distance <= STOCKPILE_GET_REACH, distance, position: { row: me.row, col: me.col } };
+    };
     const nearChest = async (chest) => {
       const me = c.self;
       if (me && Number.isFinite(chest.row) && Number.isFinite(chest.col)
-          && Math.abs(me.row - chest.row) + Math.abs(me.col - chest.col) > 5)
+          && Math.abs(me.row - chest.row) + Math.abs(me.col - chest.col) > STOCKPILE_WALK_WITHIN)
         await s.walkTo(chest.col, chest.row, { maxSteps: 40, hardCap: 50 }).catch(() => {});
+      let reach = reachOf(chest);
+      // A predicted position is exactly the kind that misses a refused walk: ask once before refusing.
+      if (!reach.ok && typeof s.confirmPosition === 'function') {
+        await Promise.resolve(s.confirmPosition()).catch(() => {});
+        reach = reachOf(chest);
+      }
+      return reach;
     };
+    const outOfReach = new Map();   // chest slot -> { distance, position }, for the reply
+    const noteOutOfReach = (chest, reach) =>
+      outOfReach.set(chestKey(chest) ?? `id:${chest.id}`, { distance: reach.distance, position: reach.position });
     // MAKE ROOM FIRST: STASH WHAT THE ERRAND DOES NOT NEED. An armorer arrives with a working pack,
     // and on the 2026-09-25 rehearsal one reached the chests with 126 bulk free — less than one
     // knight's shield. `stash` is a keep list (substrings); everything else that is not worn or
@@ -765,6 +788,7 @@ export class HallPart {
     // A want naming an OBJECT ({id} or "id:N") is drawn below by hallDrawIds, never by its name here.
     const byId = w => (w && typeof w === 'object' && w.id != null) || /^id:\d+$/i.test(String(w ?? ''));
     const nameWants = (wants ?? []).filter(w => !byId(w));
+    const farSeen = new Set();   // item|chest already counted out of reach (the second pass asks again)
     for (let pass = 0; pass < 2; pass++)
     for (const w of nameWants) {
       if (pass === 1 && !(short[String(w.item ?? '')] > 0)) continue;
@@ -779,7 +803,15 @@ export class HallPart {
         // the chest's, for an item inside one — and refuses past a row + column distance of 7 in
         // silence. The passage leaves us where the chest SECTION begins, not beside each chest; on
         // the 2026-09-25 rehearsal an armorer with room for four chain armours took none.
-        await nearChest(chest);
+        const reach = await nearChest(chest);
+        if (!reach.ok) {
+          // NOT ASKED, AND NOT COUNTED AS A REFUSAL: the chest is out of a get's reach.
+          const farKey = `${item}|${chestKey(chest) ?? chest.id}`;
+          if (!farSeen.has(farKey)) { farSeen.add(farKey); d.chests_out_of_reach = (d.chests_out_of_reach ?? 0) + 1; }
+          d.distance = reach.distance; d.position = reach.position;
+          noteOutOfReach(chest, reach);
+          continue;
+        }
         const since = c.evSeq;
         await s.pacer.submit('read', () => c.contents(chest.id)).catch(() => {});
         const reply = await c.waitFor({ since, kinds: ['container', 'message'], timeoutMs: 5000 }).catch(() => null);
@@ -851,7 +883,21 @@ export class HallPart {
         if (items) { recorded.push(slot); contents.push({ slot, chest_id: chest.id, items }); }
       }
     }
-    this.note('hall withdrawal for an errand', { took, short, stashed, diag, recorded, ...(ids ? { ids: { took: ids.took_ids.length, short: ids.short_ids.length, refused: ids.refused_ids.length, returned: ids.returned_ids.length, stopped: ids.stopped } } : {}) });
+    // OUT OF REACH SAYS SO, in the reply's `why`, rather than as `refused` counts nobody reads: "not
+    // within 7 of any chest (body r7c5)" is the whole diagnosis of the 2026-12-25 door-3 jam.
+    for (const x of ids?.chests_out_of_reach ?? []) if (x.slot && !outOfReach.has(x.slot)) outOfReach.set(x.slot, { distance: x.distance, position: x.position });
+    const far = [...outOfReach].map(([slot, v]) => ({ slot, distance: v.distance }));
+    const body = c.self && Number.isFinite(c.self.row) ? `r${c.self.row}c${c.self.col}` : 'position unknown';
+    const anyShort = Object.keys(short).length > 0 || (ids?.short_ids?.length ?? 0) > 0;
+    const noneInReach = far.length > 0 && far.length >= chests.length;
+    const reachWhy = !far.length ? null
+      : noneInReach ? `not within ${STOCKPILE_GET_REACH} of any chest (body ${body}; nearest ${Math.min(...far.map(f => f.distance))} squares)`
+      : `${far.length} of ${chests.length} chest(s) out of a get's reach from ${body}: ` +
+        far.map(f => `${f.slot} at ${f.distance}`).join(', ');
+    const drewNothing = !Object.values(took).some(n => n > 0) && !(ids?.took_ids?.length);
+    const reachReply = far.length ? { chests_out_of_reach: far, position: c.self ? { row: c.self.row, col: c.self.col } : null,
+                                      ...(anyShort ? { why: reachWhy } : {}) } : {};
+    this.note('hall withdrawal for an errand', { took, short, stashed, diag, recorded, ...(far.length ? { chests_out_of_reach: far, why: reachWhy } : {}), ...(ids ? { ids: { took: ids.took_ids.length, short: ids.short_ids.length, refused: ids.refused_ids.length, returned: ids.returned_ids.length, stopped: ids.stopped } } : {}) });
     // WHAT CAME OUT OF THE CHESTS, into an open town trip's book like any other trade.
     const drawn = Object.entries(took).filter(([, n]) => n > 0).map(([name, amount]) => ({ name, amount }));
     for (const t of ids?.took_ids ?? []) drawn.push({ name: t.name, amount: t.amount ?? 1 });
@@ -860,8 +906,8 @@ export class HallPart {
     const depositReply = depParsed ? { deposited,
       ...(Object.keys(depShort).length ? { deposit_short: depShort } : {}),
       ...(depParsed.refused.length ? { deposit_refused: depParsed.refused } : {}) } : {};
-    return { ok: true, took, short, stashed, chests: chests.length, recorded, diag, ...depositReply,
-             ...(ids ?? {}), contents,
+    return { ok: !(noneInReach && anyShort && drewNothing), took, short, stashed, chests: chests.length, recorded, diag, ...depositReply,
+             ...(ids ?? {}), ...reachReply, contents,
              chest_ids_as_of: idsStillCurrent(c, chestIdsAsOfOut) ? chestIdsAsOfOut : { ...chestIdsAsOfOut, saving: true, void: 'a save began during the read' } };
   }
 
@@ -916,7 +962,13 @@ export class HallPart {
     };
     for (const chest of chests) {
       if (!pending.size || out.stopped) break;
-      await nearChest(chest);
+      // OUT OF A GET'S REACH (row + col > 7, UserGet): not read for ids and not asked. What stays pending
+      // is reported short below with the distance, not as a refused get.
+      const reach = await nearChest(chest);
+      if (reach && reach.ok === false) {
+        (out.chests_out_of_reach ??= []).push({ slot: chestKey(chest), distance: reach.distance, position: reach.position });
+        continue;
+      }
       const since = c.evSeq;
       await s.pacer.submit('read', () => c.contents(chest.id)).catch(() => {});
       const reply = await c.waitFor({ since, kinds: ['container', 'message'], timeoutMs: 5000 }).catch(() => null);
@@ -973,8 +1025,11 @@ export class HallPart {
         if (!current && !out.stopped) out.stopped = 'a server save began during the get: nothing more is drawn by id this visit';
       }
     }
+    const farWhy = out.chests_out_of_reach?.length
+      ? `not in any chest read in this visit; ${out.chests_out_of_reach.length} chest(s) were out of a get's reach ` +
+        `(${out.chests_out_of_reach.map(x => `${x.slot} at ${x.distance}`).join(', ')}; a get reaches ${STOCKPILE_GET_REACH})` : null;
     for (const id of pending.keys())
-      out.short_ids.push({ id, why: out.stopped ?? 'not in any chest read in this visit (taken already, or an id from before a save)' });
+      out.short_ids.push({ id, why: out.stopped ?? farWhy ?? 'not in any chest read in this visit (taken already, or an id from before a save)' });
     return out;
   }
 
