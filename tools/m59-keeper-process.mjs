@@ -72,6 +72,7 @@ import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
 import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
 import { startTacticalJob, tacticalJobStatus } from './m59-tactical-job.mjs';
+import { listenAfterCast } from './m59-plain-words.mjs';
 import { audioView } from './m59-audio-observations.mjs';
 import { intentObservation,setIntentTarget } from './m59-intent-observations.mjs';
 import { OF, playerClassName } from './m59-parse.mjs';
@@ -1476,6 +1477,7 @@ function state() {
     // checksum/resource read from that map.
     room_wire: roomWire,
     hp: v.health ? { value: v.health.value, max: v.health.max } : null,
+    safety: session.safetyOn?.() ?? null,      // Meridian's own; null when nobody can say
     vigor: v.vigor ? { value: v.vigor.value, max: v.vigor.max } : null,
     mana: v.mana ? { value: v.mana.value, max: v.mana.max } : null,
     // THE SIX ATTRIBUTES, WHICH THIS SNAPSHOT HAS NEVER CARRIED — and that omission is why
@@ -2245,6 +2247,15 @@ const server = createServer(async (req, res) => {
             const controlToken = String(args.control_token ?? '');
             const leaseToken = String(args.lease_token ?? '');
             const maxSteps = Math.max(1, Math.min(400, Math.trunc(Number(args.max_steps ?? 120))));
+            // `retarget`: the same commander aims his own running walk somewhere else. The old one ends at its
+            // next packet and the new one starts from there, so a follower turns without standing still first.
+            const old = session.job;
+            if (args.retarget === true && old && !old.done && old.kind === 'move' && old.leaseToken === leaseToken) {
+              session.cancelMovement(old.controlToken, 'RTS walk aimed at a newer square',
+                                     { origin: moveOrigin(args.origin ?? null, { source: 'operator', name: 'rts_controller' }) });
+              await Promise.race([old.promise.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
+              requireKeeperRtsAuthority(args, 'move-intent');
+            }
             const job = session.startJob('move',
               `move to ${col},${row} in room ${Number(args.room)}`,
               movementGeneration => session.walkTo(col, row, {
@@ -2263,6 +2274,7 @@ const server = createServer(async (req, res) => {
                 },
               }),
               { controlToken, leaseToken });
+            job.tacticalId = controlToken;      // so tactical_status can say how exactly this one ended
             json({ accepted: true, started_at: job.startedAt, destination: { col, row }, max_steps: maxSteps });
             return;
           }
@@ -2340,7 +2352,7 @@ const server = createServer(async (req, res) => {
             const actions = new Set([
               'stand', 'rest_here', 'recover_here', 'grab_nearby', 'take', 'cast',
               'approach', 'face', 'equip_best', 'wear_best', 'eat_best', 'prepare',
-              'item_use', 'item_unuse', 'item_eat', 'safety_on',
+              'item_use', 'item_unuse', 'item_eat', 'safety_on', 'safety_off',
             ]);
             if (!actions.has(action)) { json({ error: `unknown RTS context action ${action}` }, 400); return; }
             const controlToken = String(args.control_token ?? '');
@@ -2514,10 +2526,9 @@ const server = createServer(async (req, res) => {
                   : await skills.wearBest(session, { ...options, refresh: false });
                 return { weapon, armour, ...(cancelled() ? { cancelled: true } : {}) };
               }
-              if (action === 'safety_on') {
-                await session.pacer.submit('safety', () => { guard('safety'); return c.safety(true); });
-                return { requested: true };
-              }
+              // Off only here, under the lease of whoever commands the body: `guard` has just checked it.
+              if (action === 'safety_on' || action === 'safety_off')
+                return session.setSafety(action === 'safety_on', guard);
               if (action === 'item_use' || action === 'item_unuse') {
                 await session.pacer.submit('use', () => {
                   guard(action === 'item_use' ? 'use' : 'unuse');
@@ -2529,6 +2540,9 @@ const server = createServer(async (req, res) => {
                 await session.pacer.submit('act', () => { guard('eat'); return c.apply(itemId, c.selfId); }, 1050);
                 return { item: itemId, name: itemName };
               }
+              // Nobody casts sitting down: the server refuses it, and a called bot was often resting.
+              await session.pacer.submit('rest', () => { guard('stand'); return c.stand(); });
+              const heard = c.evSeq;
               await session.pacer.submit('cast', () => {
                 const live = guard('cast');
                 const currentSpell = (live.spells ?? []).find(value => value.id === spellIdentity.id);
@@ -2551,8 +2565,10 @@ const server = createServer(async (req, res) => {
                 if (live.cast(currentSpell.id, spellHasTarget ? [target] : []) === false)
                   throw new Error(`RTS cast refused: ${spellIdentity.name} was vetoed before sending`);
               });
-              return { spell: spellName, ...(Number.isSafeInteger(target) ? { target } : {}) };
+              const no = await listenAfterCast(c, heard, { cancelled, trance: () => session.pacer?.holdStatus?.().active === true });
+              return { spell: spellName, ...(Number.isSafeInteger(target) ? { target } : {}), ...(no ? { server_refused: no } : {}) };
             }, { controlToken, leaseToken });
+            job.tacticalId = controlToken;
             json({ accepted: true, started_at: job.startedAt, action,
                    ...(['rest_here', 'recover_here'].includes(action)
                      ? { destination: { col, row } } : {}),
@@ -3504,6 +3520,17 @@ const server = createServer(async (req, res) => {
               autopilot.cancelJourney('a commander leads this character', null, origin);
               result.stopped = session.job?.label ?? null;
             }
+            // GRANTED MEANS FREE. The body's last trip ends at its next packet, and a trip that a rung was still
+            // planning may have set off since the broker looked: until it has let go, every step of the new commander
+            // is refused as busy ("lost work; owner is inert"). End it here, and answer when the body is his.
+            if (name === 'commander_claim' && isCommander(args.by) && result.granted.length) {
+              for (const until = Date.now() + 4000; Date.now() < until;) {
+                const trip = autopilot.inert?.travelling && !autopilot.inert.cancelled, job = session.job && !session.job.done && !session.job.leaseToken;
+                if (!trip && !job && !autopilot.inert?.travelling) break;
+                if (trip || job && !session.job.cancelled) autopilot.cancelJourney('a commander leads this character', null, { source: 'operator', name: 'commander_lease' });
+                await new Promise(r => setTimeout(r, 50));
+              }
+            }
             // The broker decides who owns a faculty from /state: a cached copy refused the next commander.
             stateCache.invalidate();
             json(result);
@@ -3958,6 +3985,19 @@ const server = createServer(async (req, res) => {
           // deposit at whatever now holds that number. The autopilot's own detour matches
           // on the same two names (m59-autopilot.mjs vaultRunIfPassing), so a name the
           // vaultman does not answer to fails identically in both places.
+          case 'safety': {
+            // ON is a favour anybody may do. OFF lets this character harm players, so it is the explicit order of
+            // whoever commands it, by the lease; a missing or odd `on` is refused, never read as off.
+            if (typeof args.on !== 'boolean') { json({ error: 'safety needs on: true or false' }, 400); return; }
+            const mine = autopilot?.claims?.get?.('movement');
+            if (!args.on && !(args.commander_owner && autopilot?.commanderLeads?.() && mine.owner === args.commander_owner)) {
+              json({ error: 'only whoever commands them may turn their safety off' }, 409); return;
+            }
+            const done = await session.setSafety(args.on);
+            stateCache.invalidate();
+            json(done);
+            return;
+          }
           case 'vault': {
             const c = session.client;
             if (!c) { json({ error: 'no client' }, 409); return; }
@@ -4337,6 +4377,13 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && path === '/vitals') {
+      // THREE NUMBERS, for the bars of the bots somebody is looking at (broker `quickVitals`). The full
+      // `/state` stays shared for two seconds whoever asks: rebuilding that for a bar is what must not happen.
+      const v = session.client?.vitals?.() ?? {}, of = x => Number.isFinite(x?.value) ? { value: x.value, max: x.max ?? null } : null;
+      json({ agent, pid: process.pid, live: !!(inGame && session.live), health: of(v.health), mana: of(v.mana), vigor: of(v.vigor) });
+      return;
+    }
     if (req.method === 'GET' && path === '/room-view') {
       // Live room view for the 3D map. Reads directly from the session's client.
       const c = session.client;

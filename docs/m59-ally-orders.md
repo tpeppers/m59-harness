@@ -42,12 +42,13 @@ The same locks as `/v1/orders`: loopback, bearer, no browser `Origin`, exact key
 | `follow` | `leader` | never; through doors too |
 | `assist` | `leader`, optional `target_id`,`target_name` | never; follows, and fights what `/v1/ally/focus` names |
 | `attack` | `room`,`target_id`,`name` | when that creature is gone |
-| `attack_all` | `name` | when none of that name was seen for 5 s |
+| `attack_all` | `name` | when none of that name was seen for 5 s; those given up on are counted: "3 down, could not reach 1" |
 | `take` | `room`,`target_id` | when it left the floor; three tries, then the reason (too heavy, cannot get to it) |
 | `take_all` | `name` | when none is left; several bots share the floor |
 | `cast` | `room`,`spell`, optional `target_id` | after the cast |
 | `bring` | `item`,`amount` | when the leader has it: the bot comes, offers exactly that many, and waits for the trade |
 | `rest` | - | never; stays sitting |
+| `safety` | `on` (true, false) | when the server says so. A switch beside the current order, which goes on |
 | `stand_down` | - | at once: stops the running step, clears the queue |
 
 `POST /v1/ally/focus {"order_id","lease_token","target":{"id","name"}|null}` is "my target is now this one".
@@ -58,10 +59,17 @@ The same locks as `/v1/orders`: loopback, bearer, no browser `Origin`, exact key
 are over and kept for ten minutes. `detail` is a short sentence for the player. A step is over when the
 world shows it (the square, the creature, the item), or when nothing has moved for 5 s; three tries, then
 `failed` or `stuck`. A walk that moves but gets no nearer for 12 s is over too, and is tried once more; within
-three squares it then counts as `done`, "as close as they can get". "Gone" is what can be seen: it does not say who killed or took it.
+three squares it then counts as `done`, "as close as they can get".
+**A journey** that gets nowhere in a room for 30 s is `stuck` and says so. After 90 s it is stopped and set out again;
+the third time ends it, so no journey stands still for longer than 5 minutes. "There is no way there" from a shut wall
+or a ledge ends it at the first answer. "Gone" is what can be seen: it does not say who killed or took it.
 
 `GET /v1/allies` gives one row per ally: name, `driver` (bot, person, offline), room, square, health, mana,
 vigor, order, queue and `alerts` (`dead`, `hurt` at 35% or less, `lost`, `stuck`). It never holds a token. `binding` beside the rows is what `acquire` asks for: fleet, broker pid and game server.
+
+**Every reason is a sentence.** `plain()` in `m59-plain-words.mjs` turns the harness's own codes ("tactical: object_blocked")
+into one, for order details, refusals, alerts and the desk; the raw text goes to the log. The server's words are kept.
+A new code reads "it could not be done" until a line is added there.
 
 Each row also has `order.progress` for a journey (`crossed`, `left`, `destination_name`) and `paused_work`, the script set aside.
 
@@ -73,12 +81,19 @@ Shapes: `ALLY-CONTRACT.md` in the client repository. All are loopback and bearer
 |---|---|
 | `GET /v1/link` | is the broker there; 503 `no-link`. Poll it |
 | `GET /v1/ally/detail?agent=` | vitals, pack, vault, abilities, each with a `state` and its age. Never a game read |
+| `GET /rts/v1/vitals?agent=` (the broker's) | health, mana, vigor of the bots a client lists, between two full reads. The desk asks every 400 ms while its client is visible; nobody's full state is rebuilt for it |
 | `GET /v1/safe-spots?room=`, `/v1/places?q=&from=` | from the harness's own books (`m59-ally-data.mjs`) |
 | `GET /v1/scripts`, `/item?id=`, `/runs`; `POST /run`, `/stop` | one process for each run (`m59-script-runs.mjs`), only on bots the caller may lead |
 | `POST /v1/ally/me` | a player with no harness client: what the server showed them, in return for the orders to draw |
 
 People take the same `POST /v1/ally/orders`, without a lease: they are asked ([`m59-person-orders.md`](m59-person-orders.md)).
 One request names bots or people, not both (`mixed`).
+
+## Following
+
+A follower is off within a second and stays within two squares. While he walks he is aimed anew (`move_intent` with
+`retarget: true`, at most every 700 ms) and not stopped first. Where the straight way fails he takes the squares the
+leader walked. In the lab he was at most 5 squares behind on a steady walk, and two exits took 12 s.
 
 ## Following somebody out of the room
 
@@ -91,9 +106,22 @@ Attack orders are for creatures, here and at every layer below. A spell may be a
 harmful one: the operator's decision of 2026-09-19, confirmed on 2026-12-26. **What stops a bad one is
 Meridian's own safety, on the server**, for a bot exactly as for a person. It applies when the act would
 make the caster an outlaw, turn them out of their faction, or help an outlaw. The bot hears "Good thing
-your safety was on!", and this layer passes those words on as the reason the cast failed.
+your safety was on!", and the order ends `failed` with those words, for a cast and for a blow. "Was cast" is said only
+when the server said nothing against it for 1.2 s after the cast, or for as long as a trance runs.
 
-The gateway can turn a bot's safety on (`safety_on`). It still cannot turn one off.
+`{"kind":"safety","on":false}` turns it off, and `true` on. Off needs the lease: the keeper refuses it to anybody but
+the commander of that very character. The detail's `safety` says how it stands. **Nothing turns it back on by itself**,
+not the end of the lease either: whoever turned it off turns it on.
+
+## The orc caves have no way out on foot
+
+Room 27's stairs are an illusion wall (`cave2.kod`), which Dispel Illusions opens for 30 s. A journey between 2500 and
+the rest of the world used to be planned through it, and the bot walked round the pocket behind the west door. The planner now
+treats the wall as shut while it is shut (`SPELL_WALLS`, `confirmedOneWay`), and the order says why it ended.
+
+The walker itself circled too: after one refused door the plan was "out to the neighbour and in again", every time
+(2500 and 27, 2501 and 2502). `travel` now gives up a doorway for the rest of the journey once it was walked there and
+back twice (`walkedHops`), and takes another way or ends.
 
 ## Tests
 

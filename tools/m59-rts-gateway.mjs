@@ -24,6 +24,7 @@ import {
 import { rtsCastArityOk } from './m59-rts-safety.mjs';
 import { perf } from './m59-perf.mjs';
 import { callerHeaders } from './m59-caller.mjs';
+import { plain } from './m59-plain-words.mjs';
 import { ALLY_ORDERS_SCHEMA, AllyOrders, ORDER_KINDS, allyRoster, checkOrder } from './m59-ally-orders.mjs';
 import { journeyProgress, placesOf, safeSpotsOf } from './m59-ally-data.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
@@ -34,7 +35,7 @@ export const BROKER_RTS_READ_SCHEMA = 'm59-broker-rts-read/v1';
 export const CONTEXT_ACTION_LIST = [
   'stand', 'rest_here', 'recover_here', 'grab_nearby', 'take', 'cast',
   'approach', 'face', 'equip_best', 'wear_best', 'eat_best', 'prepare',
-  'item_use', 'item_unuse', 'item_eat', 'safety_on',
+  'item_use', 'item_unuse', 'item_eat', 'safety_on', 'safety_off',
 ];
 const CONTEXT_ACTIONS = new Set(CONTEXT_ACTION_LIST);
 // Keep idempotency keys compact and limited to transport-safe identifier bytes.
@@ -266,6 +267,13 @@ export class BrokerReader {
     const mine = !this.allowedAgents.size || this.allowedAgents.has(agent);
     if (!mine && !(v.driver === 'person' && v.shared && (agent.startsWith('p-') || Object.values(v.shared).some(Boolean)))) throw coded(403, 'not-yours', 'that is not one of your bots');
     return v;
+  }
+
+  /** Health, mana and vigor of the bots a client shows, between two full reads (broker GET /rts/v1/vitals). Null when it cannot. */
+  async allyVitals(agents) {
+    const url = new URL('/rts/v1/vitals', this.url); for (const a of agents) url.searchParams.append('agent', a);
+    const r = await this.fetch(url, { cache: 'no-store', headers: this.readToken ? { authorization: `Bearer ${this.readToken}` } : {}, signal: AbortSignal.timeout(2000) });
+    const v = r.ok ? await r.json() : null; return v?.vitals ? v : null;
   }
 
   /** Is the harness there? Asked fresh each time, and never waited for longer than 1.5 s. */
@@ -917,6 +925,8 @@ export async function dispatchCommanderRequest(reader, action, body, { now = Dat
     ...(body.pause_scripts === true ? { pause_scripts: true } : {}),
   });
   if (action !== 'status') reader.noteLease?.(action, result, body.lease_token);
+  // Shown to a player as it stands, so it is a sentence and not the harness's own text.
+  for (const row of Array.isArray(result?.agents) ? result.agents : []) if (row?.blocked_reason) row.blocked_reason = plain(row.blocked_reason, 'they cannot be led just now');
   return {
     schema: RTS_SCHEMA,
     accepted: true,
@@ -1526,7 +1536,7 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
         try {
           if (body.mode === 'queue' && people.get(agent).order) throw coded(409, 'queue-full', 'a person takes one order at a time');
           done.push((await reader.personOrders('ask', { id, agent, order, from: body.from ?? null })).order);
-        } catch (error) { refused.push({ agent, code: error.code ?? 'failed', error: error.message, status: error.status }); }
+        } catch (error) { refused.push({ agent, code: error.code ?? 'failed', error: plain(error.message), status: error.status }); }
       }
       if (!done.length) throw coded(refused[0].status ?? 409, refused[0].code, refused[0].error);
       return { schema: ALLY_ORDERS_SCHEMA, order_id: id, orders: done, asked: done.map(o => o.agent), ...(refused.length ? { refused: refused.map(({ status, ...r }) => r) } : {}) };
@@ -1977,7 +1987,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
         const status = url.pathname === '/v1/orders' || allyRoute?.[1] === 'orders' || commerceRoute?.[1] === 'commit' ? 202 : 200;
         return sendJson(res, status, result);
       } catch (error) {
-        return sendJson(res, error.status || 503, { error: error.message, ...((allyRoute || scriptRoute) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
+        return sendJson(res, error.status || 503, { error: allyRoute || scriptRoute || commanderRoute ? plain(error.message) : error.message, ...((allyRoute || scriptRoute) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
       }
     }
     if (controlRoute) return sendJson(res, 405, { error: 'control endpoints require POST', schema: RTS_SCHEMA });
@@ -2286,7 +2296,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
       }
       return sendJson(res, 404, { error: 'not found' });
     } catch (error) {
-      return sendJson(res, error.status || 503, { error: error.message, ...(ALLY_READS.test(url.pathname) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
+      return sendJson(res, error.status || 503, { error: ALLY_READS.test(url.pathname) ? plain(error.message) : error.message, ...(ALLY_READS.test(url.pathname) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
     }
   });
   server.on('close', () => { if (allyTimer) clearInterval(allyTimer); hub.close(); });

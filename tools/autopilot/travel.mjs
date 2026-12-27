@@ -37,6 +37,13 @@ import { survivalOffOf } from '../m59-hazards.mjs';
 import { isSurvivalExit, pvpWindowMs, survivalEdgeVerdict, SURVIVAL_EDGE_REVISIT } from '../m59-survival-edge.mjs';
 import { recentPvpDeathRooms } from '../m59-pvp-return.mjs';
 
+// Trips a keeper makes for its own ends. Shelter, retreat, leaving the Underworld and the rest of what keeps a
+// character alive are deliberately not here.
+const OWN_BUSINESS = new Set(['town_trip', 'town_trip_drop', 'hunt_relocation', 'spawn_cap_relocation', 'station_approach', 'station_return', 'food_shopping',
+  'reagent_shopping', 'farm_supply_buy', 'farm_supply_delivery', 'provision', 'purchase_funds', 'sell_circuit', 'vault_run', 'stockpile_withdraw', 'roam', 'roam_home',
+  'desk_travel', 'desk_deposit', 'guild_tithe', 'guild_wants', 'signet_return', 'share_spare', 'town_favor_buy', 'town_favor_deliver', 'wand_duty', 'errand',
+  'partner', 'follow', 'travel_hunt', 'resume_journey']);
+
 export class TravelPart {
   // @part 1
 
@@ -806,6 +813,14 @@ export class TravelPart {
     const capturedTravelOrigin = sessionOpts.origin ?? (Number(this.inert?.to) === Number(room) ? this.inert?.origin : null)
       ?? (Number(liveMoveOrder(this.s)?.to) === Number(room) ? liveMoveOrder(this.s)?.origin : null);
     const journeyGuard = { ...this.travelGuard(this.inert?.travelling ? this.inert.guard : null) };
+    // A PERSON JUST TOOK COMMAND, AND A TRIP DECIDED BEFORE THAT SETS OFF AFTER IT. A rung may think for
+    // seconds (a route, a price) between "go to town" and this line; the claim is granted in between, and
+    // the bot then walked away from the person who had just called it. Its own business waits. What keeps
+    // it alive is not in the list and is never refused here.
+    if (!explicitOrder && this.commanderLeads?.() && capturedTravelOrigin?.source === 'keeper' && OWN_BUSINESS.has(capturedTravelOrigin.name)) {
+      this.note('own trip dropped: a person commands this character', { to: Number(room), trip: capturedTravelOrigin.name });
+      return { arrived: false, reason: 'a person commands this character' };
+    }
     // NOTHING TRAVELS TO THE UNDERWORLD, AND A JOB HOLDING IT MUST BE DROPPED RATHER THAN
     // RETRIED. The gate in m59-travelgate.mjs says the same thing for the broker's `travel`
     // tool and for fleetScript, and it is repeated here because the KEEPER's own travel does

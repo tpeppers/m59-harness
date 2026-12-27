@@ -173,7 +173,7 @@ export class PersonOrders {
     const order = checkedOrder(value), b = order.binding, known = this.#byId.get(order.id);
     if (known) return this.#view(known, order.id);          // a retry of a request whose reply was lost
     if (!this.#allows(b.agent)) refuse('off', 'orders to people are switched off');
-    if (b.fleet !== this.fleet || b.broker_pid !== this.brokerPid) refuse('changed', 'that click belongs to another broker');
+    if (b.fleet !== this.fleet || b.broker_pid !== this.brokerPid) refuse('changed', 'the harness restarted; click again');
     if (order.action !== 'cast') safety = NO_SAFETY;
     else if (typeof safety?.harmful !== 'boolean' || typeof safety?.area !== 'boolean') refuse('no-safety', 'a cast needs its safety');
     const slot = this.#slot(b.agent);
@@ -235,6 +235,7 @@ export class PersonOrders {
     const { kind } = order, key = idKey(id);
     if (kind === 'stand_down') { const known = this.#slots.get(agent)?.order?.id ?? null; await this.cancel({ agent }); return this.#allyOrder(agent, known) ?? { order_id: id, agent, kind, state: 'done', detail: 'as you were' }; }
     if (kind === 'rest') bad('a person rests when they like');
+    if (kind === 'safety') bad('a person sets their own safety');
     const f = this.#facts(agent);
     if (f?.holder !== 'person') refuse('not-person', 'no person is playing that character');
     const slot = this.#slot(agent);

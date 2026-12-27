@@ -29,7 +29,8 @@ the lease and the broker calls are the same. The desk is started by the broker, 
 ## Orders
 
     order <who> follow | assist | attack [all] <creature> | take [all] <item> | go here | go <room number>
-                hold | rest | heal [name] | cast <spell> [at <name>] | bring [<how many>] <item> | stop
+                hold | rest | heal [name] | cast <spell> [at <name>] | bring [<how many>] <item>
+                safety on | safety off | stop
 
 - `who`: a name (half of it is enough when it is one person's), several with commas, one of the client's saved
   name groups, `all` or nothing (those in this room, and those already with you), or `fleet` (every bot).
@@ -46,7 +47,8 @@ What protocol 3 has, and: an ally's sheet (vitals, pack, vault, abilities), safe
 the state of the link, the progress of a journey, people who can be asked, and what you share of yourself
 (`me.share`, `me.accept`). Nothing is shared until you turn it on; the choice is kept per character in
 `<plan desk>/share/<agent>.json`. The client asks with a `Q` row for the page that is open, and the desk reads
-nothing for a page that is not.
+nothing for a page that is not. The bars of the listed bots are read every 400 ms while the client is visible, and its
+file is written again when one changes: a wound shows within about a second.
 
 An older client keeps protocol 1 or 2 and sees only the two rows. An older desk does not answer protocol 3, and a
 new client then falls back to 2 and 1 within a few seconds.

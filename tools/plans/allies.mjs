@@ -4,7 +4,7 @@ import { createAllyDesk, ORDER_WORDS } from '../m59-ally-desk.mjs';
 
 const WHO = 'all (those in this room or already with you), fleet (every bot), a name, a group, or several with commas';
 const LABEL = { follow: 'Follow me', assist: 'Fight beside me', attack: 'Attack one', attack_all: 'Attack all of a kind', take: 'Take one', take_all: 'Take all of a kind',
-  go: 'Go to where I stand, or to a room', hold: 'Hold here', rest: 'Rest', heal: 'Heal me', cast: 'Cast a spell', bring: 'Bring me an item', stand_down: 'As you were' };
+  go: 'Go to where I stand, or to a room', hold: 'Hold here', rest: 'Rest', heal: 'Heal me', cast: 'Cast a spell', bring: 'Bring me an item', safety_on: 'Safety on', safety_off: 'Safety off: they can harm players', stand_down: 'As you were' };
 export function createAlliesProvider(options = {}) {
   let desk = null;
   const get = ctx => desk ??= createAllyDesk({ fleet: ctx.fleet, log: ctx.log, ...options });
@@ -36,6 +36,13 @@ export function createAlliesProvider(options = {}) {
             ['pack', 'vault', 'abilities', 'vitals'].map(part => ({ id: part, title: part, type: 'boolean', optional: true })) },
           { group: 'Allies', icon: '', id: 'me.accept', title: 'Take orders from others', describe: 'Off: no orders are shown to you.', args: [{ id: 'on', title: 'Show me orders', type: 'boolean', default: 'true' }] } ] : []),
       ];
+    },
+    /** Between two passes, while the client shows its list. True when a row differs from the one it was given. */
+    live(ctx) {
+      if (!desk || ctx.client.version < 4 || !ctx.client.visible) return false;
+      const rows = desk.view(desk.see(ctx)), bars = v => JSON.stringify(v?.map?.(({ age_ms, ...r }) => r));
+      if (bars(rows) === bars(ctx.desk.allies)) return false;
+      ctx.desk.allies = rows; return true;
     },
     async run(entry, args, ctx) {
       if (entry === 'me.share') return get(ctx).setOwn(ctx, { share: Object.fromEntries(['pack', 'vault', 'abilities', 'vitals'].filter(k => args[k]).map(k => [k, args[k] === 'true'])) });

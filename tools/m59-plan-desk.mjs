@@ -514,9 +514,13 @@ export async function createDesk({ fleet, dir, substrate, providerDirs, log = co
       const kills = me ? await recentKillRates().then(rows => ' | ' + killStatusLine(rows, req.character)).catch(() => '') : '';
       const status = me ? `${me.agent} (${req.character}) on fleet ${fleet || '(unnamed)'}${kills}` :
         `account ${req.account} is not in fleet ${fleet || '(unnamed)'}'s roster — fleet plans need a fleet character`;
-      writeAtomic(join(dir, 'plan', 'out', f), renderPlanView({ version: req.version, pid: req.pid, ack: st.ack, control, status,
+      const write = () => writeAtomic(join(dir, 'plan', 'out', f), renderPlanView({ version: req.version, pid: req.pid, ack: st.ack, control, status,
         entries: after.entries, messages: st.messages, logs: req.capabilities.logs ? st.logs ?? [] : [],
         allies: st.allies, notices: st.notices, sheet: req.version >= 4 ? st.sheet ?? {} : null }, Date.now()));
+      write();
+      // A pass takes a second, and a wound must be on the screen within two: `again` writes the same view in
+      // between, when a provider says that something it shows has changed.
+      st.again = { until: Date.now() + 3000, run: () => { if (providers.map(p => p.live?.(ctx)).some(Boolean)) write(); } };
       state.set(req.pid, st); served++;
     }
     // WHO IS AT A KEYBOARD, AND WITH WHOM. The broker has no room for a piloted character (its
@@ -525,7 +529,8 @@ export async function createDesk({ fleet, dir, substrate, providerDirs, log = co
                            writeAtomic(join(substrate, 'human-presence.json'), presenceWritten); } catch {} }
     return served;
   }
-  return { tick, state };
+  const again = () => { for (const st of state.values()) if (st.again?.until > Date.now()) st.again.run(); };
+  return { tick, state, again };
 }
 
 // THE LOOP IS A FUNCTION, NOT TOP-LEVEL AWAIT, BECAUSE A PROVIDER IMPORTS THIS FILE. Measured
@@ -595,6 +600,7 @@ async function main() {
   // window alive, but still leave if a pass never returns so the broker can replace a wedged desk.
   const WEDGED_MS = 180_000;
   let passAt = Date.now();
+  setInterval(() => { try { desk.again(); } catch (e) { console.error(`plan desk: ${e.message}`); } }, 300).unref();
   setInterval(() => {
     if (Date.now() - passAt <= WEDGED_MS) return;
     console.error(`plan desk: no pass completed in ${Math.round((Date.now() - passAt) / 1000)}s; leaving so a working desk can serve ${dir}`);

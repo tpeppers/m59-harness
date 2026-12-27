@@ -22,21 +22,27 @@
 // Pure of sockets and timers: `io` supplies the reads and calls, the caller ticks it.
 import { randomBytes } from 'node:crypto';
 import { exitTakenFrom } from './m59-follow.mjs';
+import { plain } from './m59-plain-words.mjs';
 
 export const ALLY_ORDERS_SCHEMA = 'm59-ally-orders/1';
 export const ORDER_KINDS = Object.freeze([
-  'go', 'hold', 'follow', 'assist', 'attack', 'attack_all', 'take', 'take_all', 'cast', 'rest', 'bring', 'stand_down',
+  'go', 'hold', 'follow', 'assist', 'attack', 'attack_all', 'take', 'take_all', 'cast', 'rest', 'bring', 'safety', 'stand_down',
 ]);
 export const LIVE_STATES = Object.freeze(['queued', 'accepted', 'doing', 'stuck']);
 export const MAX_QUEUE = 8;
 
 const KEPT_MS = 10 * 60_000, KEPT_PER_AGENT = 20;
 const STALL_MS = 5_000;          // no movement for this long and a walk is over
-const GRACE_MS = 1_500;          // a call accepted this recently has not had time to show
 const BUSY_MS = 12_000;          // how long to wait for the body to come free
 const NONE_LEFT_MS = 5_000;      // "all of those" is done when none was seen for this long
-const LOST_SIGHT_MS = 3_000;
-const FOLLOW_NEAR = 2, FOLLOW_FAR = 4;
+const LOST_SIGHT_MS = 1_500;
+const FOLLOW_NEAR = 2;
+const LOST_WAY_MS = 3_000;       // a follower no nearer for this long takes the leader's own way instead
+const NO_WAY = /illusion wall|one-way drop/i;    // the harness is sure of these; "no route" alone may be a room it has not made out yet
+const REAIM_MS = 700;            // a follower's walk is aimed again at most this often
+const STILL_MS = 30_000;         // on a journey and within ROAM squares of one spot for this long: said
+const STILL_END_MS = 90_000;     // and for this long: that journey is stopped, and set out on again
+const ROAM = 4;                  // a walker that circles moves all the time and gets nowhere
 const LIMIT_MS = { go: 45 * 60_000, attack: 3 * 60_000, take: 2 * 60_000, cast: 60_000, bring: 45 * 60_000 };
 const OFFER_MS = 60_000;         // how long an offer stays open for the player to take
 const TRADE_SHOWS_MS = 4_000;    // a new offer is on the table by then
@@ -45,25 +51,16 @@ const CIRCLING_MS = 12_000;      // moving, but no nearer the spot for this long
 const CLAIM_MS = 6_000;          // renewed every tick while a bot is still fetching the item
 const CLOSE_ENOUGH = 3;          // squares: near enough when the spot itself cannot be reached
 const STEP_TRIES = 3;
-const JOB_SHOWS_MS = 2_000;      // a new job is in the bot's row by then; before, the row may show the last one
-/** Why a walk ended short: the walk's own word for it, when it has one a person can use. */
-const walkReason = row => {
-  const why = !row.busy && typeof row.failed === 'string' ? row.failed.trim() : '';
-  // The walker's own codes (movement_deviation, geometry_blocked) all mean one thing to a person.
-  return !why ? 'something is in the way' : /^[a-z_]+$/.test(why) ? 'the ground there turns them back' : `could not get through: ${why.slice(0, 120)}`;
-};
+const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this long is said to be that
+/** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
+const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
 const takeReason = failed => {
   const why = typeof failed === 'string' ? failed.trim() : '';
   if (!why) return null;
-  return /^[a-z_]+$/.test(why) || /geometry|approach|get there/.test(why) ? 'they cannot get to it' : `could not pick it up: ${why.slice(0, 120)}`;
+  return /^[a-z_]+$/.test(why) || /geometry|approach|get there/.test(why) ? 'they cannot get to it' : `could not pick it up: ${plain(why, 'something stopped them')}`;
 };
 export const LOW_HEALTH = 0.35;
-
-// MERIDIAN'S OWN SAFETY, IN ITS OWN WORDS. The server refuses the act and says one of these to whoever
-// tried it (player.kod player_safety_caught, spell.kod spell_safety_no_unlawful, firewand.kod
-// firewand_safety_on, shttrlck.kod, ghall.kod). Nothing here decides when a safety applies.
-export const SAFETY_WORDS = /good thing your safety was on|(?:have|turn) your\s+safety off (?:in order|before)/i;
 
 export class AllyOrderRefused extends Error {
   constructor(code, message, status = 409) { super(message); this.code = code; this.status = status; }
@@ -90,12 +87,13 @@ const SHAPES = {
   cast: [['room', 'spell'], ['target_id']],
   rest: [[], []],
   bring: [['item', 'leader'], ['amount']],
+  safety: [['on'], []],
   stand_down: [[], []],
 };
 const FIELD = {
   room: v => whole(v), col: v => whole(v, 1, 4096), row: v => whole(v, 1, 4096),
   target_id: v => whole(v, 1, 0xffffffff), leader: v => words(v), name: v => words(v),
-  target_name: v => words(v), spell: v => words(v, 120), item: v => words(v), amount: v => whole(v, 1, 100_000),
+  target_name: v => words(v), spell: v => words(v, 120), item: v => words(v), amount: v => whole(v, 1, 100_000), on: v => typeof v === 'boolean',
 };
 
 export function checkOrder(order) {
@@ -116,18 +114,34 @@ export function checkOrder(order) {
   return { kind, ...fields };
 }
 
-/** Where follower number `index` stands: two rings of squares round the leader, never his own. */
+/** Where follower number `index` stands: the rings of squares round the leader, never his own. */
 export function followSquare(leader, index, me, walkable) {
   const ring = [];
-  for (const r of [2, 1, 3]) for (let dc = -r; dc <= r; dc++) for (let dr = -r; dr <= r; dr++)
+  for (const r of [1, 2, 3]) for (let dc = -r; dc <= r; dc++) for (let dr = -r; dr <= r; dr++)
     if (Math.max(Math.abs(dc), Math.abs(dr)) === r) ring.push({ col: leader.col + dc, row: leader.row + dr, r });
-  const open = ring.filter(p => p.col >= 1 && p.row >= 1 && walkable(p.col, p.row));
+  let open = ring.filter(p => p.col >= 1 && p.row >= 1 && walkable(p.col, p.row));
+  const near = open.filter(p => p.r <= FOLLOW_NEAR);      // the outer ring only when the inner two are full
+  if (near.length > index) open = near;
   if (!open.length) return null;
   // Nearest first, so nobody walks round the leader to reach "his" place; the index keeps two
   // followers standing together from choosing one square.
   open.sort((a, b) => apart(a, me) - apart(b, me) || a.r - b.r || a.col - b.col || a.row - b.row);
   const { col, row } = open[index % open.length];
   return { col, row };
+}
+
+/**
+ * The next square of the leader's own way, for a follower the straight walk did not bring to him. He walked it, so
+ * it is open ground; a plan over the map may cut across a ridge nobody can stand on. From the square of his way
+ * nearest the follower, up to AHEAD squares on. Null when his way does not come near, or leads no further.
+ */
+const TRAIL_MAX = 60, TRAIL_AHEAD = 3, TRAIL_NEAR = 6;
+export function trailSquare(trail, me) {
+  let at = -1, best = TRAIL_NEAR + 1;
+  trail.forEach((p, i) => { const d = apart(p, me); if (d <= best) { best = d; at = i; } });   // the later one of two as near
+  if (at < 0) return null;
+  const to = trail[best > 1 ? at : Math.min(trail.length - 1, at + TRAIL_AHEAD)];
+  return apart(to, me) > 0 && to !== trail.at(-1) ? { col: to.col, row: to.row } : null;
 }
 
 export class AllyOrders {
@@ -148,10 +162,10 @@ export class AllyOrders {
   }
 
   book(agent) {
-    if (!this.agents.has(agent)) this.agents.set(agent, { current: null, queue: [], past: [] });
+    if (!this.agents.has(agent)) this.agents.set(agent, { current: null, queue: [], past: [], aside: [] });
     return this.agents.get(agent);
   }
-  get active() { return [...this.agents.values()].some(b => b.current); }
+  get active() { return [...this.agents.values()].some(b => b.current || b.aside.length); }
 
   /** One sentence to one or more bots. Returns a receipt for each. */
   submit({ id, agents, order, lease_token: lease, broker_pid: pid, mode = 'replace' }) {
@@ -169,6 +183,8 @@ export class AllyOrders {
       const rec = { id, agent, kind: checked.kind, order: { ...checked }, lease, pid, state: 'accepted', detail: null,
                     at, changed_at: at, step: null, tries: 0, seen_at: at, count: 0, skip: new Map() };
       const b = this.book(agent);
+      // A switch, not a task: whatever they are doing goes on.
+      if (checked.kind === 'safety') { b.aside.push(rec); return this.view(rec); }
       if (checked.kind === 'stand_down') {
         for (const q of b.queue.splice(0)) this.end(b, q, 'cancelled', 'stood down');
         if (b.current) this.retire(b, 'cancelled', 'stood down');
@@ -202,6 +218,12 @@ export class AllyOrders {
     return { assisting: n };
   }
 
+  // Whatever the harness said, a client is told a sentence. The harness's own text goes to the log.
+  words(rec, raw, otherwise) {
+    const said = plain(raw, otherwise);
+    if (raw && said !== raw) this.log(`[ally] ${rec.agent} ${rec.kind}: ${String(raw).slice(0, 300)}`);
+    return said;
+  }
   set(rec, state, detail = rec.detail) {
     if (rec.state !== state || rec.detail !== detail) rec.changed_at = this.now();
     rec.state = state; rec.detail = detail;
@@ -229,7 +251,7 @@ export class AllyOrders {
   view(rec) {
     return { order_id: rec.id, agent: rec.agent, kind: rec.kind, state: rec.state, detail: rec.detail,
              since: rec.at, changed_at: rec.changed_at, ...(rec.count ? { count: rec.count } : {}),
-             ...(rec.order.name ?? rec.order.item ? { name: rec.order.name ?? rec.order.item } : {}), ...(rec.order.amount ? { amount: rec.order.amount } : {}),
+             ...(rec.order.name ?? rec.order.item ? { name: rec.order.name ?? rec.order.item } : {}), ...(rec.order.amount ? { amount: rec.order.amount } : {}), ...(rec.kind === 'safety' ? { on: rec.order.on } : {}),
              ...(rec.progress && LIVE_STATES.includes(rec.state) ? { progress: rec.progress } : {}), ...(rec.order.leader ? { leader: rec.order.leader } : {}),
              ...(rec.order.room ? { room: rec.order.room } : {}) };
   }
@@ -244,7 +266,7 @@ export class AllyOrders {
     if (this.ticking) return;
     this.ticking = true;
     try {
-      const names = [...this.agents].filter(([, b]) => b.current || b.stopping).map(([a]) => a);
+      const names = [...this.agents].filter(([, b]) => b.current || b.stopping || b.aside.length).map(([a]) => a);
       if (!names.length) return;
       let world;
       try { world = await this.io.read(names); this.lastReadError = null; this.failedReads = 0; }
@@ -257,7 +279,7 @@ export class AllyOrders {
       await Promise.all(names.map(agent => this.one(agent, world).catch(error => {
         const r = this.agents.get(agent).current;
         this.log(`[ally] ${agent}: ${error?.message || error}`);
-        if (r) this.set(r, 'stuck', String(error?.message || error).slice(0, 160));
+        if (r) this.set(r, 'stuck', plain(error?.message, 'something went wrong; trying again'));
       })));
     } finally { this.ticking = false; }
   }
@@ -275,6 +297,7 @@ export class AllyOrders {
 
   async one(agent, world) {
     const b = this.agents.get(agent), t = this.now();
+    for (const rec of b.aside.splice(0)) await this.switchSafety(b, rec, world.control?.[agent]?.lease_state === 'active' && world.health?.pid === rec.pid);
     if (b.stopping) {
       if (!b.stopping.asked) {
         b.stopping.asked = true;
@@ -294,11 +317,12 @@ export class AllyOrders {
     if (world.control?.[agent]?.lease_state !== 'active')
       // Standing down is what an ended lease already did.
       return rec.kind === 'stand_down' ? this.finish(b, 'done', 'as you were')
-        : this.finish(b, 'lease-ended', world.control?.[agent]?.blocked_reason ?? 'you no longer command them');
+        : this.finish(b, 'lease-ended', plain(world.control?.[agent]?.blocked_reason, 'you no longer command them'));
     const s = this.scene(agent, world);
     if (!s) { if (t - rec.seen_at > STALL_MS) this.set(rec, 'stuck', 'cannot see where they are'); return; }
     rec.seen_at = t;
     if (!rec.pos || rec.pos.room !== s.room || apart(rec.pos, s.me) > 0) { rec.pos = { ...s.me, room: s.room }; rec.moved_at = t; }
+    if (!rec.spot || rec.spot.room !== s.room || apart(rec.spot, s.me) > ROAM) rec.spot = { ...s.me, room: s.room, at: t };
     if (rec.room !== s.room) { if (rec.room !== undefined && rec.going) rec.crossed = (rec.crossed ?? 0) + 1; rec.room = s.room; if (rec.going) this.way(rec, s, rec.going); }
     if (rec.dropStep) { rec.dropStep = false; if (await this.stopStep(b, rec)) return; }
     const limit = LIMIT_MS[rec.kind];
@@ -324,18 +348,21 @@ export class AllyOrders {
       rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null;
       return true;
     } catch (error) {
-      const why = String(error?.message || error).slice(0, 200);
-      if (/\bbusy\b|still walking|combat override/i.test(why)) {
+      const why = String(error?.message || error).slice(0, 300);
+      // `owner is inert`: the last journey is still winding down on the bot's own side. It is busy, not lost.
+      if (/\bbusy\b|still walking|combat override|owner is inert/i.test(why)) {
         rec.busySince ??= this.now();
-        if (this.now() - rec.busySince > BUSY_MS) { rec.busySince = null; rec.refusal = why; rec.tries++; }
+        if (this.now() - rec.busySince > BUSY_MS) { rec.busySince = null; rec.refusal = this.words(rec, why); rec.tries++; }
         else this.set(rec, rec.state === 'stuck' ? 'stuck' : 'doing', 'finishing what they were doing');
-      } else { rec.refusal = why; rec.tries++; }
+      } else { rec.refusal = this.words(rec, why); rec.tries++; }
       return false;
     }
   }
   walk(b, rec, s, to, detail) {
     this.set(rec, 'doing', detail);
-    return this.start(b, rec, 'move_intent', { room: s.room, col: to.col, row: to.row, max_steps: 400 }, { what: 'walk', room: s.room, to });
+    // Over a walk of its own that still runs: aimed anew, not stopped and started.
+    return this.start(b, rec, 'move_intent', { room: s.room, col: to.col, row: to.row, max_steps: 400, ...(rec.step?.what === 'walk' ? { retarget: true } : {}) },
+      { what: 'walk', room: s.room, to });
   }
   binding(rec, s, world) {
     const wire = s.look.room_wire;
@@ -348,23 +375,30 @@ export class AllyOrders {
     return this.start(b, rec, 'tactical_intent', { action, order_id: randomBytes(16).toString('hex'), binding: this.binding(rec, s, world), target },
       { what: action, room: s.room, target });
   }
-  async tacticalState(rec) {
+  /** How this very step stands: running, completed, failed or cancelled with a reason, or gone. */
+  async stepState(rec) {
     const st = rec.step;
     try {
       return await this.io.call('tactical_status', { agent: rec.agent, order_id: st.token, started_at: st.started_at,
         control_token: st.token, lease_token: rec.lease, server_host: this.io.server.host, server_port: this.io.server.port });
-    } catch (error) { return { state: 'gone', reason: String(error?.message || error).slice(0, 160) }; }
+    } catch { return { state: 'gone', reason: null }; }
   }
-  /** A walk is over when it arrived, or when nothing has moved for a while. */
-  walkOver(rec, s, within = 1) {
+  /** A walk is over when it arrived, when the bot says it ended, or when nothing has moved for a while. */
+  async walkOver(rec, s, within = 1, circling = CIRCLING_MS) {
     const st = rec.step, t = this.now();
     if (st?.what !== 'walk') return null;
     if (st.room !== s.room) return 'left';
     if (apart(s.me, st.to) <= within) return 'arrived';
+    // The walk's own end, a moment later and not five seconds: it may have stopped short.
+    if (t - st.at >= REAIM_MS) {
+      const own = await this.stepState(rec);
+      if (rec.step !== st) return null;
+      if (own.state === 'completed' || own.state === 'failed') { st.why = own.reason ? this.words(rec, own.reason, 'something is in the way') : 'something is in the way'; return 'ended'; }
+    }
     // Moving is not getting there: a body can circle a rise for minutes. No nearer for this long is over too.
     const left = apart(s.me, st.to);
     if (st.best === undefined || left < st.best) { st.best = left; st.best_at = t; }
-    if (t - st.best_at > CIRCLING_MS) return 'circling';
+    if (t - st.best_at > circling) return 'circling';
     return t - Math.max(st.at, rec.moved_at ?? 0) > STALL_MS ? 'stalled' : null;
   }
 
@@ -389,9 +423,18 @@ export class AllyOrders {
     const far = this.way(rec, s, room);
     if (s.room === room) { if (rec.step?.what === 'travel') rec.step = null; return true; }
     if (rec.step?.what === 'travel') {
-      const st = await this.tacticalState(rec);
-      if (st.state === 'running') { this.set(rec, 'doing', `on the way, in ${s.look.room.name ?? s.room}${far}`); return false; }
-      rec.step = null; rec.refusal = st.reason ?? `the journey ${st.state}`; rec.tries++;
+      const st = await this.stepState(rec), t = this.now(), here = s.look.room.name ?? `room ${s.room}`;
+      if (st.state === 'running') {
+        // A new room is progress. Standing, or walking round and round one spot, is not.
+        if (rec.step.in !== s.room) { if (rec.step.in !== undefined) rec.tries = 0; rec.step.in = s.room; }
+        const still = t - Math.max(rec.step.at, rec.spot.at);
+        if (still > STILL_END_MS) { rec.refusal = `they got stuck in ${here}`; rec.tries++; await this.stopStep(b, rec); return false; }
+        if (still > STILL_MS) this.set(rec, 'stuck', `getting nowhere in ${here}${far}`);
+        else this.set(rec, 'doing', `on the way, in ${here}${far}`);
+        return false;
+      }
+      rec.step = null; rec.refusal = this.words(rec, st.reason, `they gave up in ${here}`);
+      rec.tries = NO_WAY.test(st.reason ?? '') ? STEP_TRIES : rec.tries + 1;      // the map will not be another one in five seconds
     }
     if (rec.step) { await this.stopStep(b, rec); return false; }
     if (rec.tries >= STEP_TRIES) { this.finish(b, 'failed', rec.refusal ?? 'cannot get there'); return false; }
@@ -401,12 +444,14 @@ export class AllyOrders {
     return false;
   }
   async toSquare(b, rec, s, to, detail, within = 1) {
-    const over = this.walkOver(rec, s, within);
+    const over = await this.walkOver(rec, s, within);
     if (over === 'arrived' || !rec.step && apart(s.me, to) <= within) { rec.step = null; rec.tries = 0; return true; }
     if (over) {
       // A walk that stopped moving may still hold the body. Stop it before trying again.
       rec.tries = over === 'circling' ? Math.max(rec.tries + 1, STEP_TRIES - 1) : rec.tries + 1;   // one more go at it, not two
-      rec.refusal = over === 'circling' ? 'the ground there turns them back' : walkReason(s.row); await this.stopStep(b, rec); return false;
+      rec.refusal = over === 'circling' ? 'the ground there turns them back' : rec.step.why ?? 'something is in the way';
+      if (over === 'ended') rec.step = null; else await this.stopStep(b, rec);
+      return false;
     }
     if (rec.step) return false;
     if (rec.tries >= STEP_TRIES) return null;
@@ -415,6 +460,16 @@ export class AllyOrders {
   }
 
   // ---------------------------------------------------------------- the orders
+  /** Meridian's own safety, on or off. Done is what the server said; the broker takes OFF only under this lease. */
+  async switchSafety(b, rec, led) {
+    if (!led) return this.end(b, rec, 'lease-ended', 'you no longer command them');
+    const word = rec.order.on ? 'on' : 'off';
+    try {
+      const got = await this.io.call('safety', { agent: rec.agent, on: rec.order.on, lease_token: rec.lease });
+      this.end(b, rec, got?.safety === rec.order.on ? 'done' : 'failed', got?.safety === rec.order.on ? `their safety is ${word}` : `the server did not say that their safety is ${word}`);
+    } catch (error) { this.end(b, rec, 'failed', this.words(rec, error?.message)); }
+  }
+
   async do_stand_down(b, rec) { this.finish(b, 'done', 'as you were'); }
 
   async do_go(b, rec, s, world) {
@@ -444,19 +499,32 @@ export class AllyOrders {
     const leader = this.leaderIn(rec, s);
     if (leader && sq(leader)) {
       rec.lead = { ...sq(leader), room: s.room, at: t }; this.way(rec, s, null);
+      if (rec.trail?.room !== s.room) rec.trail = { room: s.room, way: [] };
+      const way = rec.trail.way;
+      if (!way.length || apart(way.at(-1), rec.lead) > 0) { way.push(sq(leader)); if (way.length > TRAIL_MAX) way.shift(); }
       if (rec.step?.what === 'travel') { await this.stopStep(b, rec); return; }
-      const gap = apart(s.me, rec.lead), over = this.walkOver(rec, s, 0);
-      if (over === 'stalled' || over === 'circling') { rec.tries++; rec.waitUntil = t + 2_000 * Math.min(rec.tries, 5); await this.stopStep(b, rec); return; }
-      if (over) { rec.step = null; rec.tries = 0; }
-      if (rec.step) {
-        // He moved on while they walked: aim again, but not on every step he takes.
-        if (gap > FOLLOW_NEAR && apart(rec.step.to, rec.lead) > FOLLOW_FAR && t - rec.step.at > 1_000) await this.stopStep(b, rec);
-        return;
-      }
-      if (gap <= FOLLOW_NEAR + 1) { rec.tries = 0; this.set(rec, 'doing', 'with you'); return; }
+      const gap = apart(s.me, rec.lead), over = await this.walkOver(rec, s, rec.step?.trail ? 1 : 0, !rec.onTrail && trailSquare(rec.trail.way, s.me) ? LOST_WAY_MS : CIRCLING_MS);
+      // A way that failed is worth another try at once when he stands somewhere else now.
+      if (rec.tries && rec.balked && apart(rec.balked, rec.lead) > 1) { rec.tries = 0; rec.waitUntil = 0; rec.balked = null; }
+      if (over === 'ended' || over === 'stalled' || over === 'circling') {
+        const near = gap <= FOLLOW_NEAR + 1;
+        if (!near) { rec.tries++; rec.balked = rec.lead; rec.short = null;
+          // The straight way did not do it: his own way is next, and at once. If that fails too, the straight one again, later.
+          rec.onTrail = !rec.onTrail && trailSquare(rec.trail.way, s.me) !== null; rec.waitUntil = rec.onTrail ? 0 : t + 1_000 * Math.min(rec.tries, 5); } else rec.short = rec.lead;
+        if (over !== 'ended') { await this.stopStep(b, rec); return; }
+        rec.step = null;
+      } else if (over) { rec.step = null; rec.tries = 0; rec.short = null; }
+      if (rec.step?.what === 'walk') {
+        // He moved on while they walked: aimed again without stopping, at most every so often.
+        if (gap <= FOLLOW_NEAR || apart(rec.step.to, rec.lead) <= FOLLOW_NEAR || t - rec.step.at < REAIM_MS) return;
+        if (rec.step.trail && apart(s.me, rec.step.to) > 1) return;             // on his way, step by step
+      } else if (rec.step) return;
+      // One square further off is near enough when the last walk could get no closer to where he stands.
+      if (gap <= FOLLOW_NEAR || gap === FOLLOW_NEAR + 1 && rec.short && apart(rec.short, rec.lead) === 0) { rec.tries = 0; rec.onTrail = false; this.set(rec, 'doing', 'with you'); return; }
       if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', 'cannot reach you from here'); return; }
-      const to = followSquare(rec.lead, this.place(rec), s.me, (c, r) => this.io.walkable(s.room, c, r));
-      if (to) await this.walk(b, rec, s, to, 'coming');
+      const behind = rec.onTrail ? trailSquare(rec.trail.way, s.me) : null;
+      const to = behind ?? followSquare(rec.lead, this.place(rec), s.me, (c, r) => this.io.walkable(s.room, c, r));
+      if (to && await this.walk(b, rec, s, to, 'coming') !== false && behind && rec.step) rec.step.trail = true;
       if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', rec.refusal ?? 'cannot reach you from here');
       return;
     }
@@ -491,12 +559,15 @@ export class AllyOrders {
       if (!s.others.some(o => o.id === rec.step.target.object_id)) {
         rec.fightGone ??= this.now();
         if (this.now() - rec.fightGone < 700) return null;    // one missed frame is not a death
-        rec.fightGone = null; rec.step = null; rec.tries = 0; return 'gone';
+        rec.fightGone = null; rec.step = null; rec.tries = 0; rec.blocked = 0; return 'gone';
       }
       rec.fightGone = null;
-      const st = await this.tacticalState(rec);
+      const st = await this.stepState(rec);
       if (st.state === 'running') return null;
-      rec.step = null; rec.refusal = st.reason ?? 'the fight was broken off';
+      rec.step = null; rec.refusal = this.words(rec, st.reason, 'the fight was broken off');
+      // Creatures walk about: a way that was blocked a moment ago is tried again before giving it up.
+      if (IN_THE_WAY.test(rec.refusal) && (rec.blocked = (rec.blocked ?? 0) + 1) < STEP_TRIES) return null;
+      rec.blocked = 0;
       return 'failed';
     }
     if (rec.step) { await this.stopStep(b, rec); return null; }
@@ -534,6 +605,9 @@ export class AllyOrders {
     }
     rec.none ??= t;
     if (t - rec.none < NONE_LEFT_MS) { this.set(rec, 'doing', 'looking for more'); return; }
+    // Those given up on still stand there: "none left" would be a lie about them.
+    const standing = this.creature(s, x => same(x.name, o.name)).length;
+    if (standing) return this.finish(b, rec.count ? 'done' : 'failed', `${rec.count ? `${rec.count} down, ` : ''}could not reach ${standing}${rec.refusal ? `: ${rec.refusal}` : ''}`);
     if (rec.count) return this.finish(b, 'done', `${rec.count} down, none left`);
     this.finish(b, 'failed', rec.skip.size ? rec.refusal ?? `cannot reach any ${o.name}` : `there is no ${o.name} here`);
   }
@@ -557,9 +631,9 @@ export class AllyOrders {
     const lying = s.others.find(o => o.id === id);
     if (rec.step?.what === 'take') {
       if (!lying) { rec.step = null; return 'got'; }
-      // The job's own end, once this step's job is the one the row speaks of. Else: standing still too long.
-      const why = this.now() - rec.step.at > JOB_SHOWS_MS && !s.row.busy && same(s.row.last_action, `take ${id} in room ${s.room}`)
-        ? takeReason(s.row.failed) : null;
+      // The job's own end. Else: standing still too long.
+      const st = await this.stepState(rec);
+      const why = st.state === 'failed' ? takeReason(st.reason) ?? 'could not pick it up' : null;
       if (!why && this.now() - Math.max(rec.step.at, rec.moved_at ?? 0) < STALL_MS) return null;
       if (await this.stopStep(b, rec)) { rec.refusal = why ?? 'could not pick it up'; return 'failed'; }
     }
@@ -605,7 +679,8 @@ export class AllyOrders {
     }
     rec.none ??= t;
     if (t - rec.none < NONE_LEFT_MS) { this.set(rec, 'doing', 'looking for more'); return; }
-    if (rec.count) return this.finish(b, 'done', `${rec.count} fetched, none left`);
+    const lies = s.others.filter(x => list(x.can).includes('get') && same(x.name, o.name) && rec.skip.has(x.id)).length;
+    if (rec.count) return this.finish(b, 'done', lies ? `${rec.count} fetched, could not get ${lies}` : `${rec.count} fetched, none left`);
     if (rec.shared && !rec.skip.size) return this.finish(b, 'done', 'the others got them all');
     this.finish(b, 'failed', rec.skip.size ? rec.refusal ?? 'could not pick any up' : `there is no ${o.name} on the floor`);
   }
@@ -622,32 +697,19 @@ export class AllyOrders {
   async do_cast(b, rec, s) {
     const o = rec.order, t = this.now();
     if (rec.step) {
-      // Meridian answers a cast in words to the caster. Here only the end of the job can be seen.
-      if (t - rec.step.at < GRACE_MS || s.row.busy) return;
-      if (s.row.failed) return this.finish(b, 'failed', String(s.row.failed).slice(0, 160));
-      const caught = await this.safetyCaught(rec);
-      if (caught) return this.finish(b, 'failed', caught);
+      // Meridian answers a cast in words to the caster. The bot listened for them (listenAfterCast), and its
+      // job ends failed with what the server said. "Was cast" is said when nothing contradicted it.
+      const st = await this.stepState(rec);
+      if (st.state === 'running') return;
+      if (st.state === 'gone') return t - rec.step.at < CAST_SHOWS_MS ? undefined : this.finish(b, 'failed', 'nobody can say whether it was cast');
+      if (st.state !== 'completed') return this.finish(b, 'failed', this.words(rec, st.reason, 'the cast was broken off'));
       return this.finish(b, 'done', `${o.spell} was cast`);
     }
     if (s.room !== o.room) return this.finish(b, 'failed', 'they are no longer in that room');
     if (rec.tries) return this.finish(b, 'failed', rec.refusal);
     this.set(rec, 'doing', `casting ${o.spell}`);
-    rec.heard = o.target_id === undefined ? null : await this.hear(rec, null, 1);
     await this.start(b, rec, 'context_intent', { room: s.room, action: 'cast', spell: o.spell,
       ...(o.target_id === undefined ? {} : { target: o.target_id }) }, { what: 'cast', room: s.room });
-  }
-
-  // Their safety speaks to THEM, so the commander is told what they heard. Only for a cast at something,
-  // the one order here that can be aimed at a person.
-  async hear(rec, since, wait) {
-    return this.io.call('wait_for_event', { agent: rec.agent, kinds: ['message'], timeout_ms: wait,
-      ...(since === null ? {} : { since }) }).catch(() => null);
-  }
-  async safetyCaught(rec) {
-    if (!Number.isFinite(rec.heard?.cursor)) return null;
-    const got = await this.hear(rec, rec.heard.cursor, 400);
-    const text = list(got?.events).map(e => String(e?.text ?? '')).find(x => SAFETY_WORDS.test(x));
-    return text ? `their safety stopped it: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}` : null;
   }
 
   // BRING ME THAT. They come as for `follow`, then put exactly that in a trade window: the player takes it, as
@@ -659,7 +721,7 @@ export class AllyOrders {
     if (st?.what === 'give') {
       if (t - (st.asked ?? 0) < 900) return;
       st.asked = t;
-      const got = await give('status').catch(error => { rec.refusal = String(error?.message || error).slice(0, 160); return null; });
+      const got = await give('status').catch(error => { rec.refusal = this.words(rec, error?.message); return null; });
       if (!got) return;
       if (got.held <= st.held - amount) { rec.step = null; return this.finish(b, 'done', 'you have it'); }
       if (got.trade) st.open = true;
@@ -677,7 +739,7 @@ export class AllyOrders {
       let got;
       try { got = await give('offer', { to_id: leader.id, to_name: leader.name, amount }); }
       catch (error) {
-        rec.refusal = String(error?.message || error).slice(0, 160); rec.gives = (rec.gives ?? 0) + 1;
+        rec.refusal = this.words(rec, error?.message); rec.gives = (rec.gives ?? 0) + 1;
         if (rec.gives >= 10) return this.finish(b, 'failed', rec.refusal);
         this.set(rec, 'doing', /busy/.test(rec.refusal) ? 'finishing what they were doing' : 'coming'); return;
       }
@@ -698,7 +760,13 @@ export class AllyOrders {
 
   async do_rest(b, rec, s) {
     if (rec.resting) { this.set(rec, 'doing', 'resting'); return; }
-    if (rec.step) { if (this.now() - rec.step.at > GRACE_MS && !s.row.busy) { rec.resting = true; rec.step = null; this.set(rec, 'doing', 'resting'); } return; }
+    if (rec.step) {
+      const st = await this.stepState(rec);
+      if (st.state === 'running') return;
+      rec.step = null;
+      if (st.state === 'failed') { rec.tries++; rec.refusal = this.words(rec, st.reason, 'cannot sit down here'); return; }
+      rec.resting = true; this.set(rec, 'doing', 'resting'); return;
+    }
     if (rec.tries >= STEP_TRIES) return this.finish(b, 'failed', rec.refusal);
     this.set(rec, 'doing', 'sitting down');
     await this.start(b, rec, 'context_intent', { room: s.room, action: 'rest_here', col: s.me.col, row: s.me.row }, { what: 'rest', room: s.room });
@@ -734,8 +802,8 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
       room: seen ? { num: look.room.num, name: look.room.name ?? null } : null, at: seen ? sq(look.you) : null,
       object_id: seen ? look.you?.object_id ?? null : null,
       health, mana: part(v.mana), vigor: part(v.vigor),
-      activity: typeof row.activity === 'string' ? row.activity.slice(0, 120) : null,
-      command: control.lease_state ?? 'blocked', ...(control.blocked_reason ? { cannot_command: String(control.blocked_reason).slice(0, 160) } : {}),
+      activity: typeof row.activity === 'string' ? plain(row.activity, 'busy').slice(0, 120) : null,
+      command: control.lease_state ?? 'blocked', ...(control.blocked_reason ? { cannot_command: plain(control.blocked_reason, 'they cannot be led just now') } : {}),
       seen_at: at, age_ms: age, askable: p?.askable === true, shared: person ? p?.shared ?? { pack: false, vault: false, abilities: false, vitals: false } : null,
       paused_work: world.paused_work?.[agent] ?? null,
       order: o.order, queued: o.queued, recent: o.recent, alerts };

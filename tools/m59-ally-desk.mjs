@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { placesOf, safeSpotsOf } from './m59-ally-data.mjs';
+import { plain } from './m59-plain-words.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 import { BrokerReader, createAllyOrders, dispatchAllyRequest, dispatchCommanderRequest } from './m59-rts-gateway.mjs';
 import { RoomSceneStore } from './m59-rts-scene.mjs';
@@ -22,6 +23,7 @@ import { REMOTE_PID_BASE } from './m59-plan-relay.mjs';
 const LEASE_MS = 20_000, BEAT_MS = 7_000, TICK_MS = 500;
 const PLAYING_MS = 3_000;        // how old "the broker says you are playing" may be
 const GONE_MS = 10_000;          // no request file for this long and the client is gone
+const SHOWN_MS = 400;            // vitals alone, of the bots a visible client lists: a wound is on its screen within 2 s
 const ROSTER_MS = 2_000, ROSTER_IDLE_MS = 5_000;
 const ROSTER_BLIND_MS = 30_000;  // a client from before protocol 3 shows no allies; an order reads afresh anyway
 const ANSWER_MS = 2_500;         // an order that takes longer to hand over is answered later
@@ -32,18 +34,18 @@ const fold = s => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 const single = s => s.replace(/ies$/, 'y').replace(/(?<=[^s])s$/, '');
 const sameKind = (a, b) => fold(a) === fold(b) || single(fold(a)) === single(fold(b));
 const apart = (a, b) => a && b ? Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row)) : 0;
-const why = e => String(e?.message ?? e).slice(0, 300);
+const why = e => String(e?.message ?? e).slice(0, 300), sentence = (e, otherwise) => plain(why(e), otherwise);
 const refuse = m => { throw new Error(m); };
 
 // ---------------------------------------------------------------- words
 export const ORDER_WORDS = {
   follow: ['follow', 'come'], assist: ['assist', 'fight', 'help'], attack: ['attack', 'kill'], take: ['take', 'get', 'loot', 'fetch'],
   go: ['go'], hold: ['hold', 'stay', 'guard'], rest: ['rest', 'sit'], stand_down: ['stop', 'dismiss', 'as you were', 'stand down'],
-  heal: ['heal'], cast: ['cast'], bring: ['bring'],
+  heal: ['heal'], cast: ['cast'], bring: ['bring'], safety: ['safety'],
 };
 const VERBS = Object.entries(ORDER_WORDS).flatMap(([kind, w]) => w.map(x => [x, kind])).sort((a, b) => b[0].length - a[0].length);
 const EVERYONE = ['all', 'everyone', 'everybody'];
-const USAGE = 'order <name, group, all or fleet> follow | assist | attack [all] <creature> | take [all] <item> | go here | go <room number> | hold | rest | heal [name] | cast <spell> [at <name>] | bring [<how many>] <item> | stop';
+const USAGE = 'order <name, group, all or fleet> follow | assist | attack [all] <creature> | take [all] <item> | go here | go <room number> | hold | rest | heal [name] | cast <spell> [at <name>] | bring [<how many>] <item> | safety on, safety off | stop';
 const startsWord = (text, word) => text === word || text.startsWith(word + ' ') || text.startsWith(word + ',');
 const verbAt = text => VERBS.find(([w]) => startsWord(text, w));
 
@@ -79,7 +81,8 @@ export function parseOrderLine(line, names = []) {
   } else if (kind === 'go') {
     if (/^\d{1,6}$/.test(rest.replace(/^(?:to )?(?:room )?/, ''))) out.room = Number(/\d+/.exec(rest)[0]);
     else if (rest && rest !== 'here' && rest !== 'to me') refuse('go where? "go here" or "go <room number>"');
-  } else if (kind === 'heal') { const at = rest.replace(/^me$/, ''); if (at) out.at = at; }
+  } else if (kind === 'safety') { if (!['on', 'off'].includes(rest)) refuse('safety on, or safety off?'); out.on = rest === 'on'; }
+  else if (kind === 'heal') { const at = rest.replace(/^me$/, ''); if (at) out.at = at; }
   else if (kind === 'cast') {
     const m = /^(.*?)(?:\s+(?:at|on)\s+(.+))?$/.exec(rest);
     if (!m[1]) refuse('cast what? cast <spell> [at <name>]');
@@ -89,9 +92,9 @@ export function parseOrderLine(line, names = []) {
 }
 
 const DOING = { go: 'going there', hold: 'holding', follow: 'following', assist: 'fighting beside you', attack: 'attacking', attack_all: 'attacking all',
-  take: 'fetching', take_all: 'fetching all', cast: 'casting', rest: 'resting', bring: 'bringing', stand_down: 'standing down' };
+  take: 'fetching', take_all: 'fetching all', cast: 'casting', rest: 'resting', bring: 'bringing', safety: 'setting their safety', stand_down: 'standing down' };
 const ASKED = { go: 'go there', hold: 'hold here', follow: 'follow me', assist: 'fight beside me', attack: 'attack', attack_all: 'attack all',
-  take: 'take', take_all: 'take all', cast: 'cast', heal: 'heal', rest: 'rest', bring: 'bring me', stand_down: 'as you were' };
+  take: 'take', take_all: 'take all', cast: 'cast', heal: 'heal', rest: 'rest', bring: 'bring me', safety: 'safety', stand_down: 'as you were' };
 const orderText = o => !o ? '' : [DOING[o.kind] + (o.name ? ` ${o.name}` : ''), o.detail].filter(Boolean).join(': ');
 
 // ---------------------------------------------------------------- the desk's side
@@ -144,7 +147,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
         const got = list(result?.agents)[0];
         if (!result?.lease_token || !got?.granted) refuse(got?.blocked_reason ?? 'cannot come now');
         p.held.set(agent, { token: result.lease_token, character, pid: state.health.pid, until: now() + LEASE_MS, beatAt: now() });
-      } catch (e) { refused.set(agent, why(e).replace(/^agent /, '')); }
+      } catch (e) { refused.set(agent, sentence(why(e).replace(/^agent /, ''), 'cannot come now')); }
     }));
     if (p.held.size) startTimer();
     return refused;
@@ -165,7 +168,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
         const a = list(result?.agents)[0];
         if (a?.granted === false) lost = a.blocked_reason ?? 'no longer yours to lead'; else l.until = now() + LEASE_MS;
       } catch (e) { if (now() > l.until || /lease|restart/i.test(why(e))) lost = why(e); }
-      if (lost && p.held.get(agent) === l) { p.held.delete(agent); p.told.delete(agent); tell(p, agent, `no longer listens: ${lost}`, false); }
+      if (lost && p.held.get(agent) === l) { p.held.delete(agent); p.told.delete(agent); tell(p, agent, `no longer listens: ${plain(lost, 'the harness took them back')}`, false); }
     }));
   }
 
@@ -213,13 +216,32 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
   async function refresh(p, ctx) {
     const mates = p.agents.filter(a => a !== p.agent);
     await connect(p.agents); p.link = { state: 'up', since: p.link?.state === 'up' ? p.link.since : now(), why: null };
-    if (now() - p.playingAt > PLAYING_MS) { p.denied = await notPlaying(ctx); p.playingAt = now(); }
+    if (now() - p.playingAt > PLAYING_MS) {
+      const first = !p.playingAt || !!p.denied, asked = notPlaying(ctx).then(no => { p.denied = no; }); p.playingAt = now();
+      if (first) await asked; else asked.catch(() => { p.playingAt = 1; });      // known a moment ago: the list does not wait for it
+    }
     if (p.denied) { p.rows = []; return; }
     p.world = await reader.allyState(mates.length ? mates : p.agents);
     if (!p.world) refuse('this broker is too old to lead bots through');
     p.world.people = list(p.world.people).filter(x => x.agent !== p.agent);
     p.rows = allyRoster(p.world, orders, { agents: mates });
     p.problem = null; heardFrom(p);
+  }
+  // THE BARS, BETWEEN TWO READS. The full read asks every keeper of the fleet for its whole state, so it stays at
+  // two seconds. This one asks only the listed bots, and only for three numbers (broker GET /rts/v1/vitals).
+  function shown(p) {
+    const agents = p.rows.filter(r => r.driver === 'bot').map(r => r.agent);
+    if (!agents.length || p.bars || p.denied || !p.world || now() - (p.barsAt ?? 0) < SHOWN_MS) return;
+    p.barsAt = now();
+    p.bars = reader.allyVitals(agents).then(got => {
+      if (!got || !p.world || got.broker_pid !== p.world.health?.pid) return;
+      let any = false;
+      for (const [agent, v] of Object.entries(got.vitals)) {
+        const look = p.world.looks?.[agent]; if (!look || look.error || !(v.seen_at > (p.world.seen_at?.[agent] ?? 0))) continue;
+        look.vitals = { ...look.vitals, health: v.health, mana: v.mana, vigor: v.vigor }; (p.world.seen_at ??= {})[agent] = v.seen_at; any = true;
+      }
+      if (any && p.rows.length) p.rows = allyRoster(p.world, orders, { agents: p.agents.filter(a => a !== p.agent) });
+    }).catch(() => {}).finally(() => { p.bars = null; });
   }
   // What the people who were asked made of it: told once, when it is over.
   function heardFrom(p) {
@@ -248,7 +270,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     behind(p, 'link', 1000, async () => {
       const probe = reader ?? new BrokerReader({ brokerUrl, expectedFleet: fleet || 'default', fetchImpl });
       try { await probe.link(); p.linkOk = now(); if (p.link?.state !== 'up') p.link = { state: 'up', since: now(), why: null }; }
-      catch (e) { if (p.link?.state !== 'lost' && now() - (p.linkOk ?? 0) > 3000) p.link = { state: 'lost', since: now(), why: why(e) }; }
+      catch (e) { if (p.link?.state !== 'lost' && now() - (p.linkOk ?? 0) > 3000) p.link = { state: 'lost', since: now(), why: sentence(e, 'no word from the harness') }; }
     });
     return p.link;
   }
@@ -332,8 +354,13 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     if (p.pid !== ctx.client.pid) return { ...p, rows: [], denied: 'another client is playing this character' };
     if (!p.reading && now() - p.readAt >= (p.held.size ? ROSTER_MS : ctx.client.version < 3 ? ROSTER_BLIND_MS : ctx.client.visible ? ROSTER_MS : ROSTER_IDLE_MS)) {
       p.readAt = now();
-      p.reading = refresh(p, ctx).catch(e => { p.problem = why(e); p.rows = []; }).finally(() => { p.reading = null; });
+      // One read that failed is not an empty fleet: the list stays until a second one fails too.
+      p.reading = refresh(p, ctx).then(() => { p.missed = 0; }, e => {
+        p.missed = (p.missed ?? 0) + 1; log(`[allies] read: ${why(e)}`);
+        if (p.missed > 1 || !p.rows.length) { p.problem = sentence(e, 'no word from the harness'); p.rows = []; }
+      }).finally(() => { p.reading = null; });
     }
+    if (ctx.client.visible && ctx.client.version >= 4) shown(p);
     if (p.held.size || p.asked.size) focus(p, ctx.client).catch(e => log(`[allies] focus: ${why(e)}`));
     return p;
   }
@@ -440,6 +467,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
         return { kind: 'cast', room: spell.targets ? here() : mine?.room?.num ?? here(), spell: spell.name, ...(spell.targets ? { target_id: at.id } : {}) };
       });
     }
+    if (k === 'safety') return each(() => ({ kind: k, on: r.on }));
     if (['hold', 'rest', 'stand_down'].includes(k)) return each(() => ({ kind: k }));
     return refuse(`unknown order "${k}"`);
   }
@@ -458,7 +486,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     for (const a of [...each.keys()]) if (persons.has(a)) {
       const row = p.rows.find(x => x.agent === a);
       if (!row.askable) { each.delete(a); not.set(a, 'takes no orders'); continue; }
-      try { await ask(p, a, each.get(a)); said.push(a); } catch (e) { each.delete(a); not.set(a, why(e)); }
+      try { await ask(p, a, each.get(a)); said.push(a); } catch (e) { each.delete(a); not.set(a, sentence(e)); }
     }
     for (const [a, reason] of await lead(p, [...each.keys()].filter(a => !persons.has(a)))) { each.delete(a); not.set(a, reason); }
     await Promise.all([...each].filter(([a]) => !persons.has(a)).map(async ([agent, order]) => {
@@ -466,11 +494,11 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
       try {
         p.sent.add(order_id); if (p.sent.size > 400) p.sent.delete(p.sent.values().next().value);
         await dispatchAllyRequest(reader, book(), 'orders', { order_id, broker_pid: l.pid, agents: [agent], lease_token: l.token, order });
-      } catch (e) { each.delete(agent); not.set(agent, why(e)); }
+      } catch (e) { each.delete(agent); not.set(agent, sentence(e)); }
     }));
     startTimer();
     const what = [...each.values()][0], name = r.name ?? what?.name ?? '';
-    const label = [ASKED[r.kind], ['attack', 'attack_all', 'take', 'take_all'].includes(r.kind) ? what?.name ?? name : r.kind === 'bring' ? `${r.amount ?? 1} ${what?.item ?? name}` : r.kind === 'cast' ? r.spell : r.room ? `(room ${r.room})` : ''].filter(Boolean).join(' ');
+    const label = [ASKED[r.kind], ['attack', 'attack_all', 'take', 'take_all'].includes(r.kind) ? what?.name ?? name : r.kind === 'bring' ? `${r.amount ?? 1} ${what?.item ?? name}` : r.kind === 'cast' ? r.spell : r.kind === 'safety' ? (r.on ? 'on' : 'off') : r.room ? `(room ${r.room})` : ''].filter(Boolean).join(' ');
     const reasons = new Map(); for (const [a, reason] of not) reasons.set(reason, [...reasons.get(reason) ?? [], nameOf(p, a)]);
     return { ok: each.size > 0, message: [each.size ? `${label}: ${[...each.keys()].map(a => nameOf(p, a) + (said.includes(a) && r.kind !== 'stand_down' ? ' (asked)' : '')).join(', ')}` : '', ...[...reasons].map(([reason, n]) => `${n.join(', ')}: ${reason}`)].filter(Boolean).join('  |  ') || 'nobody could do that' };
   }
@@ -478,6 +506,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
   function menuOrder(args) {
     const n = k => /^\d{1,10}$/.test(args[k] ?? '') && Number(args[k]) > 0 ? Number(args[k]) : undefined, t = k => String(args[k] ?? '').trim() || undefined;
     const r = { who: (t('who') ?? 'all').split(',').map(s => s.trim()).filter(Boolean), kind: args.order, id: n('id'), name: t('name'), col: n('col'), row: n('row'), spell: t('spell'), room: n('room'), at: t('at'), amount: n('amount') };
+    if (['safety_on', 'safety_off'].includes(r.kind)) { r.on = r.kind === 'safety_on'; r.kind = 'safety'; }
     if (r.kind === 'bring' && !r.name) refuse('bring what?');
     if (!r.col !== !r.row) refuse('a spot needs both column and row');
     if (r.id && !r.name) refuse('a target needs its name');
@@ -488,7 +517,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     const p = see(ctx);
     if (!p) return { ok: false, message: 'this account is not in the fleet, so it leads nobody' };
     if (p.pid !== ctx.client.pid) return { ok: false, message: p.denied };
-    const work = p.giving = (p.giving ?? Promise.resolve()).then(() => give(p, args, ctx)).catch(e => ({ ok: false, message: why(e) }));   // in the order they were given
+    const work = p.giving = (p.giving ?? Promise.resolve()).then(() => give(p, args, ctx)).catch(e => ({ ok: false, message: sentence(e) }));   // in the order they were given
     const first = await Promise.race([work, new Promise(res => setTimeout(res, ANSWER_MS, null).unref?.())]);
     if (first) return first;
     work.then(a => p.notice(a.message, a.ok));

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { AllyOrders, ORDER_KINDS, allyRoster, checkOrder, followSquare } from './m59-ally-orders.mjs';
 import { callOffOwnTrip } from './m59-rts-command.mjs';
 import { rtsStepSquare } from './m59-rts-safety.mjs';
+import { attackRefusal, castRefusal, listenAfterCast, plain } from './m59-plain-words.mjs';
 
 const LEASE = 'm59l_fixture_lease', PID = 77;
 class World {
@@ -42,7 +43,6 @@ class World {
   call(tool, a) {
     this.calls.push([tool, a]);
     const b = this.bots[a.agent];
-    if (tool === 'wait_for_event') return { cursor: 40 + (a.since ? 1 : 0), events: a.since ? this.said ?? [] : [] };
     if (tool === 'cancel_action') { if (b.job?.token === a.control_token) { b.last = { ...b.job, state: 'cancelled' }; b.job = null; } return {}; }
     if (tool === 'tactical_status') {
       const j = b.job?.token === a.control_token ? { ...b.job, state: 'running' } : b.last;
@@ -50,12 +50,14 @@ class World {
       return { state: j.state, reason: j.reason };
     }
     assert.equal(a.lease_token, LEASE, 'every step carries the lease');
+    if (tool === 'safety') { if (this.refuse.safety) throw new Error(this.refuse.safety); b.safety = a.on; return { safety: a.on }; }
     if (tool === 'commander_give') {
       if (a.action === 'cancel') { b.trade = null; return { cancelled: true }; }
       if (a.action === 'offer') { if (!b.pack?.[a.item]) return { held: 0, refused: 'none' }; if (b.pack[a.item] < a.amount) return { held: b.pack[a.item], refused: 'few' }; b.trade = { item: a.item, n: a.amount, to: a.to_id, at: this.t }; return { held: b.pack[a.item], sent: a.amount }; }
       if (b.trade && this.t - b.trade.at > 2000 && this.answer) { if (this.answer === 'yes') b.pack[a.item] -= b.trade.n; b.trade = null; }
       return { held: b.pack[a.item], trade: b.trade ? 'open' : null };
     }
+    if (a.retarget && b.job?.kind === 'move') b.job = null;
     if (b.job) throw new Error(`${a.agent} is busy: ${b.job.kind}`);
     const why = this.refuse[a.action ?? tool]; if (why) throw new Error(why);
     b.job = { token: a.control_token, kind: a.action ?? 'move', a };
@@ -68,13 +70,14 @@ class World {
       const j = b.job; if (!j) continue;
       const go = (c, r) => { const nc = b.col + Math.sign(c - b.col), nr = b.row + Math.sign(r - b.row); if (this.wall(nc, nr) || b.stuck) return; b.col = nc; b.row = nr; };
       if (j.kind === 'move') { go(j.a.col, j.a.row); if (b.col === j.a.col && b.row === j.a.row) this.over(b); }
+      if (j.kind === 'travel' && this.lostWalker) { b.col = 10 + (this.t / 1000) % 3; continue; }
       if (j.kind === 'travel') { j.n = (j.n ?? 0) + 1; if (j.n >= 3) { b.room = j.a.target.destination_room; b.col = 5; b.row = 5; this.over(b); } }
       if (j.kind === 'attack') {
         const o = this.objects.find(x => x.id === j.a.target.object_id);
         if (!o) this.over(b); else if (Math.max(Math.abs(o.col - b.col), Math.abs(o.row - b.row)) > 1) go(o.col, o.row); else if (--o.life <= 0) { this.objects = this.objects.filter(x => x !== o); this.over(b); }
       }
       if (j.kind === 'take') { const o = this.objects.find(x => x.id === j.a.target); if (!o) this.over(b); else if (o.col === b.col && o.row === b.row) { if (!o.nailed) this.objects = this.objects.filter(x => x !== o); this.over(b); } else go(o.col, o.row); }
-      if (['cast', 'rest_here'].includes(j.kind)) { j.n = (j.n ?? 0) + 1; if (j.n > 1) this.over(b); }
+      if (['cast', 'rest_here'].includes(j.kind)) { j.n = (j.n ?? 0) + 1; if (j.n > 1) this.over(b, j.kind === 'cast' && this.castEnds ? 'failed' : 'completed', this.castEnds ?? null); }
     }
   }
   async run(seconds, until = () => false) { for (let i = 0; i < seconds * 4; i++) { this.step(); if (i % 2) await this.orders.tick(); if (until()) return; } }
@@ -85,10 +88,10 @@ class World {
 const setup = () => { const w = new World(); w.bot('a', 10, 10); return w; };
 
 test('orders are closed shapes', () => {
-  for (const bad of [null, {}, { kind: 'dance' }, { kind: 'go' }, { kind: 'go', room: 1, col: 2 }, { kind: 'go', room: '1' }, { kind: 'rest', now: true },
+  for (const bad of [null, {}, { kind: 'dance' }, { kind: 'go' }, { kind: 'go', room: 1, col: 2 }, { kind: 'go', room: '1' }, { kind: 'rest', now: true }, { kind: 'safety' }, { kind: 'safety', on: 'no' },
     { kind: 'attack', target_id: 5 }, { kind: 'assist', leader: 'X', target_id: 5 }, { kind: 'follow', leader: '' }, { kind: 'follow', leader: 'a\nb' }])
     assert.throws(() => checkOrder(bad), { code: 'bad-order' });
-  assert.equal(ORDER_KINDS.length, 12);
+  assert.equal(ORDER_KINDS.length, 13);
   const w = setup();
   for (const extra of [{ agents: ['a', 'a'] }, { agents: ['../x'] }, { mode: 'soon' }, { lease_token: '' }, { broker_pid: 0 }])
     assert.throws(() => w.orders.submit({ id: 'x', agents: ['a'], order: { kind: 'rest' }, lease_token: LEASE, broker_pid: PID, ...extra }), { code: 'bad-order' });
@@ -121,7 +124,7 @@ test('go to another room: one leased journey, then the square; never into a room
 
 test('go to another room on a harness that cannot: fails with its words', async () => {
   const w = setup(); w.refuse.travel = 'tactical: unsupported action'; w.give(['a'], { kind: 'go', room: 8 });
-  await w.run(10, () => !w.state('a').order); assert.match(w.state('a').recent[0].detail, /unsupported action/);
+  await w.run(10, () => !w.state('a').order); assert.equal(w.state('a').recent[0].detail, 'unsupported action');
 });
 
 test('attack: only that creature, and gone is done', async () => {
@@ -151,6 +154,21 @@ test('attack all: every one of that name in turn, nothing else, then done with t
   assert.match(w.state('a').recent[0].detail, /no dragon here/);
 });
 
+test('attack all: those it could not reach are counted, not called none', async () => {
+  const w = setup(); w.thing(1, 'rat', 12, 10); w.thing(2, 'rat', 30, 10); w.thing(3, 'rat', 32, 10); const call = w.call.bind(w);
+  w.call = (tool, a) => { if (tool === 'tactical_status' && a.control_token === w.bots.a.job?.token && w.bots.a.job.kind === 'attack' && w.bots.a.job.a.target.object_id > 1) w.over(w.bots.a, 'failed', 'tactical: object_blocked'); return call(tool, a); };
+  w.give(['a'], { kind: 'attack_all', name: 'rat' }); await w.run(90, () => !w.state('a').order);
+  assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail, w.state('a').recent[0].count], ['done', '1 down, could not reach 2: something is standing in the way', 1]);
+});
+
+test('safety: switched under the lease while they go on with their order; done is what the server said', async () => {
+  const w = setup(); w.bot('you', 30, 30); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(2);
+  w.give(['a'], { kind: 'safety', on: false }); await w.run(2); const s = w.state('a');
+  assert.equal(s.order.kind, 'follow'); assert.deepEqual([s.recent[0].kind, s.recent[0].state, s.recent[0].detail], ['safety', 'done', 'their safety is off']);
+  assert.deepEqual([w.bots.a.safety, w.sent('safety')[0][1].lease_token], [false, LEASE]); w.refuse.safety = 'c.safety is not a function'; w.give(['a'], { kind: 'safety', on: true }); await w.run(2);
+  assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'it could not be done']);
+});
+
 test('attack all: badly hurt stops it', async () => {
   const w = setup(); w.thing(1, 'rat', 12, 10); w.bots.a.hp = 30; w.give(['a'], { kind: 'attack_all', name: 'rat' });
   await w.run(6); assert.match(w.state('a').recent[0].detail, /badly hurt/); assert.equal(w.sent('attack').length, 0);
@@ -178,7 +196,7 @@ test('take: a walk turned back once is tried again, and a hopeless one ends with
   const w = setup(); w.thing(1, 'mace', 14, 10, { can: ['get'] });
   // What the keeper's row says when its pick-up job ends empty-handed.
   const turnBack = (times, why) => { const over = w.over.bind(w), step = w.step.bind(w); let left = times;
-    w.step = () => { const b = w.bots.a; if (b.job?.kind === 'take' && left > 0 && w.t - b.job.a.at0 > 500) { left--; const id = b.job.a.target; over(b); b.failed = why; b.did = `take ${id} in room ${b.room}`; } else if (b.job) { b.job.a.at0 ??= w.t; b.failed = null; } step(); }; };
+    w.step = () => { const b = w.bots.a; if (b.job?.kind === 'take' && left > 0 && w.t - b.job.a.at0 > 500) { left--; over(b, 'failed', why); } else if (b.job) { b.job.a.at0 ??= w.t; b.failed = null; } step(); }; };
   turnBack(1, 'movement_deviation'); w.give(['a'], { kind: 'take', room: w.bots.a.room, target_id: 1 });
   await w.run(40, () => !w.state('a').order);
   assert.equal(w.state('a').recent[0].state, 'done', w.state('a').recent[0].detail); assert.equal(w.sent('take').length, 2);
@@ -307,15 +325,61 @@ test('busy with somebody else\'s job: waits, then says so', async () => {
 test('cast: a player may be the target (their safety decides, on the server); a refusal is shown', async () => {
   const w = setup(); w.thing(5, 'Stranger', 12, 10, { is_player: true }); w.give(['a'], { kind: 'cast', room: 1, spell: 'minor heal', target_id: 5 });
   await w.run(10, () => !w.state('a').order); assert.equal(w.state('a').recent[0].state, 'done'); assert.equal(w.sent('cast')[0][1].target, 5);
-  w.refuse.cast = 'spell not found: zap'; w.give(['a'], { kind: 'cast', room: 1, spell: 'zap' }); await w.run(3); assert.match(w.state('a').recent[0].detail, /spell not found/);
+  w.refuse.cast = 'spell not found: zap'; w.give(['a'], { kind: 'cast', room: 1, spell: 'zap' }); await w.run(3); assert.equal(w.state('a').recent[0].detail, 'they do not know that spell');
 });
 
 test('cast: when their safety stops it, the commander hears Meridian\'s own words', async () => {
   const w = setup(); w.thing(5, 'Stranger', 12, 10, { is_player: true });
   for (const [text, stopped] of [['Hey!  You almost hit Stranger!  Good thing your safety was on!', true], ['Helping an unlawful person such as Stranger will brand you as an outlaw.  Good thing your safety was on!', true], ['You heal Stranger.', false]]) {
-    w.said = [{ kind: 'message', text }]; w.give(['a'], { kind: 'cast', room: 1, spell: 'x', target_id: 5 }); await w.run(10, () => !w.state('a').order);
+    w.castEnds = castRefusal(text); w.give(['a'], { kind: 'cast', room: 1, spell: 'x', target_id: 5 }); await w.run(10, () => !w.state('a').order);
     const r = w.state('a').recent[0]; assert.equal(r.state, stopped ? 'failed' : 'done'); assert.equal(/safety stopped it/.test(r.detail), stopped);
   }
+});
+
+test('a journey that walks round one spot says so in half a minute, tries again, and ends', async () => {
+  const w = setup(); w.lostWalker = true; w.give(['a'], { kind: 'go', room: 8 }); const start = w.t;
+  await w.run(60, () => w.state('a').order?.state === 'stuck'); assert.ok(w.t - start < 40_000, `${w.t - start}`); assert.match(w.state('a').order.detail, /^getting nowhere in Room 1/);
+  await w.run(400, () => !w.state('a').order); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'they got stuck in Room 1']);
+  assert.ok(w.t - start < 300_000, `${w.t - start}`); assert.equal(w.sent('travel').length, 3);
+});
+
+test('follow: off within a second of the leader, and near him while he walks', async () => {
+  const w = setup(); const you = w.bot('you', 12, 10); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(3);
+  you.col = 15; const at = w.t; await w.run(5, () => w.sent('move_intent').length); assert.ok(w.t - at <= 1000, `${w.t - at}`); await w.run(6);
+  let most = 0; for (let i = 0; i < 25; i++) { you.col++; await w.run(1); most = Math.max(most, you.col - w.bots.a.col); }
+  assert.ok(most <= 5, `${most} squares behind`); assert.equal(w.sent('cancel_action').length, 0, 'it was aimed anew, not stopped');
+});
+
+test('follow: a way that was blocked is tried again at once when he stands elsewhere', async () => {
+  const w = setup(); const you = w.bot('you', 40, 10); w.wall = c => c === 20; w.give(['a'], { kind: 'follow', leader: 'Bot-you' });
+  await w.run(60); assert.equal(w.state('a').order.detail, 'cannot reach you from here'); w.wall = () => false; you.col = 30; const n = w.sent('move_intent').length, at = w.t;
+  await w.run(10, () => w.sent('move_intent').length > n); assert.ok(w.t - at <= 1500, `${w.t - at}`);
+});
+
+test('follow: where the straight way is blocked he takes the way the leader went', async () => {
+  const w = setup(); const you = w.bot('you', 12, 10); w.wall = (c, r) => c === 20 && r !== 14; w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(3);
+  for (const [c, r] of [[14, 11], [16, 12], [18, 13], [19, 14], [20, 14], [21, 14], [22, 13], [24, 12], [26, 10], [28, 10], [30, 10]]) { you.col = c; you.row = r; await w.run(0.3); }
+  const at = w.t; await w.run(40, () => w.bots.a.col >= 27); assert.ok(w.bots.a.col >= 27, `${w.bots.a.col},${w.bots.a.row}`); assert.ok(w.t - at < 25_000, `${w.t - at}`);
+});
+
+test('what the harness says is put into a sentence, and Meridian\'s own words are kept', () => {
+  for (const [raw, said] of [['tactical: object_blocked', 'something is standing in the way'], ['movement_deviation', 'the ground there turns them back'],
+    ['RTS context-intent lost work; owner is inert:travelling to 27', 'you no longer command them'], ['tactical: health is unknown or at/below 35%; returning control', 'too badly hurt to go on'],
+    ['commander lease lost movement for t1; owner is script:x', 'you no longer command them'], ['some_new_code', 'it could not be done'], ['TypeError: x is not a function', 'it could not be done'],
+    ['', 'it could not be done'], ['You are too tired to cast blink!', 'You are too tired to cast blink!'], ['the mace is too heavy', 'the mace is too heavy']]) assert.equal(plain(raw), said, raw);
+  assert.match(castRefusal("Hey!  You almost hit Kermit!  Good thing your safety was on!"), /^their safety stopped it: Hey! You almost/);
+  assert.equal(castRefusal("You don't have the reagents to cast ~Ibless~I!"), "You don't have the reagents to cast bless!"); assert.equal(castRefusal('Your eyes pulse briefly.'), null);
+  for (const s of ['This spell risks turning you into an outlaw. You are not yet ready for conflict against other players.', 'You are not allowed to attack other players in this world.', "You can't make an antisocial cast; you don't want to attack innocents."]) assert.equal(castRefusal(s), s);
+  assert.match(plain('no route from 27 to 101 in the graph; an illusion wall closes room 27'), /^an illusion closes/); assert.equal(plain('no route from 27 to 101 in the graph'), 'there is no way there on foot');
+  assert.equal(attackRefusal("You can't attack the ~Ipoor~I cow!"), "You can't attack the poor cow!"); assert.equal(attackRefusal('You hit the rat.'), null);
+});
+
+test('a cast is listened to until the server had its say, and through a trance', async () => {
+  let t = 0; const said = []; const client = { waitFor: async ({ timeoutMs, match }) => { t += timeoutMs; return { events: said.filter(e => e.at <= t && match(e)) }; } }, now = () => t;
+  assert.equal(await listenAfterCast(client, 0, { now }), null); assert.ok(t >= 1200 && t < 1600);
+  t = 0; said.push({ at: 900, text: 'You were unsuccessful in casting bless.' }); assert.match(await listenAfterCast(client, 0, { now }), /unsuccessful/);
+  t = 0; said[0] = { at: 9000, text: 'Your concentration is broken and the enchant weapon spell fizzles.' };
+  assert.match(await listenAfterCast(client, 0, { now, trance: () => t < 30_000 }), /concentration is broken/);
 });
 
 test('rest: sits once and stays', async () => { const w = setup(); w.give(['a'], { kind: 'rest' }); await w.run(20); assert.equal(w.state('a').order.detail, 'resting'); assert.equal(w.sent('rest_here').length, 1); });

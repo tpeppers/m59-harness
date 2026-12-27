@@ -19,7 +19,8 @@ class Broker {
     this.fetch = async (url, init) => {
       const u = new URL(url), json = v => ({ ok: true, status: 200, json: async () => v });
       if (u.pathname === '/health') return json(this.health());
-      if (u.pathname === '/rts/v1/read') return json(this.read(u.searchParams.getAll('agent')));
+      if (u.pathname === '/rts/v1/read') { this.reads = (this.reads ?? 0) + 1; return json(this.read(u.searchParams.getAll('agent'))); }
+      if (u.pathname === '/rts/v1/vitals') { this.asked = u.searchParams.getAll('agent'); return json({ broker_pid: this.pid, vitals: Object.fromEntries(this.asked.map(a => [a, { health: { value: this.bots[a].hp, max: 100 }, mana: null, vigor: null, seen_at: Date.now() }])) }); }
       const { params } = JSON.parse(init.body); this.calls.push([params.name, params.arguments]);
       let value; try { value = this.tool(params.name, params.arguments); } catch (e) { return json({ result: { isError: true, content: [{ type: 'text', text: e.message }] } }); }
       return json({ result: { content: [{ type: 'text', text: JSON.stringify(value) }] } });
@@ -75,6 +76,7 @@ test('words: who, which order, what', () => {
   assert.deepEqual(p('gonzo cast bless on miss piggy'), ['gonzo', 'cast', { spell: 'bless', at: 'miss piggy' }]);
   assert.deepEqual(p('all as you were'), ['all', 'stand_down', {}]);
   assert.deepEqual(p('heal me'), ['all', 'heal', {}]);
+  assert.deepEqual(p('kermit safety off'), ['kermit', 'safety', { on: false }]); assert.throws(() => p('all safety'), /safety on, or safety off/);
   assert.throws(() => p('Nobody follow'), /nobody here is called "nobody"/);
   assert.throws(() => p('kermit dance'), /order <name/);
   assert.throws(() => p('all go home'), /go where/);
@@ -100,7 +102,7 @@ test('everyone is who is here; fleet is every bot; groups and names; each on a l
   assert.match((await w.say('fleet follow')).message, /Kermit, Miss Piggy, Gonzo/);
   assert.match((await w.say('tanks hold')).message, /^hold here: Kermit$/);
   w.broker.refuse.t3 = 'agent is busy: supply'; const q = await ready(); q.broker.refuse.t3 = 'agent is busy: supply';
-  assert.deepEqual(await q.say('gonzo rest'), { ok: false, message: 'Gonzo: is busy: supply' });
+  assert.deepEqual(await q.say('gonzo rest'), { ok: false, message: 'Gonzo: they are busy with something else' });
   const far = await ready({ place: { resource: 1, security: 1, col: 1, row: 1 } });
   assert.match((await far.say('all follow')).message, /no bots are in this room/);
 });
@@ -235,4 +237,16 @@ test('protocol 4 is read, and 3 has none of its rows', () => {
   const now = Date.now(), text = v => [`M59PLANREQ\t${v}\t${now}\t500\t${enc('h:1')}\tacc\tLeader\t10\t1`, 'Q\tdetail\tt4', 'Q\tplaces\t-', 'H\t7\t9\t1\t2\t-\t-', 'END', ''].join('\n'), r = parsePlanRequest(text(4), now);
   assert.deepEqual([r.queries, r.vitals.health, r.vitals.vigor], [[{ what: 'detail', arg: 't4' }, { what: 'places', arg: '' }], { value: 7, max: 9 }, null]); assert.equal(parsePlanRequest(text(3), now), null);
   assert.ok(!/^(BX|K|ME)\t/m.test(renderPlanView({ version: 3, pid: 1, ack: 0, allies: [], sheet: {} })));
+});
+
+test('a wound is on a visible client within a second, for the listed bots only, and the full read stays at two seconds', async () => {
+  const broker = new Broker(), dir = mkdtempSync(join(tmpdir(), 'ally-bars-')), provider = createAlliesProvider({ fleet: 'lab', fetchImpl: broker.fetch, autoTick: false, log: () => {}, loadMap: () => ({ rooms: {} }) }), st = { messages: [] };
+  const ctx = { fleet: 'lab', dir, substrate: dir, harness: dir, agents: AGENTS, desk: st, log: () => {}, client: { version: 4, agent: 'me', pid: 500, character: 'Leader', player_id: 10, visible: true, room: [], target: null, groups: [], queries: [], vitals: null, place: null } };
+  await provider.entries(ctx); await new Promise(r => setTimeout(r, 60)); await provider.entries(ctx);
+  const hp = () => st.allies.find(r => r.name === 'Miss Piggy').health?.value;
+  assert.equal(hp(), 50); const reads = broker.reads, from = Date.now(); broker.bots.t2.hp = 12; let told = false;
+  while (hp() !== 12 && Date.now() - from < 1500) { await new Promise(r => setTimeout(r, 50)); told = provider.live(ctx) || told; }
+  assert.equal(hp(), 12); assert.ok(told, 'the file is written again'); assert.ok(Date.now() - from <= 1000, `${Date.now() - from}`);
+  assert.deepEqual([...broker.asked].sort(), ['t1', 't2', 't3']); assert.ok(broker.reads - reads <= 1);
+  ctx.client.visible = false; assert.equal(provider.live(ctx), false, 'nothing for a client that shows nothing'); rmSync(dir, { recursive: true, force: true });
 });

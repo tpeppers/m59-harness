@@ -164,6 +164,8 @@ export function rtsJobReport(job, now = Date.now()) {
       // Nothing in the pack is not a success, and the server's own words say why (too heavy, not yours).
       : job.kind === 'context:take' && !job.result?.taken?.length
         ? { failed: job.result?.refused?.[0]?.why ?? job.result?.reason ?? 'nothing was picked up' }
+      // A cast the server answered with a refusal, in its own words (m59-plain-words.mjs).
+      : job.result?.server_refused ? { failed: job.result.server_refused }
       : { ok: true }),
     ...commerceResult,
   };

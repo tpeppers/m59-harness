@@ -8,7 +8,7 @@
 //
 // The rule for all of it: NOT KNOWN IS SAID. A part that nobody read is `never-read` or `unknown`,
 // never an empty list. See docs/m59-ally-orders.md, "Reads".
-import { hazardReason, LEAVE_NAME, selectedEdgeAt } from './m59-map.mjs';
+import { hazardReason, LEAVE_NAME, selectedEdgeAt, SPELL_WALLS } from './m59-map.mjs';
 import { geometryFor, safeSpots } from './m59-safespots.mjs';
 import { loadSpells } from './m59-spells.mjs';
 
@@ -30,10 +30,11 @@ export const shareOf = v => Object.fromEntries(DETAIL_PARTS.map(k => [k, v?.[k] 
  * @param pack      { at, items: [{id,name,amount,worn}] } or null
  * @param vaults    StorageCache.readVaults().vaults, or null when nobody can say
  * @param abilities { at, skills:[{name,percent}], spells:[{name,percent,school,targets}], gains } or null
+ * @param safety    Meridian's own safety of a bot: true, false, or null when nobody can say (always null for a person)
  * @param shared    null for a bot; for a person the parts they share. A part that is not shared is not in the answer.
  */
 export function allyDetail({ agent, character, driver = 'bot', now = Date.now(), shared = null,
-                             vitals = null, pack = null, vaults = null, abilities = null }) {
+                             vitals = null, pack = null, vaults = null, abilities = null, safety = null }) {
   const seen = part => shared === null || shared[part] === true;
   const part = (name, at, body) => !seen(name) ? { state: 'not-shared' }
     : body === null ? { state: 'unknown' } : { state: 'known', at: at ?? null, age_ms: age(at, now), ...body };
@@ -41,6 +42,7 @@ export function allyDetail({ agent, character, driver = 'bot', now = Date.now(),
   const vaultAt = read.length ? Math.min(...read.map(v => Number(v.reading.observed_at) || 0)) || null : null;
   return {
     schema: DETAIL_SCHEMA, agent, character: character ?? null, driver, at: now, shared,
+    safety: typeof safety === 'boolean' ? safety : null,
     vitals: part('vitals', vitals?.at, vitals && (age(vitals.at, now) ?? Infinity) <= STALE_VITALS_MS
       ? { health: gauge(vitals.health), mana: gauge(vitals.mana), vigor: gauge(vitals.vigor) } : null),
     pack: part('pack', pack?.at, Array.isArray(pack?.items) ? { items: pack.items.slice(0, MAX_ITEMS) } : null),
@@ -133,7 +135,8 @@ function hopsFrom(map, from) {
   const graph = graphOf(map), hops = new Map([[Number(from), 0]]), queue = [Number(from)], prev = new Map();
   for (let i = 0; i < queue.length; i++) {
     if (i > 0 && hazardReason(queue[i])) continue;
-    for (const to of graph.get(queue[i])?.keys() ?? []) if (!hops.has(to)) { hops.set(to, hops.get(queue[i]) + 1); prev.set(to, queue[i]); queue.push(to); }
+    const wall = i > 0 ? SPELL_WALLS.get(queue[i]) : null, came = prev.get(queue[i]) === wall?.alone;      // no way from one half to the other
+    for (const to of graph.get(queue[i])?.keys() ?? []) if (!hops.has(to) && !(wall && came !== (to === wall.alone))) { hops.set(to, hops.get(queue[i]) + 1); prev.set(to, queue[i]); queue.push(to); }
   }
   return { hops, prev };
 }

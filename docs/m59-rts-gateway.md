@@ -408,8 +408,8 @@ broker's existing ranked skills. `prepare` turns safety on, equips the best
 weapon, and wears the best beneficial armor while reusing one explicit inventory
 refresh. `item_use`, `item_unuse`, and `item_eat` require a current cached item
 affordance; the broker rechecks the exact id, name, role, carried state, and
-equipment state. `safety_on` exposes only the protective direction. Safety-off
-is not part of the RTS action catalogue. `take` rechecks one selected gettable id and may
+equipment state. `safety_on` and `safety_off` set Meridian's own safety; off, like every context
+action, only under the lease of whoever commands that character. `take` rechecks one selected gettable id and may
 approach it. `grab_nearby` derives ids from each actor's own current perception,
 keeps the actor in place, preserves the broker's cursed/broken-item screening,
 and assigns each item to only one selected actor within the seven-square pickup

@@ -4121,6 +4121,16 @@ class KeeperProxy {
   // This is NOT a game round trip. `look cached=true` promises to skip the wire and still
   // does: the keeper answers out of its protocol client's own memory and sends no packet.
   // What is being crossed is a process boundary that did not exist when that was written.
+  // Health, mana and vigor alone, at most a quarter second old and asked for one at a time. Only for a
+  // character somebody is looking at: `quickVitals`.
+  async vitalsNow() {
+    if (this._vitalsAt && Date.now() - this._vitalsAt < 250) return this._vitals;
+    return this._vitalsInFlight ??= keeperGet(this.name, this._index, 'vitals').then(v => {
+      if (v && !v.error && v.agent === this.name && v.live) { this._vitals = { health: v.health, mana: v.mana, vigor: v.vigor }; this._vitalsAt = Date.now(); }
+      return this._vitals ?? null;
+    }).finally(() => { this._vitalsInFlight = null; });
+  }
+
   async _roomViewCached() {
     if (this._roomViewAt && Date.now() - this._roomViewAt < 250) return this._roomView;
     // ONE REQUEST AT A TIME. A reader may stop waiting for a slow keeper (brokerRtsRead) and ask
@@ -11000,6 +11010,7 @@ const TOOLS = [
       col: { type: 'number', description: 'destination column (x/east-west axis)' },
       row: { type: 'number', description: 'destination row (y/north-south axis)' },
       max_steps: { type: 'number', description: 'hard movement budget, default 120, maximum 400' },
+      retarget: { type: 'boolean', description: 'aim the walk this lease already has running at a new square, without stopping first' },
       control_token: { type: 'string', description: 'opaque owner token required for cancellation' },
       lease_token: { type: 'string', description: 'active commander lease that owns this exact agent' },
       server_host: { type: 'string', description: 'exact game host authorized by the gateway; must equal this session\'s own' },
@@ -11020,7 +11031,7 @@ const TOOLS = [
       if (s instanceof KeeperProxy) {
         const started = await s.rtsIntent('move', {
           room: actualRoom, room_object_id: roomBinding.room_object_id,
-          col, row, max_steps: maxSteps,
+          col, row, max_steps: maxSteps, ...(a.retarget === true ? { retarget: true } : {}),
           control_token: token, lease_token: a.lease_token,
           commander_owner: authority.lease.record.owner,
           server_host: a.server_host, server_port: a.server_port,
@@ -11110,7 +11121,7 @@ const TOOLS = [
       action: { type: 'string', enum: [
         'stand', 'rest_here', 'recover_here', 'grab_nearby', 'take', 'cast',
         'approach', 'face', 'equip_best', 'wear_best', 'eat_best', 'prepare',
-        'item_use', 'item_unuse', 'item_eat', 'safety_on',
+        'item_use', 'item_unuse', 'item_eat', 'safety_on', 'safety_off',
       ] },
       col: { type: 'number', description: 'rest_here/recover_here destination column' },
       row: { type: 'number', description: 'rest_here/recover_here destination row' },
@@ -11134,7 +11145,7 @@ const TOOLS = [
       if (![
         'stand', 'rest_here', 'recover_here', 'grab_nearby', 'take', 'cast',
         'approach', 'face', 'equip_best', 'wear_best', 'eat_best', 'prepare',
-        'item_use', 'item_unuse', 'item_eat', 'safety_on',
+        'item_use', 'item_unuse', 'item_eat', 'safety_on', 'safety_off',
       ].includes(action))
         throw new Error('unknown RTS context action');
       const room = Number(a.room);
@@ -11383,7 +11394,7 @@ const TOOLS = [
         : action === 'wear_best' ? 'wear best cached armour'
         : action === 'eat_best' ? 'eat the best cached food'
         : action === 'prepare' ? 'prepare weapon, armour, and safety'
-        : action === 'safety_on' ? 'turn safety on'
+        : action === 'safety_on' ? 'turn safety on' : action === 'safety_off' ? 'turn safety off'
         : action.startsWith('item_') ? `${action.slice(5)} ${inventoryName || inventoryItem?.id}`
         : `cast ${spell}${target == null ? '' : ` on ${target}`} in room ${room}`;
       const job = s.startJob(`context:${action}`, label, async movementGeneration => {
@@ -11455,19 +11466,19 @@ const TOOLS = [
             return skills.eat(s, { maxItems: 1, upToVigor: skills.VIGOR_MAX,
                                    beforeMutation, shouldCancel: cancelled });
 
-          const setSafetyOn = async () => {
+          const setSafetyOn = async (on = true) => {
             const before = c.evSeq;
             await s.pacer.submit('safety', () => {
               beforeMutation('safety');
-              return c.safety(true);
+              return c.safety(on);
             });
             const observed = await c.waitFor({ since: before, timeoutMs: 3000 })
               .catch(() => ({ events: [] }));
-            return { requested: true,
+            return { requested: on,
                      server_said: (observed.events || []).filter(event => event.text)
                        .map(event => String(event.text)) };
           };
-          if (action === 'safety_on') return setSafetyOn();
+          if (action === 'safety_on' || action === 'safety_off') return setSafetyOn(action === 'safety_on');
           if (action === 'prepare') {
             const safety = await setSafetyOn();
             if (cancelled()) return { safety, cancelled: true };
@@ -18311,8 +18322,9 @@ const TOOLS = [
     schema: { type: 'object', properties: {
       agent: { type: 'string' },
       on: { type: 'boolean', description: 'true to protect innocents, false to allow striking them' },
+      lease_token: { type: 'string', description: 'the commander lease on this agent; needed to turn it off on a keeper-run character' },
     }, required: ['agent', 'on'] },
-    run: async (a) => {
+    run: async (a, caller) => {
       // A MISSING ARGUMENT MUST NOT BECOME THE DANGEROUS ONE.
       //
       // `on` is declared required and nothing enforced it, so `!!a.on` turned an omitted
@@ -18328,7 +18340,17 @@ const TOOLS = [
         throw new Error('safety needs `on` as an explicit true or false — there is no way to read ' +
                         'the flag without setting it, and defaulting a missing value to false would ' +
                         'let a character attack other players by omission');
-      const s = session(a.agent), c = s.need();
+      const s = session(a.agent);
+      if (s instanceof KeeperProxy) {
+        // The keeper holds the socket. OFF needs the lease of whoever commands the character.
+        let owner = null;
+        if (a.lease_token !== undefined) { requireRtsLocalCaller(caller); owner = requireCommanderLease(s, a.lease_token).record.owner; }
+        const r = await keeperAction(s.name, s._index, 'safety', { on: a.on, ...(owner ? { commander_owner: owner } : {}) });
+        if (r?.error) throw new Error(r.error);
+        s._stateAt = 0;                       // the next reader sees the new setting
+        return r;
+      }
+      const c = s.need();
       const before = c.evSeq;
       await s.pacer.submit('safety', () => c.safety(a.on));
       const { events } = await c.waitFor({ since: before, timeoutMs: 3000 });
@@ -21862,7 +21884,7 @@ const readAllyDetail = agent => {
   let snapshots = []; try { snapshots = readVaultSnapshots(); } catch { /* the cache alone */ }
   let vaults = null; try { vaults = character ? storage.readVaults(character, { snapshots }).vaults : null; } catch { /* unknown */ }
   const spell = x => ({ name: x.name, ability: x.ability ?? null, school: Number.isInteger(x.school) ? x.school + 1 : null, targets: x.targets ?? x.numTargets ?? null });
-  return allyDetail({ agent, character, driver: person ? 'person' : 'bot', now, shared,
+  return allyDetail({ agent, character, driver: person ? 'person' : 'bot', now, shared, safety: !person && live ? v.safety ?? null : null,
     vitals: live ? { at: from, health: v.hp, mana: v.mana, vigor: v.vigor && typeof v.vigor === 'object' ? v.vigor : Number.isFinite(v.vigor) ? { value: v.vigor, max: 200 } : null } : share?.vitals ?? null,
     pack: held ? { at: held.at, items: held.items.filter(i => i?.name).map(i => ({ id: i.id ?? null, name: i.name, amount: i.amount > 0 ? i.amount : 1, worn: worn.known ? on.has(i.id) : null })) } : null,
     vaults, abilities: character ? abilitiesFrom(abilities.loadBook(character), v ? { skills: v.skills ?? [], spells: (v.spells ?? []).map(spell) } : null) : null });
@@ -21957,6 +21979,16 @@ async function brokerRtsFleetState(now = Date.now(), until = null) {
   return value;
 }
 
+// THE BARS OF THE BOTS THAT ARE SHOWN. { agent: {health, mana, vigor, seen_at} }, for those that answered in time.
+// The full state of a keeper costs a rebuild and is shared for two seconds; this costs three numbers.
+async function quickVitals(agents, until = Date.now() + RTS_KEEPER_WAIT_MS) {
+  let timer; const late = new Promise(r => { timer = setTimeout(r, Math.max(0, until - Date.now())); });
+  const of = agents.map(a => [a, sessions.get(a)]).filter(([a, s]) => s instanceof KeeperProxy && !changingHands(a) && !humanHeld(a));
+  await Promise.all(of.map(([, s]) => Promise.race([s.vitalsNow().catch(() => null), late])));
+  clearTimeout(timer);
+  return Object.fromEntries(of.filter(([, s]) => s._vitalsAt && s._vitals).map(([a, s]) => [a, { ...s._vitals, seen_at: s._vitalsAt }]));
+}
+
 async function brokerRtsRead(url) {
   const raw = [...url.searchParams.getAll('agent'),
     ...(url.searchParams.get('agents') || '').split(',').filter(Boolean)];
@@ -21999,7 +22031,9 @@ async function brokerRtsRead(url) {
     fleet: rows.filter(row => agents.includes(row?.agent)),
   };
 
-  const looks = await rtsLooks(agents, until);
+  // `people` is what an ally list and a running order ask with: for the bots they name, the bars are of now.
+  const [looks, bars] = await Promise.all([rtsLooks(agents, until),
+    url.searchParams.has('people') && requested.length ? quickVitals(agents) : {}]);
   const equipment = Object.create(null);
   const spells = Object.create(null);
   const inventory = Object.create(null);
@@ -22129,6 +22163,12 @@ async function brokerRtsRead(url) {
     }
   }
 
+  const stateSeen = a => { const s = sessions.get(a); return s instanceof KeeperProxy && s._stateAt ? s._stateAt - (Number(s._state?.as_of_ms) || 0) : null; };
+  for (const [agent, v] of Object.entries(bars)) {
+    const look = looks[agent];
+    if (!look || look.error || !(v.seen_at > (stateSeen(agent) ?? 0))) { delete bars[agent]; continue; }
+    looks[agent] = { ...look, vitals: { ...look.vitals, health: v.health, mana: v.mana, vigor: v.vigor } };
+  }
   const generation = brokerRtsGenerationClock.next(capturedAt, process.pid);
   // Additive metadata, not a replacement for existing cached bot observations.
   // Consumers must opt into human observation domains and their timestamps.
@@ -22159,7 +22199,7 @@ async function brokerRtsRead(url) {
     commerce,
     // For the ally roster: when each picture was taken, the script a commander set aside, and the people
     // who take orders or share something, bridge players included (m59-order-guests.mjs).
-    seen_at: Object.fromEntries(agents.map(agent => { const s = sessions.get(agent); return [agent, s instanceof KeeperProxy && s._stateAt ? s._stateAt - (Number(s._state?.as_of_ms) || 0) : null]; })),
+    seen_at: Object.fromEntries(agents.map(agent => [agent, bars[agent]?.seen_at ?? stateSeen(agent)])),
     paused_work: Object.fromEntries(agents.map(agent => [agent, commanderKeeper(agent)?._state?.autopilot_status?.paused?.name ?? null])),
     ...(url.searchParams.has('people') ? { people: personOrders.allyRows() } : {}),
     native_clients: nativeClients,
@@ -22275,6 +22315,14 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
         if (s instanceof KeeperProxy) await Promise.race([s._refreshState().catch(() => null), new Promise(r => setTimeout(r, 1200).unref())]);
         const v = readAllyDetail(agent); return v ? reply(200, v) : reply(404, { error: 'nobody of that name', code: 'unknown' }); }
       catch (e) { return reply(500, { error: String(e?.message ?? e).slice(0, 200), code: 'failed' }); }
+    }
+    // The bars alone, between two full reads, for the bots a visible client lists.
+    if (req.method === 'GET' && req.url.startsWith('/rts/v1/vitals?')) {
+      const reply = (status, value) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); return res.end(JSON.stringify(value)); };
+      if (!brokerRtsReadAuthorized(req)) return reply(brokerLoopbackRequest(req) ? 401 : 403, { error: 'authorized loopback read required', code: 'forbidden' });
+      const names = new URL(req.url, 'http://127.0.0.1').searchParams.getAll('agent').map(cleanRtsReadAgent);
+      if (!names.length || names.length > RTS_READ_MAX_AGENTS || names.some(n => !n)) return reply(400, { error: 'name the agents', code: 'bad-request' });
+      return reply(200, { broker_pid: process.pid, vitals: await quickVitals([...new Set(names)]) });
     }
     if (req.method === 'GET' &&
         (req.url === '/rts/v1/read' || req.url.startsWith('/rts/v1/read?'))) {

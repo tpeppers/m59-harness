@@ -830,6 +830,9 @@ export class FacultiesPart {
     return back > 0;
   }
 
+  /** A person commands this body: the keeper's own business (OWN_BUSINESS in travel.mjs) waits. */
+  commanderLeads() { const c = this.claims?.get?.('movement'); return !!c && c.until > Date.now() && isCommander(c.owner); }
+
   // Does something other than the keeper own this right now? The keeper asks this before
   // acting on a directional branch; it never asks it about a protected one.
   facultyHeld(faculty, opts) { return this.facultyOwner(faculty, opts) !== 'keeper'; }

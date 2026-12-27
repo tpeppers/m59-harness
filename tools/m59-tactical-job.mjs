@@ -5,6 +5,7 @@ import { withPacketScope } from './m59-packet-scope.mjs';
 import { setIntentTarget } from './m59-intent-observations.mjs';
 import { OF } from './m59-parse.mjs';
 import { rtsJobReport } from './m59-rts-safety.mjs';
+import { attackRefusal } from './m59-plain-words.mjs';
 
 const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 const requireThat = (test, message) => { if (!test) throw new Error(`tactical: ${message}`); };
@@ -192,11 +193,15 @@ export function startTacticalJob(session, keeper, args, authority) {
         }
         await session.standBeforeGo();
         let swings = 0;
+        const since = c.evSeq;
         // Keep the exact fight, not just a fixed number of swings. The deadline,
         // live lease, cancellation and survival guard still bound every packet.
         for (;; swings++) {
           if (!c.room.objects.has(target.object_id)) return { swings, target_gone: true };
           guard('attack');
+          // The server's own no (its safety, a room where nobody fights) ends the fight in its own words.
+          const no = swings ? (c.eventsSince?.(since) ?? []).filter(e => e.kind === 'message').map(e => attackRefusal(e.text)).find(Boolean) : null;
+          if (no) throw new Error(no);
           let object = currentTarget();
           const me = c.self;
           if (Math.hypot(object.col - me.col, object.row - me.row) > 2) {

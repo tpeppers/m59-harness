@@ -164,3 +164,8 @@ test('a debug client gets the new kinds only when it says orders2', async () => 
   accepting = false; now += 1000; write(); await assert.rejects(ask(), e => e.code === 'hidden'); assert.equal(book.allyRows()[0].askable, false);
   await book.close();
 });
+
+test('the drawn way does not lead through the illusion wall of room 27', async () => {
+  const { routeBetween } = await import('./m59-ally-data.mjs'), { loadMap } = await import('./m59-map.mjs'), map = loadMap();
+  assert.equal(routeBetween(map, 2500, 101), null); assert.ok(routeBetween(map, 2500, 27)?.length); assert.ok(routeBetween(map, 101, 5)?.length);
+});
