@@ -37,6 +37,16 @@ const lead = (ap, pauseOthers = true) => ap.claimFaculties({ faculties: ALL, by:
   ap.releaseFaculties({ faculties: ALL, by: ME });
   check('it has the bot back when the person lets go', owners(ap) === [DRILL, DRILL, DRILL].join() && !ap.paused);
 }
+{ // farm-practice renews by claiming again, not by a heartbeat: in the lab its place ran out after 20 s
+  const ap = keeper(); ap.claimFaculties({ faculties: DIR, by: DRILL, leaseMs: 20_000 }); lead(ap);
+  for (const c of ap.paused.claims.values()) c.until = Date.now() + 5;
+  const r = ap.claimFaculties({ faculties: DIR, by: DRILL, leaseMs: 20_000 });
+  check('asking again is refused but keeps its place', !r.granted.length && [...ap.paused.claims.values()].every(c => c.until > Date.now() + 15_000));
+  ap.claimFaculties({ faculties: DIR, by: 'script:other', leaseMs: 90_000 });
+  check('somebody else asking does not', [...ap.paused.claims.values()].every(c => c.owner === DRILL && c.until < Date.now() + 30_000));
+  ap.releaseFaculties({ faculties: ALL, by: ME });
+  check('and it has the bot back', owners(ap) === [DRILL, DRILL, DRILL].join());
+}
 { // a person whose game died
   const ap = keeper(); ap.claimFaculties({ faculties: DIR, by: DRILL, leaseMs: 60_000 }); lead(ap);
   for (const c of ap.claims.values()) c.until = Date.now() - 1;

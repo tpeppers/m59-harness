@@ -856,7 +856,12 @@ export class FacultiesPart {
       if (busyRefusal) { refused.push(busyRefusal); continue; }
       this.facultyOwner(f);                          // drops an expired claim, and gives a paused one back
       const led = commanderClaimRefusal({ claim: this.claims?.get(f), faculty: f, by });
-      if (led) { refused.push(led); continue; }
+      if (led) {
+        // Asking again is how some scripts renew (farm-practice): one that was set aside keeps its place by it, as by a heartbeat.
+        const aside = this.paused?.claims.get(f);
+        if (aside && by && aside.owner === by) aside.until = Date.now() + Math.max(1_000, leaseMs);
+        refused.push(led); continue;
+      }
       // `at` is when this owner FIRST took it, not when the lease was last pushed out. A
       // heartbeat every thirty seconds would otherwise make every claim look ten seconds
       // old for ever, and "who has been driving this character for the last two hours" is
