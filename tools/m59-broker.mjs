@@ -284,7 +284,7 @@ import { rtsCastArityOk, rtsJobReport,
 import { COMMANDER_SCHEMA, COMMERCE_SCHEMA, COMMANDER_FACULTIES,
          COMMANDER_DEFAULT_TTL_MS, CommerceQuoteStore, CommanderLeaseStore,
          bindCommerceOfferEcho, canonicalCommerceItems, canonicalCommerceProvenance,
-         commerceItemsEqual, commanderSettings,
+         callOffOwnTrip, commerceItemsEqual, commanderSettings,
          exactRtsRoomBinding, fleetIdentity, leaseTiming, quoteTiming, redactControlArgs,
          resolveCommerceInventoryOrigins, tradeFingerprint } from './m59-rts-command.mjs';
 import { joinSessionOnce, sessionReadiness } from './m59-session-readiness.mjs';
@@ -10482,6 +10482,8 @@ const TOOLS = [
       owner: { type: 'string', description: 'short UI/controller label for telemetry' },
       lease_token: { type: 'string', description: 'required after acquire' },
       lease_ms: { type: 'number', description: '5000-30000; default 20000' },
+      interrupt_own_trip: { type: 'boolean', description: 'acquire: first end a journey the keeper chose for itself. ' +
+        'A journey ordered by anybody else, and an errand hold, still refuse the lease' },
     }, required: ['action', 'fleet', 'broker_pid', 'server_host', 'server_port'] },
     run: async (a, caller) => {
       const endpoint = commanderAuth(a, caller);
@@ -10518,6 +10520,14 @@ const TOOLS = [
             s.need();
             exactRosterAuthority(s, { ...row, ...endpoint });
             requireControlEndpoint(s, endpoint.host, endpoint.port);
+            const mine = commanderKeeper(row.agent);
+            if (a.interrupt_own_trip === true && mine instanceof KeeperProxy && !commanderLeases.activeForAgent(row.agent)) {
+              const off = await callOffOwnTrip({ state: () => mine._state, inert: () => mine.inert,
+                refresh: () => mine.refreshSnapshot(),
+                cancel: () => keeperAction(mine.name, mine._index, 'cancel', { why: 'a commander called this character',
+                  origin: { source: 'operator', name: 'commander_lease' } }) });
+              if (!off.free) throw new Error(`agent cannot come now: ${off.why}`);
+            }
             if (s.job && !s.job.done) throw new Error(`agent is busy: ${s.job.label}`);
             const held = commanderLeases.activeForAgent(row.agent);
             if (held) throw new Error(`agent is already held by lease ${held.leaseId}`);
@@ -10658,9 +10668,9 @@ const TOOLS = [
   },
   {
     name: 'tactical_intent',
-    description: 'One temporary exact-bound viewer attack or selected-exit job. Keeper-owned sessions only; no saved policy changes.',
+    description: 'One temporary exact-bound viewer attack, selected-exit or cross-room travel job. Keeper-owned sessions only; no saved policy changes.',
     schema: { type: 'object', properties: {
-      agent: { type: 'string' }, action: { type: 'string', enum: ['attack', 'exit'] },
+      agent: { type: 'string' }, action: { type: 'string', enum: ['attack', 'exit', 'travel'] },
       order_id: { type: 'string' }, binding: { type: 'object' }, target: { type: 'object' },
       control_token: { type: 'string' }, lease_token: { type: 'string' },
       server_host: { type: 'string' }, server_port: { type: 'number' },

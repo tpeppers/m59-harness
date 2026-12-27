@@ -69,7 +69,7 @@ import { createWorldObserver } from './m59-worldbook.mjs';
 import { lootPolicyStatus } from './m59-loot-policy-runtime.mjs';
 import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
-import { rtsJobReport, rtsCastArityOk } from './m59-rts-safety.mjs';
+import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
 import { startTacticalJob, tacticalJobStatus } from './m59-tactical-job.mjs';
 import { audioView } from './m59-audio-observations.mjs';
 import { intentObservation,setIntentTarget } from './m59-intent-observations.mjs';
@@ -2035,7 +2035,7 @@ const server = createServer(async (req, res) => {
       json({
         schema: 'm59-keeper-live/v1',
         cooperative_wait: cooperativeWaitActive(session),
-        tactical_orders: 1,
+        tactical_orders: 1, tactical_travel: 1,
         // POST /policy understands `replace: true` (see there). An older keeper would merge the
         // word in as a policy field, so a writer sends it only to a keeper that says this.
         policy_replace: 1,
@@ -2092,7 +2092,7 @@ const server = createServer(async (req, res) => {
       // The broker may survive-reuse this process across a Windows service restart.
       // Publishing the exact PID lets it adopt the existing keeper instead of spawning
       // a doomed duplicate on the occupied port and recording that dead child's PID.
-      json({ ok: inGame, agent, pid: process.pid, ...s, as_of_ms: snapshot.ageMs, tactical_orders: 1 });
+      json({ ok: inGame, agent, pid: process.pid, ...s, as_of_ms: snapshot.ageMs, tactical_orders: 1, tactical_travel: 1 });
       return;
     }
 
@@ -2197,7 +2197,10 @@ const server = createServer(async (req, res) => {
           }
           case 'rts_tactical_intent': {
             json(startTacticalJob(session, autopilot, args,
-              packet => requireKeeperRtsAuthority(args, packet)));
+              // A journey changes rooms: its lease, server and faculties are rechecked before every
+              // packet, its room only at the start (checkTacticalBinding).
+              packet => requireKeeperRtsAuthority(args.action === 'travel'
+                ? { ...args, room: session.world?.room?.num, room_object_id: session.client?.room?.id } : args, packet)));
             return;
           }
           case 'rts_tactical_status': {
@@ -2231,14 +2234,13 @@ const server = createServer(async (req, res) => {
                   requireKeeperRtsAuthority(args, packet);
                   if (keeperRtsCancelled(controlToken))
                     throw new Error(`RTS ${packet} cancelled before mutation`);
-                  if (!detail || !Number.isSafeInteger(detail.col) ||
-                      !Number.isSafeInteger(detail.row))
-                    throw new Error(`RTS ${packet} has no exact next-step square`);
+                  const next = rtsStepSquare(detail);
+                  if (!next) throw new Error(`RTS ${packet} has no exact next-step square`);
                   const liveGeometry = session.world?.geometry;
-                  if (!liveGeometry || detail.row < 1 || detail.row > liveGeometry.rows ||
-                      detail.col < 1 || detail.col > liveGeometry.cols ||
-                      !liveGeometry.standable(detail.row, detail.col))
-                    throw new Error(`RTS ${packet} next step ${detail.col},${detail.row} is not walkable`);
+                  if (!liveGeometry || next.row < 1 || next.row > liveGeometry.rows ||
+                      next.col < 1 || next.col > liveGeometry.cols ||
+                      !liveGeometry.standable(next.row, next.col))
+                    throw new Error(`RTS ${packet} next step ${next.col},${next.row} is not walkable`);
                 },
               }),
               { controlToken, leaseToken });
@@ -2559,7 +2561,7 @@ const server = createServer(async (req, res) => {
               json({ error: 'lease_token does not own the active background action' }, 409);
               return;
             }
-            if (job.kind === 'move' || job.kind.startsWith('context:')) {
+            if (job.kind === 'move' || job.kind === 'travel' || job.kind.startsWith('context:')) {
               json(session.cancelMovement(job.controlToken, 'RTS controller cancellation',
                                           { origin: moveOrigin(args.origin ?? null, { source: 'operator', name: 'rts_controller' }) }));
               return;
@@ -3459,7 +3461,7 @@ const server = createServer(async (req, res) => {
               json({ error: 'running keeper does not expose faculty ownership' }, 409);
               return;
             }
-            json(autopilot.claimFaculties({
+            const result = autopilot.claimFaculties({
               faculties: Array.isArray(args.faculties) ? args.faculties : [],
               by: String(args.by ?? ''),
               leaseMs: Math.max(1000,
@@ -3468,7 +3470,10 @@ const server = createServer(async (req, res) => {
               why: String(args.why ?? 'RTS commander lease'),
               mayYield: Array.isArray(args.mayYield ?? args.may_yield)
                 ? (args.mayYield ?? args.may_yield) : [],
-            }));
+            });
+            // The broker decides who owns a faculty from /state: a cached copy refused the next commander.
+            stateCache.invalidate();
+            json(result);
             return;
           }
           case 'autopilot_heartbeat':
@@ -3477,12 +3482,14 @@ const server = createServer(async (req, res) => {
               json({ error: 'running keeper does not expose faculty ownership' }, 409);
               return;
             }
-            json(autopilot.heartbeatFaculties({
+            const result = autopilot.heartbeatFaculties({
               by: String(args.by ?? ''),
               leaseMs: Math.max(1000,
                 Math.min(Number(args.leaseMs ?? args.lease_ms ?? 20000),
                   name === 'autopilot_heartbeat' ? 900000 : 30000)),
-            }));
+            });
+            stateCache.invalidate();
+            json(result);
             return;
           }
           case 'autopilot_yield':
@@ -3491,10 +3498,12 @@ const server = createServer(async (req, res) => {
               json({ released: [], faculties: {} });
               return;
             }
-            json(autopilot.releaseFaculties({
+            const result = autopilot.releaseFaculties({
               faculties: Array.isArray(args.faculties) ? args.faculties : null,
               by: String(args.by ?? ''),
-            }));
+            });
+            stateCache.invalidate();
+            json(result);
             return;
           }
           case 'autopilot_town_trip': {

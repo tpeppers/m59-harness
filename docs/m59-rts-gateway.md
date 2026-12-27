@@ -150,6 +150,8 @@ Routes:
 - `POST /v1/commander/{acquire,heartbeat,release,status}` manages the short
   commander lease. Acquire returns its opaque lease token only in the direct
   response; heartbeat exact retries return the same capability.
+- `POST /v1/ally/{orders,focus}` and `GET /v1/allies`: orders that last (follow me, attack
+  all of those, as you were) and the roster, [`m59-ally-orders.md`](m59-ally-orders.md).
 - `POST /v1/commerce/{status,catalog,prepare,commit}` exposes cached commerce,
   an exact on-demand merchant catalogue, and two-phase buy/sell/player-trade
   commands. Prepare returns a short-lived, single-use quote token; commit returns
@@ -288,11 +290,12 @@ node tools/m59-rts-gateway.mjs --port 8910 --fleet <exact-fleet> `
 - `M59_RTS_CONTROL_TOKEN` is required in the environment. Every order POST must
   carry it as `Authorization: Bearer ...`, use `application/json`, and omit a
   browser `Origin` header. Tokens never appear in command lines or health data.
-- Player targets and, for now, every target-taking spell are refused both by the
-  gateway and again by the broker. There is no RTS PvP flag. `GET /v1/contract`
-  reports the current exact safe-spell names and `target_spells:false`.
+- Attack orders at players are refused by the gateway and again by the broker. Spells
+  may be aimed at anything the caster sees, players included (the allowlist was retired
+  on 2026-09-19): Meridian's own safety on the server is what stops an unlawful one.
 - Ordinary orders never seize a keeper. The UI must first acquire a commander
-  lease for exact `{agent,character}` rows. Acquisition atomically asks the
+  lease for exact `{agent,character}` rows. `interrupt_own_trip: true` first ends a
+  journey the keeper chose for itself (nobody else's). Acquisition atomically asks the
   keeper to yield work/movement/economy/social; partial grants are explicit.
   Heartbeat every `heartbeat_after_ms` (bounded 5-30 second TTL). Expiry or
   release restores the keeper. Survival, recovery, mortality, and identity
