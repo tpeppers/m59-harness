@@ -81,7 +81,7 @@ Shapes: `ALLY-CONTRACT.md` in the client repository. All are loopback and bearer
 |---|---|
 | `GET /v1/link` | is the broker there; 503 `no-link`. Poll it |
 | `GET /v1/ally/detail?agent=` | vitals, pack, vault, abilities, each with a `state` and its age. Never a game read |
-| `GET /rts/v1/vitals?agent=` (the broker's) | health, mana, vigor of the bots a client lists, between two full reads. The desk asks every 400 ms while its client is visible; nobody's full state is rebuilt for it |
+| `GET /rts/v1/vitals?agent=` (the broker's) | health, mana, vigor of the bots a client lists, between two full reads. The desk asks every 400 ms while its client is visible; nobody's full state is rebuilt for it. With 26 stand-in keepers the broker used 5.8 % of a core (5.3 % before) and a wound showed after 1.0 s at most (3.1 s before); a full read every 300 ms cost 8.7 to 11.4 % |
 | `GET /v1/safe-spots?room=`, `/v1/places?q=&from=` | from the harness's own books (`m59-ally-data.mjs`) |
 | `GET /v1/scripts`, `/item?id=`, `/runs`; `POST /run`, `/stop` | one process for each run (`m59-script-runs.mjs`), only on bots the caller may lead |
 | `POST /v1/ally/me` | a player with no harness client: what the server showed them, in return for the orders to draw |
