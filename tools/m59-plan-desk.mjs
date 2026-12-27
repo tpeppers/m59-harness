@@ -68,6 +68,11 @@
 //                                                        sent earlier (1.8 MB a reply without this)
 //     S <seq> <ok 0|1> <text%>                           how an order went on, told after its answer
 //
+// PROTOCOL 4 (an ally's sheet, places, scripts, sharing, 2026-12-27) is protocol 3 with the rows below, and a reply
+// every second. Every row is described in docs/m59-ally-client.md.
+//   client -> desk:  Q <detail|safe|places|runs> <arg%>     H <health> <max> <mana> <max> <vigor> <max>
+//   desk -> client:  K BX D DI DA DG FH F YH Y J JL ME
+//
 // A request is executed AT MOST ONCE: its sequence must exceed every sequence already
 // acknowledged for that client pid, and the ack is written before the next tick reads.
 
@@ -95,12 +100,12 @@ export function parsePlanRequest(text, now = Date.now()) {
   const rows = text.trimEnd().split('\n').map(l => l.split('\t'));
   const h = rows.shift();
   if (rows.pop()?.join('\t') !== 'END') return null;
-  if (h.length !== 9 || h[0] !== 'M59PLANREQ' || !['1', '2', '3'].includes(h[1])) return null;
+  if (h.length !== 9 || h[0] !== 'M59PLANREQ' || !['1', '2', '3', '4'].includes(h[1])) return null;
   const at = num(h[2]);
   if (!(at <= now + 1000 && now - at <= FRESH_MS)) return null;
   const r = { version: Number(h[1]), at, pid: num(h[3]), server: dec(h[4])?.toLowerCase(), account: dec(h[5])?.toLowerCase(),
               character: dec(h[6]), player_id: num(h[7]), visible: h[8] === '1', inventory: [], room: [], requests: [], capabilities: {},
-              place: null, target: null, groups: [] };
+              place: null, target: null, groups: [], queries: [], vitals: null };
   if (!(r.pid > 0) || !r.account || r.character == null) return null;
   for (const f of rows) {
     if (f[0] === 'C' && f.length === 3 && r.version >= 2 && f[1] === 'logs' && f[2] === '1') {
@@ -122,6 +127,13 @@ export function parsePlanRequest(text, now = Date.now()) {
       const name = dec(f[1]), members = f[2].split(',').map(dec).filter(Boolean);
       if (!name || r.groups.length >= 64) return null;
       r.groups.push({ name, members });
+    } else if (f[0] === 'Q' && f.length === 3 && r.version >= 4) {
+      const arg = f[2] === '-' ? '' : dec(f[2]);
+      if (!/^[a-z]{1,16}$/.test(f[1]) || arg == null || r.queries.length >= 8) return null;
+      r.queries.push({ what: f[1], arg: arg.slice(0, 80) });
+    } else if (f[0] === 'H' && f.length === 7 && r.version >= 4) {
+      const [a, b, c, d, e, g] = f.slice(1).map(num), of = (value, max) => Number.isFinite(value) ? { value, max: Number.isFinite(max) ? max : null } : null;
+      r.vitals = { health: of(a, b), mana: of(c, d), vigor: of(e, g) };
     } else if (f[0] === 'R' && f.length === 4) {
       const seq = num(f[1]), args = dec(f[3]);
       if (!(seq > 0) || !idOk(f[2]) || args == null || r.requests.length >= 16) return null;
@@ -168,9 +180,9 @@ export function downgradeArg(a) {
 }
 
 export function renderPlanView({ version = 1, pid, ack, control = 'none', status = '', entries = [], messages = [], logs = [],
-  allies = [], notices = [] }, now = Date.now()) {
-  const v2 = version >= 2, v3 = version >= 3;
-  const L = [['M59PLAN', v3 ? 3 : v2 ? 2 : 1, now, pid, ack, control, enc(status)].join('\t')];
+  allies = [], notices = [], sheet = null }, now = Date.now()) {
+  const v2 = version >= 2, v3 = version >= 3, v4 = version >= 4;
+  const L = [['M59PLAN', v4 ? 4 : v3 ? 3 : v2 ? 2 : 1, now, pid, ack, control, enc(status)].join('\t')];
   const listed = new Map();      // an option list -> where it was first sent
   for (const e of entries.slice(0, v3 ? MAX_ENTRIES_V3 : 256)) {
     if (!idOk(e.id)) continue;
@@ -209,12 +221,44 @@ export function renderPlanView({ version = 1, pid, ack, control = 'none', status
     const n = v => Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : '-', pair = v => [n(v?.value), n(v?.max)];
     for (const a of allies.slice(0, 64)) {
       L.push(['B', a.agent, enc(a.name), a.driver, enc(a.room), a.here ? 1 : 0, a.led ? 1 : 0, n(a.object_id), ...pair(a.health), ...pair(a.mana), ...pair(a.vigor), enc(a.order), enc(a.alert)].join('\t'));
+      if (v4) L.push(['BX', a.agent, a.askable ? 1 : 0, sharedLetters(a.shared), n(a.age_ms), a.asked?.kind ?? '-', a.asked?.state ?? '-', n(a.asked?.progress?.crossed), n(a.asked?.progress?.left), enc(a.asked?.progress?.destination_name ?? '') || '-'].join('\t'));
       for (const s of a.spells.slice(0, 128)) L.push(['X', a.agent, enc(s.name), n(s.targets)].join('\t'));
     }
     for (const s of notices.slice(-12)) L.push(['S', s.seq, s.ok ? 1 : 0, enc(s.text)].join('\t'));
   }
+  if (v4 && sheet) L.push(...renderSheet(sheet));
   L.push('END');
   return L.join('\n') + '\n';
+}
+
+// ------------------------------------------------------------------ protocol 4: what the open page asked for
+const PARTS = { p: 'pack', v: 'vault', a: 'abilities', s: 'vitals' };
+export const sharedLetters = shared => Object.entries(PARTS).filter(([, part]) => shared?.[part]).map(([c]) => c).join('') || '-';
+export function renderSheet({ link = null, detail = null, safe = null, places = null, runs = null, me = null }) {
+  const L = [], n = v => Number.isFinite(v) ? Math.trunc(v) : '-', row = (...f) => L.push(f.join('\t'));
+  row('K', link?.state ?? 'lost', n(link?.since), enc(link?.why ?? '') || '-');
+  if (me) row('ME', me.accepting ? 1 : 0, sharedLetters(me.share));
+  if (detail) {
+    for (const part of ['vitals', 'pack', 'vault', 'abilities']) row('D', detail.agent, part, detail[part]?.state ?? 'unknown', n(detail[part]?.at));
+    const item = (part, i, where) => row('DI', detail.agent, part, n(i.id), enc(i.name), n(i.amount ?? 1), i.worn === true ? 1 : i.worn === false ? 0 : '-', enc(where) || '-');
+    for (const i of (detail.pack?.items ?? []).slice(0, 400)) item('pack', i, '');
+    for (const v of detail.vault?.vaults ?? []) for (const i of v.items.slice(0, 400)) item('vault', i, v.where ?? '');
+    for (const [kind, rows] of [['skill', detail.abilities?.skills], ['spell', detail.abilities?.spells]]) for (const a of (rows ?? []).slice(0, 200)) row('DA', detail.agent, kind, enc(a.name), n(a.percent));
+    for (const g of (detail.abilities?.gains ?? []).slice(0, 20)) row('DG', detail.agent, g.kind, enc(g.name), n(g.from), n(g.to), n(g.at));
+  }
+  if (safe) {
+    row('FH', safe.state, n(safe.room), enc(safe.why ?? '') || '-');
+    for (const s of safe.spots ?? []) row('F', s.col, s.row, n(s.exposure));
+  }
+  if (places) {
+    row('YH', places.total);
+    for (const p of places.places) row('Y', p.room, enc(p.name), n(p.hops), enc(p.refused ?? '') || '-');
+  }
+  for (const [i, r] of (runs ?? []).entries()) {
+    row('J', r.run, r.id, enc(r.title), r.agents.join(','), r.state, r.dry ? 1 : 0, r.started_at, n(r.ended_at), enc(r.line) || '-');
+    if (i < 3) for (const l of r.lines) row('JL', r.run, enc(l));
+  }
+  return L;
 }
 
 function writeAtomic(path, text) {
@@ -472,7 +516,7 @@ export async function createDesk({ fleet, dir, substrate, providerDirs, log = co
         `account ${req.account} is not in fleet ${fleet || '(unnamed)'}'s roster — fleet plans need a fleet character`;
       writeAtomic(join(dir, 'plan', 'out', f), renderPlanView({ version: req.version, pid: req.pid, ack: st.ack, control, status,
         entries: after.entries, messages: st.messages, logs: req.capabilities.logs ? st.logs ?? [] : [],
-        allies: st.allies, notices: st.notices }, Date.now()));
+        allies: st.allies, notices: st.notices, sheet: req.version >= 4 ? st.sheet ?? {} : null }, Date.now()));
       state.set(req.pid, st); served++;
     }
     // WHO IS AT A KEYBOARD, AND WITH WHOM. The broker has no room for a piloted character (its

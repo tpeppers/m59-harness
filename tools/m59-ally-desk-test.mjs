@@ -96,7 +96,7 @@ test('only the person the broker sees playing, from that very client', async () 
 test('everyone is who is here; fleet is every bot; groups and names; each on a lease of its own', async () => {
   const w = await ready();
   const r = await w.say('all follow'); assert.deepEqual([r.ok, r.message], [true, 'follow me: Kermit, Miss Piggy']);
-  assert.deepEqual(w.broker.sent('commander_lease').map(a => [a.action, a.agents.map(x => x.agent).join(), a.interrupt_own_trip]), [['acquire', 't1', true], ['acquire', 't2', true]]);
+  assert.deepEqual(w.broker.sent('commander_lease').map(a => [a.action, a.agents.map(x => x.agent).join(), a.interrupt_own_trip, a.pause_scripts]), [['acquire', 't1', true, true], ['acquire', 't2', true, true]]);
   assert.match((await w.say('fleet follow')).message, /Kermit, Miss Piggy, Gonzo/);
   assert.match((await w.say('tanks hold')).message, /^hold here: Kermit$/);
   w.broker.refuse.t3 = 'agent is busy: supply'; const q = await ready(); q.broker.refuse.t3 = 'agent is busy: supply';
@@ -176,4 +176,63 @@ test('the files: protocol 3 carries all of it, older clients see none of it', ()
   const same = renderPlanView({ version: 3, pid: 1, ack: 0, entries: ['e1', 'e2'].map(id => ({ id, title: 'x', args: [{ id: 'who', type: 'choice', options: [{ value: 'a' }, { value: 'b' }] }] })) }).split('\n');
   assert.equal(same.filter(l => l.startsWith('O\t')).length, 2); assert.ok(same.includes('U\te2\twho\te1\twho'));
   const two = view(2); assert.equal(two.filter(l => l.startsWith('E\t')).length, 256); assert.ok(!two.some(l => /^[BXS]\t/.test(l)));
+});
+
+// ---- protocol 4
+const CORA = () => ({ agent: 'p-0123456789ab', character: 'Cora', driver: 'person', askable: true, shared: { pack: true, vault: false, abilities: false, vitals: false }, room: { num: 200, name: 'Inn' }, seen_at: Date.now(), order: null, recent: [] });
+function four(change = () => {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'm59-desk4-')); writeFileSync(join(dir, 'token'), 'key');
+  const broker = new Broker(), cora = CORA(), asked = [], plain = broker.fetch; broker.down = false; change(broker, cora);
+  broker.fetch = async (url, init) => {
+    const u = new URL(url), json = (v, status = 200) => ({ ok: status < 400, status, json: async () => v });
+    if (broker.down) throw new TypeError('fetch failed');
+    if (u.pathname === '/health') return json({ ...broker.health(), person_orders: { token_file: join(dir, 'token') } });
+    if (u.pathname === '/orders/v1/ask') { const b = JSON.parse(init.body); asked.push(b); cora.order = { order_id: b.id, agent: b.agent, kind: b.order.kind, state: 'asked', detail: 'asked' }; return json({ order: cora.order }); }
+    if (u.pathname === '/rts/v1/ally-detail') return json({ agent: u.searchParams.get('agent'), driver: 'bot', vitals: { state: 'known', at: 5 }, pack: { state: 'known', at: 5, items: [{ id: 1, name: 'giant mace', amount: 1, worn: true }, { id: 2, name: 'herb', amount: 30, worn: null }] },
+      vault: { state: 'never-read', at: null }, abilities: { state: 'known', at: 6, skills: [{ name: 'dodge', percent: 41 }], spells: [], gains: [{ kind: 'skill', name: 'dodge', from: 40, to: 41, at: 7 }] } });
+    if (u.pathname === '/rts/v1/read') { const v = broker.read(u.searchParams.getAll('agent')); v.inventory = { t1: [], t2: [{ id: 2, name: 'Herb', amount: 30 }], t3: [{ id: 3, name: 'Herb', amount: 3 }] }; if (u.searchParams.has('people')) v.people = [structuredClone(cora)]; return json(v); }
+    return plain(url, init);
+  };
+  let now = Date.now(); const provider = createAlliesProvider({ fleet: 'lab', fetchImpl: broker.fetch, autoTick: false, log: () => {}, now: () => now, loadMap: () => JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url))) });
+  const st = { messages: [] }, client = { version: 4, agent: 'me', pid: 500, character: 'Leader', player_id: 10, visible: true, room: [], target: null, groups: [], queries: [], vitals: { health: { value: 7, max: 9 } }, place: { resource: 7, security: 99, col: 8, row: 8 } };
+  const ctx = () => ({ fleet: 'lab', dir, substrate: dir, harness: dir, agents: AGENTS, desk: st, log: () => {}, client });
+  return { broker, cora, asked, st, client, dir, tick: ms => { now += ms; },
+    async pass() { const c = ctx(); await provider.entries(c); await new Promise(r => setTimeout(r, 30)); return st; },
+    async run(entry, args) { const c = ctx(); return runRequest({ entry, args }, await gatherEntries([provider], c), c); },
+    file: () => renderPlanView({ version: 4, pid: 500, ack: 0, allies: st.allies, notices: st.notices, sheet: st.sheet }).split('\n'), end: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('people are in the list and are asked; what became of it is told once', async () => {
+  const w = four(); await w.pass(); await w.pass();
+  const row = w.file().find(l => l.startsWith('BX\tp-')); assert.equal(row, 'BX\tp-0123456789ab\t1\tp\t' + row.split('\t')[4] + '\t-\t-\t-\t-\t-');
+  assert.deepEqual(await w.run('ally.line', { line: 'cora follow' }), { ok: true, message: 'follow me: Cora (asked)' });
+  assert.deepEqual([w.asked[0].order, w.asked[0].from], [{ kind: 'follow', leader: 'Leader' }, 'Leader']); assert.equal(w.broker.sent('commander_lease').length, 0);
+  assert.match((await w.run('ally.line', { line: 'cora, kermit hold' })).message, /^hold here: Cora \(asked\), Kermit$/); assert.equal(w.broker.sent('commander_lease').length, 1);
+  w.cora.recent = [{ ...w.cora.order, state: 'declined', detail: 'said no' }]; w.cora.order = null; w.tick(3000); await w.pass(); await w.pass();
+  assert.deepEqual(w.st.notices.map(n => [n.ok, n.text]), [[false, 'Cora: said no']]);
+  w.cora.askable = false; assert.match((await w.run('ally.line', { line: 'cora follow' })).message, /Cora: takes no orders/); w.end();
+});
+
+test('bring: typed, one bot, the nearest that has it', async () => {
+  const w = four(); await w.pass();
+  assert.match((await w.run('ally.line', { line: 'fleet bring 5 herbs' })).message, /^bring me 5 Herb: Miss Piggy$/);
+  assert.match((await w.run('ally.line', { line: 'all bring emerald' })).message, /none of them has emerald/);
+  assert.match((await w.run('ally.order', { who: 't3', order: 'bring', name: 'herb', amount: '2' })).message, /^bring me 2 Herb: Gonzo$/); w.end();
+});
+
+test('the open page: a sheet, safe spots, places, my own settings, the link', async () => {
+  const w = four(); w.client.queries = [{ what: 'detail', arg: 't1' }, { what: 'places', arg: 'barloque' }, { what: 'safe', arg: '' }, { what: 'runs', arg: '' }]; await w.pass(); await w.pass(); await w.pass();
+  const f = w.file(), has = l => assert.ok(f.includes(l), l + '\n' + f.join('\n').slice(0, 3000));
+  has('D\tt1\tpack\tknown\t5'); has('D\tt1\tvault\tnever-read\t-'); has('DI\tt1\tpack\t1\tgiant%20mace\t1\t1\t-'); has('DI\tt1\tpack\t2\therb\t30\t-\t-'); has('DA\tt1\tskill\tdodge\t41'); has('DG\tt1\tskill\tdodge\t40\t41\t7'); has('ME\t1\t-');
+  assert.ok(f.some(l => /^K\tup\t\d+\t-$/.test(l))); assert.ok(f.some(l => /^Y\t\d+\t.*[Bb]arloque/.test(l))); assert.ok(f.some(l => l.startsWith('FH\tknown\t200')));
+  assert.equal((await w.run('me.share', { vitals: 'true' })).message, 'others see: vitals'); await w.pass();
+  const kept = JSON.parse(readFileSync(join(w.dir, 'share', 'me.json'))); assert.deepEqual([kept.character, kept.vitals, kept.pack, kept.own.health.value], ['Leader', true, false, 7]);
+  await w.run('me.accept', { on: 'false' }); await w.pass(); assert.ok(w.file().includes('ME\t0\ts'));
+  w.broker.down = true; w.tick(1500); await w.pass(); w.tick(2500); await w.pass(); await w.pass(); assert.ok(w.file().some(l => l.startsWith('K\tlost'))); w.end();
+});
+
+test('protocol 4 is read, and 3 has none of its rows', () => {
+  const now = Date.now(), text = v => [`M59PLANREQ\t${v}\t${now}\t500\t${enc('h:1')}\tacc\tLeader\t10\t1`, 'Q\tdetail\tt4', 'Q\tplaces\t-', 'H\t7\t9\t1\t2\t-\t-', 'END', ''].join('\n'), r = parsePlanRequest(text(4), now);
+  assert.deepEqual([r.queries, r.vitals.health, r.vitals.vigor], [[{ what: 'detail', arg: 't4' }, { what: 'places', arg: '' }], { value: 7, max: 9 }, null]); assert.equal(parsePlanRequest(text(3), now), null);
+  assert.ok(!/^(BX|K|ME)\t/m.test(renderPlanView({ version: 3, pid: 1, ack: 0, allies: [], sheet: {} })));
 });

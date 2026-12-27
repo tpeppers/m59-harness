@@ -62,7 +62,7 @@ test('a run: the desk\'s own line, held to its bots, handed back first, read bac
   const w = setup(), { run } = await w.runs.run({ id: 'fs.walk-home', args: { agents: 't1', home: '5' } }), c = w.children[0];
   assert.equal(run.state, 'running'); assert.deepEqual(w.back, [['t1']]);
   assert.match(c.typed, /^walk-home agents=t1 home=5\nquit\n$/); assert.equal(c.options.windowsHide, true);
-  assert.equal(c.options.env.M59_ONLY_AGENTS, 't1'); assert.equal(c.options.env.M59_CONTROL_URL, 'http://127.0.0.1:9/');
+  assert.equal(c.options.env.M59_ONLY_AGENTS, 't1,t2'); assert.equal(c.options.env.M59_CONTROL_URL, 'http://127.0.0.1:9/');
   await assert.rejects(w.runs.run({ id: 'fs.walk-home', args: { agents: 't1,t2', home: '5' } }), code('busy'));
   w.log(c, 'm59 fleet repl\ncommands: list\n> walking\n  [t1] step 2 of 3\n');
   assert.equal(w.runs.runs().runs[0].line, '  [t1] step 2 of 3'); assert.equal((await w.runs.list()).scripts[0].id, 'fs.walk-home');

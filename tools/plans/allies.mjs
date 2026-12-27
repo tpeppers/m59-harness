@@ -4,7 +4,7 @@ import { createAllyDesk, ORDER_WORDS } from '../m59-ally-desk.mjs';
 
 const WHO = 'all (those in this room or already with you), fleet (every bot), a name, a group, or several with commas';
 const LABEL = { follow: 'Follow me', assist: 'Fight beside me', attack: 'Attack one', attack_all: 'Attack all of a kind', take: 'Take one', take_all: 'Take all of a kind',
-  go: 'Go to where I stand, or to a room', hold: 'Hold here', rest: 'Rest', heal: 'Heal me', cast: 'Cast a spell', stand_down: 'As you were' };
+  go: 'Go to where I stand, or to a room', hold: 'Hold here', rest: 'Rest', heal: 'Heal me', cast: 'Cast a spell', bring: 'Bring me an item', stand_down: 'As you were' };
 export function createAlliesProvider(options = {}) {
   let desk = null;
   const get = ctx => desk ??= createAllyDesk({ fleet: ctx.fleet, log: ctx.log, ...options });
@@ -13,6 +13,8 @@ export function createAlliesProvider(options = {}) {
     async entries(ctx) {
       const p = get(ctx).see(ctx);
       ctx.desk.allies = get(ctx).view(p);
+      const v4 = ctx.client.version >= 4;
+      if (v4) { ctx.scriptRuns = get(ctx).scriptsFor(ctx); ctx.desk.sheet = p && p.pid === ctx.client.pid ? get(ctx).sheet(p, ctx) : {}; }
       const no = !p ? 'This account is not in the fleet.' : p.problem ?? p.denied;
       const row = { group: 'Allies', icon: '', disabled: !!no };
       const say = text => no ? `Not now: ${no}.` : text;
@@ -25,12 +27,19 @@ export function createAlliesProvider(options = {}) {
           { id: 'room', title: 'Room number', type: 'text', optional: true, help: 'Only for Go. Empty: where you stand.' },
           { id: 'at', title: 'Cast at', type: 'text', optional: true, help: 'me, target, or a name' },
           // Filled in by the menu, for the thing that was clicked.
-          { id: 'id', title: 'Object', type: 'text', optional: true }, { id: 'col', title: 'Column', type: 'text', optional: true }, { id: 'row', title: 'Row', type: 'text', optional: true } ] },
+          { id: 'id', title: 'Object', type: 'text', optional: true }, { id: 'col', title: 'Column', type: 'text', optional: true }, { id: 'row', title: 'Row', type: 'text', optional: true },
+          ...(v4 ? [{ id: 'amount', title: 'How many', type: 'text', optional: true, help: 'Only for Bring. Empty: one.' }] : []) ] },
         { ...row, id: 'ally.line', title: 'Type an order', describe: say(`order <who> <${Object.keys(ORDER_WORDS).length} orders>. ${WHO}.`), args: [
           { id: 'line', title: 'Order', type: 'text', help: 'e.g. all attack all giant rats' }] },
+        ...(v4 && ctx.client.agent ? [
+          { group: 'Allies', icon: '', id: 'me.share', title: 'What others see of me', describe: 'Off until you turn it on. Empty leaves a part as it is.', args:
+            ['pack', 'vault', 'abilities', 'vitals'].map(part => ({ id: part, title: part, type: 'boolean', optional: true })) },
+          { group: 'Allies', icon: '', id: 'me.accept', title: 'Take orders from others', describe: 'Off: no orders are shown to you.', args: [{ id: 'on', title: 'Show me orders', type: 'boolean', default: 'true' }] } ] : []),
       ];
     },
     async run(entry, args, ctx) {
+      if (entry === 'me.share') return get(ctx).setOwn(ctx, { share: Object.fromEntries(['pack', 'vault', 'abilities', 'vitals'].filter(k => args[k]).map(k => [k, args[k] === 'true'])) });
+      if (entry === 'me.accept') return get(ctx).setOwn(ctx, { accepting: args.on === 'true' });
       return get(ctx).order(ctx, entry === 'ally.line' ? { line: args.line } : args);
     },
   };

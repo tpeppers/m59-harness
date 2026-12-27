@@ -217,7 +217,7 @@ ok('cancel removes the standing request', !existsSync(join(substrate, 'courier-r
   const now = Date.now();
   const req2 = `M59PLANREQ\t2\t${now}\t4243\t${enc('127.0.0.1:5959')}\t${enc('t1')}\t${enc('Kermit')}\t99\t1\nEND\n`;
   ok('a protocol-2 request parses and says so', parsePlanRequest(req2, now)?.version === 2 && parsePlanRequest(req2.replace('\t2\t', '\t1\t'), now)?.version === 1);
-  ok('a protocol-4 request is refused, not guessed at', parsePlanRequest(req2.replace('\t2\t', '\t4\t'), now) === null);
+  ok('a protocol-5 request is refused, not guessed at', parsePlanRequest(req2.replace('\t2\t', '\t5\t'), now) === null);
   const entry = { id: 'fs.buy', title: 'buy', args: [
     { id: 'agents', type: 'agents', title: 'agents', help: 'who buys', options: [{ value: 'hk2', label: 'hk2 · Zheng He' }] },
     { id: 'seller', type: 'choice', title: 'seller', options: [{ value: 'A' }, { value: 'B' }] },

@@ -171,6 +171,7 @@ export const createFleetScriptsProvider = ({ launchScript = launch } = {}) => ({
       { id: 'fs.dry', group: 'FleetScript', icon: 'scroll', title: 'Dry-run a FleetScript line…',
         describe: 'Shows the steps the line would take, without moving anybody (the REPL\'s `dry`).',
         args: [{ id: 'line', title: 'Line', type: 'text', default: '' }] },
+      ...(ctx.scriptRuns ? [{ id: 'fs.stop', group: 'FleetScript', icon: 'scroll', title: 'Stop a FleetScript run', describe: 'It lets go of its bots. What it did stays done.', args: [{ id: 'run', title: 'Run', type: 'text' }] }] : []),
     ];
     // Running scripts first, then the rest alphabetically: the tab answers "what is the fleet doing" before "what could it do".
     const names = [...scripts.keys()].sort((a, b) => (running.has(b) - running.has(a)) || a.localeCompare(b));
@@ -192,6 +193,13 @@ export const createFleetScriptsProvider = ({ launchScript = launch } = {}) => ({
   async run(entry, args, ctx, e) {
     const root = dirname(ctx.substrate);
     if (e._plan) return e._plan.run(args, ctx);
+    if (entry === 'fs.stop') { const { run } = await ctx.scriptRuns.stop({ run: args.run }); return { ok: true, message: `${run.title}: ${run.state === 'running' ? 'stopping' : run.state}` }; }
+    // A protocol 4 client shows its runs, so they are recorded, and refused for a bot that somebody else has.
+    if (ctx.scriptRuns && e._script) {
+      const { _dry, ...rest } = args, given = Object.fromEntries(Object.entries(rest).filter(([k]) => e.args.some(a => a.id === k)));
+      const { run } = await ctx.scriptRuns.run({ id: entry, args: given, dry: _dry === 'true' });
+      return { ok: true, message: `${run.title}: ${run.dry ? 'dry run ' : ''}started on ${run.agents.join(', ')} (${run.run})` };
+    }
     if (entry === 'fs.line' || entry === 'fs.dry') {
       const line = String(args.line ?? '').trim().replace(/\s+/g, ' ');
       if (!/^[a-z0-9][\w.-]*(\s+[\w.-]+=\S+)*\s*$/i.test(line)) return { ok: false, message: 'expected `<script> key=value ...`' };

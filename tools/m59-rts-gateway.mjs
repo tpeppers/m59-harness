@@ -283,7 +283,7 @@ export class BrokerReader {
   async personOrders(call, body, timeout = 5000) {
     const token = async fresh => {
       if (this.ordersToken && !fresh) return this.ordersToken;
-      const file = (await this.health(fresh ? 0 : 5000)).person_orders?.token_file;
+      const file = (await this.health(-1)).person_orders?.token_file;
       if (!file) throw coded(409, 'off', 'orders to people are switched off');
       try { return this.ordersToken = readFileSync(file, 'utf8').trim(); } catch { throw coded(409, 'off', 'orders to people are switched off'); }
     };
@@ -1549,7 +1549,8 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
 /** Which of these are people, by the harness's word. A bot's name costs no extra read. */
 async function peopleAmong(reader, agents) {
   const odd = agents.filter(a => !reader.allowedAgents.has(a));
-  const world = await reader.allyState([...reader.allowedAgents]).catch(error => { if (odd.length) throw error; return null; });
+  const known = agents.filter(a => reader.allowedAgents.has(a));
+  const world = await reader.allyState(known.length ? known : [...reader.allowedAgents]).catch(error => { if (odd.length) throw error; return null; });
   const all = new Map((world?.people ?? []).map(p => [p.agent, p]));
   for (const a of agents) if (!all.has(a) && world?.control?.[a]?.holder === 'person') all.set(a, { agent: a });
   return new Map(agents.filter(a => all.has(a)).map(a => [a, all.get(a)]));

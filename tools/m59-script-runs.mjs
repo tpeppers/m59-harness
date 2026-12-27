@@ -146,7 +146,7 @@ export class ScriptRuns {
     let child;
     try {
       child = this.spawner(process.execPath, [join(this.harness, 'tools', 'm59-fleet-repl.mjs'), '--fleet', this.fleet || '-'], { cwd: this.harness, detached: true, windowsHide: true, stdio: ['pipe', out, out],
-        env: { ...process.env, M59_STOP_FILE: file + '.stop', M59_RESULT_FILE: file + '.end', M59_ONLY_AGENTS: agents.join(','), ...(this.controlUrl ? { M59_CONTROL_URL: this.controlUrl } : {}) } });
+        env: { ...process.env, M59_STOP_FILE: file + '.stop', M59_RESULT_FILE: file + '.end', M59_ONLY_AGENTS: [...mine.keys()].join(','), ...(this.controlUrl ? { M59_CONTROL_URL: this.controlUrl } : {}) } });
     } finally { closeSync(out); }
     rec.pid = child.pid; this.#children.set(rec.run, child); this.#save(rec);
     const gone = () => { if (this.#children.delete(rec.run)) this.#view(readJson(file + '.json') ?? rec); };
