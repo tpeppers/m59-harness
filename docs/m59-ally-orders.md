@@ -101,3 +101,6 @@ The gateway can turn a bot's safety on (`safety_on`). It still cannot turn one o
 `m59-tactical-job-test.mjs` (the journey's guard). All offline. Run for real on 2026-12-26: two keeper-driven
 bots on a throwaway Meridian server went, followed, attacked all, took all, travelled to the next room and back,
 rested and stood down on the Mideval Counterstrike lab (`protocol/lab-ally-orders.mjs` there). `cast` was not in that run.
+On 2026-12-27 (`protocol/lab-ally-full.mjs` there): a script that asked for the bot every three seconds was refused for 36 s
+and had it back afterwards; an errand with goods refused; a bot resting before a journey set out 1.3 s after it was called;
+`bring` handed over exactly the number asked for; scripts ran dry, ran, and stopped; a player was asked and never moved.

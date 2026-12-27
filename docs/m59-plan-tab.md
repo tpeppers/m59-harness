@@ -296,6 +296,10 @@ A value left at the script's default is not sent, so the script receives its def
 A **protocol-1 client** (built before `70a2b8dc`) is still answered in protocol 1: six arguments, the new
 types as text boxes, typed values still checked against the real type by the desk. The other way round, a new client facing a desk from before 2026-10-21 (prod until the next deploy) gets no answer to protocol 2 and drops to protocol 1 within about three seconds, so the tab works there, without the pickers.
 
+From protocol 4 (2026-12-27) a form can also be tried first: the same row with `_dry=true` runs the script dry with
+the form's own values. Each run is its own process (`m59-script-runs.mjs`) with a log the client can show, and `fs.stop`
+ends it: the script puts down what it holds, then exits. A run touches only the bots the person may lead.
+
 ## The lock
 
 "Relinquish control to Keeper" takes the proxy's **control gate** (`tools/m59-proxy-gate.mjs`)
