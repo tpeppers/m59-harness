@@ -6,8 +6,9 @@ import http from 'node:http';
 import net from 'node:net';
 import process from 'node:process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { RTS_NATIVE_VERSION, RTS_SCHEMA, buildRtsSnapshot, toNativeSnapshot } from './m59-rts-contract.mjs';
 import {
   RTS_V8_NATIVE_VERSION, RTS_V8_SCHEMA, buildRtsSnapshotV8, toNativeSnapshotV8,
@@ -23,7 +24,9 @@ import {
 import { rtsCastArityOk } from './m59-rts-safety.mjs';
 import { perf } from './m59-perf.mjs';
 import { callerHeaders } from './m59-caller.mjs';
-import { ALLY_ORDERS_SCHEMA, AllyOrders, ORDER_KINDS, allyRoster } from './m59-ally-orders.mjs';
+import { ALLY_ORDERS_SCHEMA, AllyOrders, ORDER_KINDS, allyRoster, checkOrder } from './m59-ally-orders.mjs';
+import { journeyProgress, placesOf, safeSpotsOf } from './m59-ally-data.mjs';
+import { ScriptRuns } from './m59-script-runs.mjs';
 import { hazardReason } from './m59-map.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -179,6 +182,7 @@ export class BrokerReader {
       mode: this.fastPathEnabled ? 'probing' : 'legacy-disabled',
       reason: this.fastPathEnabled ? null : 'disabled by configuration',
     };
+    this.leases = new Map(); this.ordersToken = null;
     this.fleetCache = null;
     this.healthCache = null;
     this.equipmentCache = new Map();
@@ -241,6 +245,76 @@ export class BrokerReader {
     return value;
   }
 
+  // ---------------------------------------------------------------- what the ally pages read
+  /** The aggregate with the people who take orders or share something in it. Reading it also says "somebody is
+   * still there" to the order book, so only the ally roster and running ally orders ask for it. */
+  async allyState(agents) {
+    const key = 'people:' + [...agents].sort().join(',');
+    if (this.aggregatePending.has(key)) return this.aggregatePending.get(key);
+    const pending = this.readAggregateState(agents, { people: true });
+    this.aggregatePending.set(key, pending);
+    try { return await pending; } finally { if (this.aggregatePending.get(key) === pending) this.aggregatePending.delete(key); }
+  }
+
+  /** One ally's sheet. No game packet is sent for it (broker GET /rts/v1/ally-detail). */
+  async allyDetail(agent) {
+    const url = new URL('/rts/v1/ally-detail', this.url); url.searchParams.set('agent', agent);
+    let r; try { r = await this.fetch(url, { cache: 'no-store', headers: this.readToken ? { authorization: `Bearer ${this.readToken}` } : {}, signal: AbortSignal.timeout(3000) }); }
+    catch { throw coded(503, 'no-link', 'no word from the harness'); }
+    const v = await r.json().catch(() => null);
+    if (!r.ok) throw coded(r.status, v?.code ?? 'no-link', v?.error ?? `the harness answered ${r.status}`);
+    const mine = !this.allowedAgents.size || this.allowedAgents.has(agent);
+    if (!mine && !(v.driver === 'person' && v.shared && (agent.startsWith('p-') || Object.values(v.shared).some(Boolean)))) throw coded(403, 'not-yours', 'that is not one of your bots');
+    return v;
+  }
+
+  /** Is the harness there? Asked fresh each time, and never waited for longer than 1.5 s. */
+  async link() {
+    try {
+      const r = await this.fetch(new URL('/health', this.url), { cache: 'no-store', signal: AbortSignal.timeout(1300) });
+      const h = await r.json();
+      if (!r.ok || !Number.isInteger(h?.pid)) throw new Error('the harness is not well');
+      if (h.fleet !== this.expectedFleet) throw new Error('another fleet answers there now');
+      return { state: 'up', broker_pid: h.pid, fleet: h.fleet, at: this.now() };
+    } catch (error) { throw coded(503, 'no-link', /timeout|abort/i.test(`${error?.name} ${error?.message}`) ? 'no answer from the harness' : /fetch failed/i.test(error?.message ?? '') ? 'the harness is not running' : String(error?.message ?? error).slice(0, 160)); }
+  }
+
+  /** The order book of people in the broker. Its password is in a file only this user can read, named by /health. */
+  async personOrders(call, body, timeout = 5000) {
+    const token = async fresh => {
+      if (this.ordersToken && !fresh) return this.ordersToken;
+      const file = (await this.health(fresh ? 0 : 5000)).person_orders?.token_file;
+      if (!file) throw coded(409, 'off', 'orders to people are switched off');
+      try { return this.ordersToken = readFileSync(file, 'utf8').trim(); } catch { throw coded(409, 'off', 'orders to people are switched off'); }
+    };
+    for (let again = false; ; again = true) {
+      const key = await token(again);
+      let r; try { r = await this.fetch(new URL(`/orders/v1/${call}`, this.url), { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) }); }
+      catch { throw coded(503, 'no-link', 'no word from the harness'); }
+      const v = await r.json().catch(() => null);
+      if (r.status === 401 && !again) continue;
+      if (!r.ok) throw coded(r.status === 401 ? 503 : r.status, v?.code ?? 'failed', v?.error ?? `the harness answered ${r.status}`);
+      return v;
+    }
+  }
+
+  // WHOSE LEASES THESE ARE. A script started here takes the caller's own bots back to their keepers first, and
+  // somebody else's lease refuses it, so the gateway remembers the ones that went through it.
+  noteLease(action, result, token) {
+    const key = result?.lease_token ?? token;
+    if (!key) return;
+    const rows = Array.isArray(result?.agents) ? result.agents.filter(r => r?.granted !== false).map(({ agent, character }) => ({ agent, character })) : [];
+    if (action === 'release' || !rows.length) this.leases.delete(key);
+    else this.leases.set(key, { rows, until: this.now() + 30_000 });
+  }
+  leasedHere(agent) { for (const [k, l] of this.leases) if (l.until < this.now()) this.leases.delete(k); else if (l.rows.some(r => r.agent === agent)) return true; return false; }
+  async handBack(agents) {
+    for (const [token, l] of [...this.leases]) if (l.rows.some(r => agents.includes(r.agent))) {
+      await this.order('commander_lease', { action: 'release', fleet: this.expectedFleet, broker_pid: (await this.health()).pid, server_host: this.controlServer.host, server_port: this.controlServer.port, agents: l.rows, lease_token: token }).catch(() => {});
+      this.leases.delete(token);
+    }
+  }
+
   async aggregateState(requestedAgents) {
     // Coalesce simultaneous display reads only. Never cache/re-date a completed
     // generation. Control validation below bypasses this pre-click work.
@@ -251,7 +325,7 @@ export class BrokerReader {
     try{return await pending;}finally{if(this.aggregatePending.get(key)===pending)this.aggregatePending.delete(key);}
   }
 
-  async readAggregateState(requestedAgents) {
+  async readAggregateState(requestedAgents, { people = false } = {}) {
     perf('broker.aggregate_requested_agents',requestedAgents.length);
     if (!this.fastPathEnabled) {
       if (this.readToken)
@@ -267,6 +341,7 @@ export class BrokerReader {
     }
     const url = new URL('/rts/v1/read', this.url);
     for (const agent of requestedAgents) url.searchParams.append('agent', agent);
+    if (people) url.searchParams.set('people', '1');
     let response;
     try {
       response = await this.fetch(url, {
@@ -431,7 +506,7 @@ export class BrokerReader {
   }
 
   async controlState(requestedAgents,
-                     { requireIdleKeeper = true, requireCommanderLease = false } = {}) {
+                     { requireIdleKeeper = true, requireCommanderLease = false, people = false } = {}) {
     try {
       if (!this.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
       const agents = [...new Set(requestedAgents.map(cleanAgent).filter(Boolean))];
@@ -443,7 +518,7 @@ export class BrokerReader {
       // Writes deliberately have no legacy fallback. The aggregate generation carries
       // both each actor's own perception and its game-server identity; an older broker
       // cannot prove either and therefore remains read-only.
-      const aggregate = await this.readAggregateState(agents);
+      const aggregate = await this.readAggregateState(agents, { people });
       if (!aggregate)
         throw orderError(503, 'RTS control requires the broker aggregate endpoint; legacy brokers are read-only');
       if (aggregate.commander?.enabled !== true)
@@ -582,6 +657,7 @@ export class BrokerReader {
   }
 }
 
+const coded = (status, code, message) => Object.assign(new Error(message), { status, code });
 function orderError(status, message) {
   const error = new Error(message);
   error.status = status;
@@ -781,7 +857,7 @@ export async function dispatchCommanderRequest(reader, action, body, { now = Dat
 
   const common = ['order_id', 'fleet', 'broker_pid', 'server_host', 'server_port'];
   const allowed = action === 'acquire'
-    ? [...common, 'generation', 'agents', 'owner', 'lease_ms', 'interrupt_own_trip']
+    ? [...common, 'generation', 'agents', 'owner', 'lease_ms', 'interrupt_own_trip', 'pause_scripts']
     : action === 'heartbeat'
       ? [...common, 'agents', 'lease_token', 'lease_ms']
       : action === 'release'
@@ -802,6 +878,8 @@ export async function dispatchCommanderRequest(reader, action, body, { now = Dat
     if (body.owner !== undefined) exactText(body.owner, 'commander owner', 80);
     if (body.interrupt_own_trip !== undefined && typeof body.interrupt_own_trip !== 'boolean')
       throw orderError(400, 'interrupt_own_trip must be a JSON boolean');
+    if (body.pause_scripts !== undefined && typeof body.pause_scripts !== 'boolean')
+      throw orderError(400, 'pause_scripts must be a JSON boolean');
     if (body.lease_ms !== undefined &&
         (!exactInteger(body.lease_ms) || body.lease_ms < 5000 || body.lease_ms > 30000))
       throw orderError(400, 'commander lease_ms must be a numeric integer from 5000 to 30000');
@@ -836,7 +914,9 @@ export async function dispatchCommanderRequest(reader, action, body, { now = Dat
     ...(body.lease_token === undefined ? {} : { lease_token: body.lease_token }),
     ...(body.lease_ms === undefined ? {} : { lease_ms: body.lease_ms }),
     ...(body.interrupt_own_trip === true ? { interrupt_own_trip: true } : {}),
+    ...(body.pause_scripts === true ? { pause_scripts: true } : {}),
   });
+  if (action !== 'status') reader.noteLease?.(action, result, body.lease_token);
   return {
     schema: RTS_SCHEMA,
     accepted: true,
@@ -1398,7 +1478,8 @@ export function createAllyOrders(reader, { sceneStore = null, map = null, now = 
   const floors = new WeakMap();
   return new AllyOrders({
     fleet: reader.expectedFleet, server: reader.controlServer,
-    read: agents => reader.controlState(agents, { requireIdleKeeper: false }),
+    read: agents => reader.controlState(agents, { requireIdleKeeper: false, people: true }),
+    progress: (here, name, to, crossed) => journeyProgress(map, { here, name, to, crossed }),
     call: (tool, args) => reader.order(tool, args),
     walkable: (room, col, row) => {
       const scene = sceneStore?.get(room);
@@ -1427,9 +1508,29 @@ function allyAgents(reader, value) {
 export async function dispatchAllyRequest(reader, allies, operation, body) {
   if (!reader.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
   const id = orderId(body);
+  // A bridge player's report: what the game showed him, for the order book and for those he shares with.
+  if (operation === 'me') {
+    assertExactKeys(body, ['order_id', 'me', 'leaving', 'agent'], 'player report');
+    return reader.personOrders('me', body.leaving === true ? { leaving: true, agent: body.agent } : { me: body.me });
+  }
   if (operation === 'orders') {
-    assertExactKeys(body, ['order_id', 'broker_pid', 'agents', 'order', 'lease_token', 'mode'], 'ally order');
+    assertExactKeys(body, ['order_id', 'broker_pid', 'agents', 'order', 'lease_token', 'mode', 'from'], 'ally order');
     const agents = allyAgents(reader, body.agents ?? null);
+    // PEOPLE ARE ASKED, BOTS ARE DRIVEN. One call is one or the other, so that an answer means one thing.
+    const people = await peopleAmong(reader, agents);
+    if (people.size && people.size < agents.length) throw coded(400, 'mixed', 'bots and people take separate orders; send two');
+    if (people.size) {
+      if (body.mode !== undefined && !['replace', 'queue'].includes(body.mode)) throw coded(400, 'bad-order', 'mode is replace or queue');
+      const order = checkOrder(body.order), done = [], refused = [];
+      for (const agent of agents) {
+        try {
+          if (body.mode === 'queue' && people.get(agent).order) throw coded(409, 'queue-full', 'a person takes one order at a time');
+          done.push((await reader.personOrders('ask', { id, agent, order, from: body.from ?? null })).order);
+        } catch (error) { refused.push({ agent, code: error.code ?? 'failed', error: error.message, status: error.status }); }
+      }
+      if (!done.length) throw coded(refused[0].status ?? 409, refused[0].code, refused[0].error);
+      return { schema: ALLY_ORDERS_SCHEMA, order_id: id, orders: done, asked: done.map(o => o.agent), ...(refused.length ? { refused: refused.map(({ status, ...r }) => r) } : {}) };
+    }
     const lease = opaqueCapability(body.lease_token, 'lease_token');
     // Refused here, with a reason, rather than a tick later: wrong roster, server, or no lease.
     const state = await reader.controlState(agents, { requireIdleKeeper: false, requireCommanderLease: true });
@@ -1443,6 +1544,31 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
              ...allies.focus({ lease_token: opaqueCapability(body.lease_token, 'lease_token'), target: body.target }) };
   }
   throw orderError(404, 'unknown ally operation');
+}
+
+/** Which of these are people, by the harness's word. A bot's name costs no extra read. */
+async function peopleAmong(reader, agents) {
+  const odd = agents.filter(a => !reader.allowedAgents.has(a));
+  const world = await reader.allyState([...reader.allowedAgents]).catch(error => { if (odd.length) throw error; return null; });
+  const all = new Map((world?.people ?? []).map(p => [p.agent, p]));
+  for (const a of agents) if (!all.has(a) && world?.control?.[a]?.holder === 'person') all.set(a, { agent: a });
+  return new Map(agents.filter(a => all.has(a)).map(a => [a, all.get(a)]));
+}
+
+/** FleetScripts on the bots this gateway was given, by the plan desk's own list (m59-script-runs.mjs). */
+export function createScriptRuns(reader, { harness = fileURLToPath(new URL('..', import.meta.url)), substrate = join(harness, 'substrate'), log = line => console.error(line), ...more } = {}) {
+  let rows = [];
+  const runs = new ScriptRuns({ fleet: reader.expectedFleet, substrate, harness, controlUrl: reader.url.href, log, agents: () => rows,
+    state: async agents => {
+      const world = await reader.allyState([...reader.allowedAgents]);
+      return Object.fromEntries(agents.map(a => { const c = world.control?.[a] ?? {}; return [a, { person: c.holder === 'person', led: c.lease_state === 'active' && !reader.leasedHere(a) ? c.owner ?? 'somebody else' : null }]; }));
+    },
+    handBack: agents => reader.handBack(agents), ...more });
+  return { runs, async ready() {
+    const world = await reader.aggregateState([...reader.allowedAgents]);
+    rows = [...reader.allowedAgents].map(agent => ({ agent, character: world?.fleet?.fleet?.find(r => r?.agent === agent)?.character ?? null }));
+    return runs;
+  } };
 }
 
 export class OrderDedupe {
@@ -1477,6 +1603,15 @@ export class OrderDedupe {
 
 function writeSse(res, event, value) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`);
+}
+
+const ALLY_READS = /^\/v1\/(link|allies|ally\/detail|safe-spots|places|scripts(\/(item|runs))?)$/;
+const codeFor = status => ({ 400: 'bad-request', 401: 'forbidden', 403: 'not-yours', 404: 'unknown', 409: 'busy', 413: 'bad-request', 415: 'bad-request' })[status] ?? 'no-link';
+async function dispatchScriptRequest(scripts, operation, body) {
+  if (!scripts) throw coded(409, 'off', 'this gateway carries no orders');
+  assertExactKeys(body, operation === 'run' ? ['order_id', 'id', 'args', 'dry'] : ['order_id', 'run'], `script ${operation}`);
+  const runs = await scripts.ready();
+  return operation === 'run' ? runs.run({ id: body.id, args: body.args ?? {}, dry: body.dry ?? false }) : runs.stop({ run: body.run });
 }
 
 function nativeFrame(snapshot, serializer = toNativeSnapshot) {
@@ -1787,7 +1922,7 @@ export class RealtimeHub {
 
 export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sceneStore = null,
                                       atlasGeneration = null, boundSceneStore = null,
-                                      orderDedupe = null, map = null, allies = null }) {
+                                      orderDedupe = null, map = null, allies = null, scripts = null }) {
   if (boundSceneStore && !atlasGeneration)
     throw new Error('bound scene store requires the exact advertised atlas generation');
   if (boundSceneStore && boundSceneStore.generation !== atlasGeneration)
@@ -1805,6 +1940,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
   });
   orderDedupe ||= new OrderDedupe();
   allies ||= reader.ordersEnabled ? createAllyOrders(reader, { sceneStore, map }) : null;
+  scripts ||= reader.ordersEnabled ? createScriptRuns(reader) : null;
   const allyTimer = allies ? setInterval(() => { if (allies.active) allies.tick(); }, ALLY_TICK_MS) : null;
   allyTimer?.unref?.();
   const server = http.createServer(async (req, res) => {
@@ -1812,8 +1948,9 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
     const url = new URL(req.url, 'http://127.0.0.1');
     const commanderRoute = /^\/v1\/commander\/(acquire|heartbeat|release|status)$/.exec(url.pathname);
     const commerceRoute = /^\/v1\/commerce\/(status|catalog|prepare|commit)$/.exec(url.pathname);
-    const allyRoute = /^\/v1\/ally\/(orders|focus)$/.exec(url.pathname);
-    const controlRoute = url.pathname === '/v1/orders' || commanderRoute || commerceRoute || allyRoute;
+    const allyRoute = /^\/v1\/ally\/(orders|focus|me)$/.exec(url.pathname);
+    const scriptRoute = /^\/v1\/scripts\/(run|stop)$/.exec(url.pathname);
+    const controlRoute = url.pathname === '/v1/orders' || commanderRoute || commerceRoute || allyRoute || scriptRoute;
     if (req.method === 'POST' && controlRoute) {
       try {
         if (!reader.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
@@ -1825,20 +1962,21 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
           throw orderError(415, 'control requests require application/json');
         if (!authorizedBearer(req, reader.controlToken))
           throw orderError(401, 'RTS control bearer token required');
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, allyRoute?.[1] === 'me' ? 256 * 1024 : undefined);
         const id = orderId(body);
         const operation = commanderRoute ? `commander.${commanderRoute[1]}`
           : commerceRoute ? `commerce.${commerceRoute[1]}`
-            : allyRoute ? `ally.${allyRoute[1]}` : `orders.${body?.type || 'unknown'}`;
+            : allyRoute ? `ally.${allyRoute[1]}` : scriptRoute ? `scripts.${scriptRoute[1]}` : `orders.${body?.type || 'unknown'}`;
         const result = await orderDedupe.execute(id, { operation, body }, () =>
           commanderRoute ? dispatchCommanderRequest(reader, commanderRoute[1], body)
             : commerceRoute ? dispatchCommerceRequest(reader, commerceRoute[1], body)
               : allyRoute ? dispatchAllyRequest(reader, allies, allyRoute[1], body)
+              : scriptRoute ? dispatchScriptRequest(scripts, scriptRoute[1], body)
               : dispatchControlOrder(reader, body, { sceneStore }));
         const status = url.pathname === '/v1/orders' || allyRoute?.[1] === 'orders' || commerceRoute?.[1] === 'commit' ? 202 : 200;
         return sendJson(res, status, result);
       } catch (error) {
-        return sendJson(res, error.status || 503, { error: error.message, ...(allyRoute && error.code ? { code: error.code } : {}), schema: RTS_SCHEMA });
+        return sendJson(res, error.status || 503, { error: error.message, ...((allyRoute || scriptRoute) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
       }
     }
     if (controlRoute) return sendJson(res, 405, { error: 'control endpoints require POST', schema: RTS_SCHEMA });
@@ -1891,14 +2029,33 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
       if (url.pathname === '/v1/allies') {
         const asked = [...url.searchParams.getAll('agent'), ...(url.searchParams.get('agents') || '').split(',')].filter(Boolean);
         const agents = asked.length || reader.allowedAgents.size ? allyAgents(reader, asked.length ? asked : undefined) : [];
-        const world = await reader.aggregateState(agents);
+        const world = await reader.allyState(agents);
         if (!world) throw orderError(503, 'the ally roster needs the broker aggregate endpoint');
         const people = new Set(Object.keys(world.native_clients?.clients ?? {}));
         return sendJson(res, 200, { schema: ALLY_ORDERS_SCHEMA, broker_pid: world.health?.pid ?? null, observed_at: world.observed_at ?? null,
           // What /v1/commander/acquire wants back, so a client needs no second place to learn it.
           binding: { fleet: reader.expectedFleet, broker_pid: world.health?.pid ?? null,
             server_host: reader.controlServer?.host ?? null, server_port: reader.controlServer?.port ?? null },
-          orders: reader.ordersEnabled, allies: allyRoster(world, allies, { people }) });
+          orders: reader.ordersEnabled, allies: allyRoster(asked.length ? { ...world, people: (world.people ?? []).filter(p => asked.includes(p.agent)) } : world, allies, { people }) });
+      }
+      if (url.pathname === '/v1/link') return sendJson(res, 200, await reader.link());
+      if (url.pathname === '/v1/ally/detail') {
+        const agent = cleanAgent(url.searchParams.get('agent'));
+        if (!agent) throw coded(400, 'bad-request', 'name one ally: ?agent=');
+        return sendJson(res, 200, await reader.allyDetail(agent));
+      }
+      if (url.pathname === '/v1/safe-spots' || url.pathname === '/v1/places') {
+        if (!map) throw coded(503, 'off', 'this gateway has no map');
+        const number = (name, min = 1) => { const v = url.searchParams.get(name); if (v === null || v === '') return null; if (!/^\d{1,10}$/.test(v) || Number(v) < min) throw coded(400, 'bad-request', `${name} is a whole number`); return Number(v); };
+        if (url.pathname === '/v1/places') return sendJson(res, 200, placesOf(map, { q: (url.searchParams.get('q') ?? '').slice(0, 80), from: number('from'), limit: number('limit') ?? 1000 }));
+        const room = number('room'), resource = number('room_resource'), security = number('room_security', 0);
+        if (room === null && resource === null) throw coded(400, 'bad-request', 'name a room: ?room= or ?room_resource=&room_security=');
+        return sendJson(res, 200, safeSpotsOf(map, { room, resource, security }));
+      }
+      if (/^\/v1\/scripts(\/(item|runs))?$/.test(url.pathname)) {
+        if (!scripts) throw coded(409, 'off', 'this gateway carries no orders');
+        const runs = await scripts.ready();
+        return sendJson(res, 200, url.pathname === '/v1/scripts' ? await runs.list() : url.pathname.endsWith('/runs') ? runs.runs() : await runs.item(url.searchParams.get('id')));
       }
       if (url.pathname === '/v1/contract') {
         if (reader.ordersEnabled) {
@@ -1927,7 +2084,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
                                         'commerce-cached-status', 'commerce-on-demand-catalog',
                                         'commerce-prepare-commit',
                                         'exact-two-sided-player-trade',
-                                        'ally-standing-orders'] : [])],
+                                        'ally-standing-orders', 'ally-detail', 'ally-scripts', 'orders-to-people'] : [])],
           writes,
           pvp: false,
           action_catalogue: {
@@ -1946,6 +2103,8 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
             commerce: '/v1/commerce/{status,catalog,prepare,commit}',
             ally: '/v1/ally/{orders,focus}',
             allies: 'GET /v1/allies',
+            ally_reads: ['/v1/ally/detail?agent=', '/v1/safe-spots?room=', '/v1/places?q=&from=', '/v1/link'],
+            scripts: ['GET /v1/scripts', 'GET /v1/scripts/item?id=', 'GET /v1/scripts/runs', 'POST /v1/scripts/run', 'POST /v1/scripts/stop'],
             ally_order_kinds: ORDER_KINDS,
             bearer_required: true,
             browser_origins: false,
@@ -2126,7 +2285,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
       }
       return sendJson(res, 404, { error: 'not found' });
     } catch (error) {
-      return sendJson(res, error.status || 503, { error: error.message, schema: RTS_SCHEMA });
+      return sendJson(res, error.status || 503, { error: error.message, ...(ALLY_READS.test(url.pathname) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
     }
   });
   server.on('close', () => { if (allyTimer) clearInterval(allyTimer); hub.close(); });

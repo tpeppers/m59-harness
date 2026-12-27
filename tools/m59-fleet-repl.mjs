@@ -25,6 +25,7 @@
 // contract m59-restore and the DUM planner both keep, and the right default habit when the
 // thing on the other end is twenty-one live characters on a shared server.
 import { createInterface } from 'node:readline';
+import { existsSync, writeFileSync } from 'node:fs';
 import { fleetScript, formatGuarantees } from './m59-fleetscript.mjs';
 import { loadFleetScripts, runNamed, applyDefaults, checkParams, asAgents,
          auditUnsafe, formatUnsafeAudit,
@@ -90,6 +91,16 @@ rl.prompt();
 //
 // So lines are queued and drained in order, and `close` awaits the queue before exiting.
 let chain = Promise.resolve();
+// HOW A RUN IS STOPPED AND WHAT IT CAME TO, for whoever started it with no terminal (m59-script-runs.mjs). A
+// detached Windows process cannot be sent an interrupt, so a file is the interrupt: the runner's own handler
+// then frees every body, as it does for Ctrl-C.
+const STOP = process.env.M59_STOP_FILE, RESULT = process.env.M59_RESULT_FILE;
+const resulted = r => { if (RESULT) try { writeFileSync(RESULT, JSON.stringify({ ok: r.ok !== false, why: r.why ?? null, at: Date.now() })); } catch { /* the log still says it */ } };
+if (STOP) setInterval(() => {
+  if (!existsSync(STOP)) return;
+  resulted({ ok: false, why: 'stopped' });
+  if (!process.emit('SIGINT')) process.exit(130);
+}, 500).unref();
 let closing = false;
 const queue = fn => { chain = chain.then(fn, fn); return chain; };
 
@@ -131,6 +142,7 @@ rl.on('line', (line) => queue(async () => {
       else {
         const params = applyDefaults(s, parseArgs(rest.slice(1)));
         const bad = checkParams(s, params);
+        resulted({ ok: !bad.length, why: bad.join('; ') || null });
         if (bad.length) say('bad parameters:\n  ' + bad.join('\n  '));
         else {
           const agents = asAgents(params.agents);
@@ -157,11 +169,12 @@ rl.on('line', (line) => queue(async () => {
       try {
         const r = await runNamed(verb, parseArgs(rest), { scripts, fleetScript, onLog: say });
         if (!r.ok && r.why) say(r.why);
+        resulted(r);
       } finally { setJobContext(null); }
     }
     else say(`unknown command "${verb}" — try: list`);
   } catch (e) {
-    say(`error: ${e.message}`);
+    say(`error: ${e.message}`); resulted({ ok: false, why: e.message });
   }
   if (!closing) rl.prompt();
 }));

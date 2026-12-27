@@ -28,7 +28,7 @@ import { readdirSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseUnsafe, UNSAFE_GUARANTEES, guaranteeText } from './m59-fleetscript.mjs';
+import { onlyAgents, parseUnsafe, UNSAFE_GUARANTEES, guaranteeText } from './m59-fleetscript.mjs';
 import { importWithAutoRestore } from './m59-substrate-archive.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -278,6 +278,7 @@ export async function runNamed(name, params, { scripts, fleetScript, onLog = con
 
   let agents = asAgents(withDefaults.agents);
   if (!agents.length) return { ok: false, why: 'no agents' };
+  const only = onlyAgents();
   // A SCRIPT MAY NARROW (OR EXPAND) ITS OWN AGENT LIST BEFORE THE RUNNER TOUCHES ANYBODY.
   // `fleetScript` takes the run lock and marks `busy` on every agent it is handed, before any
   // step runs -- so a step that skips a piloted character has already locked it and marked it
@@ -292,6 +293,9 @@ export async function runNamed(name, params, { scripts, fleetScript, onLog = con
     agents = asAgents(r?.agents ?? []);
     if (!agents.length) return { ok: false, why: 'no agents left after resolving' + (r?.skipped?.length ? ` (${r.skipped.length} skipped)` : '') };
   }
+
+  const outside = only && agents.find(a => !only.has(a));
+  if (outside) return { ok: false, why: `${outside} is not one of the bots this run was given` };
 
   let telemetryCode = null;
   try { if (script.file) telemetryCode = createHash('sha256').update(readFileSync(script.file)).digest('hex'); } catch { /* identity unavailable */ }

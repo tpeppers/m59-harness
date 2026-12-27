@@ -32,7 +32,7 @@ import { parseArgs } from '../m59-plan-desk.mjs';
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const readJson = f => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
-const fsId = n => `fs.${String(n).toLowerCase().replace(/[^a-z0-9._-]+/g, '-')}`.slice(0, 90);
+export const fsId = n => `fs.${String(n).toLowerCase().replace(/[^a-z0-9._-]+/g, '-')}`.slice(0, 90);
 
 export function runningScripts(substrate, fleet) {
   const out = new Map();   // script name -> [what]
@@ -133,7 +133,7 @@ export function launch(root, fleet, line, substrate, tag) {
   return { pid: child.pid, log };
 }
 
-async function scriptsOf(substrate, harness) {
+export async function scriptsOf(substrate, harness) {
   const local = join(substrate, 'fleetscripts');
   const pub = join(dirname(substrate), 'tools', 'fleetscripts');
   const { scripts } = await loadFleetScripts({ dirs: [['public', existsSync(pub) ? pub : join(harness, 'tools', 'fleetscripts')],

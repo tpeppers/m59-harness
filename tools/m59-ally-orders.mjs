@@ -25,7 +25,7 @@ import { exitTakenFrom } from './m59-follow.mjs';
 
 export const ALLY_ORDERS_SCHEMA = 'm59-ally-orders/1';
 export const ORDER_KINDS = Object.freeze([
-  'go', 'hold', 'follow', 'assist', 'attack', 'attack_all', 'take', 'take_all', 'cast', 'rest', 'stand_down',
+  'go', 'hold', 'follow', 'assist', 'attack', 'attack_all', 'take', 'take_all', 'cast', 'rest', 'bring', 'stand_down',
 ]);
 export const LIVE_STATES = Object.freeze(['queued', 'accepted', 'doing', 'stuck']);
 export const MAX_QUEUE = 8;
@@ -37,7 +37,10 @@ const BUSY_MS = 12_000;          // how long to wait for the body to come free
 const NONE_LEFT_MS = 5_000;      // "all of those" is done when none was seen for this long
 const LOST_SIGHT_MS = 3_000;
 const FOLLOW_NEAR = 2, FOLLOW_FAR = 4;
-const LIMIT_MS = { go: 45 * 60_000, attack: 3 * 60_000, take: 2 * 60_000, cast: 60_000 };
+const LIMIT_MS = { go: 45 * 60_000, attack: 3 * 60_000, take: 2 * 60_000, cast: 60_000, bring: 45 * 60_000 };
+const OFFER_MS = 60_000;         // how long an offer stays open for the player to take
+const TRADE_SHOWS_MS = 4_000;    // a new offer is on the table by then
+const GIVE_NEAR = 3;
 const CIRCLING_MS = 12_000;      // moving, but no nearer the spot for this long
 const CLAIM_MS = 6_000;          // renewed every tick while a bot is still fetching the item
 const CLOSE_ENOUGH = 3;          // squares: near enough when the spot itself cannot be reached
@@ -86,12 +89,13 @@ const SHAPES = {
   take_all: [['name'], []],
   cast: [['room', 'spell'], ['target_id']],
   rest: [[], []],
+  bring: [['item', 'leader'], ['amount']],
   stand_down: [[], []],
 };
 const FIELD = {
   room: v => whole(v), col: v => whole(v, 1, 4096), row: v => whole(v, 1, 4096),
   target_id: v => whole(v, 1, 0xffffffff), leader: v => words(v), name: v => words(v),
-  target_name: v => words(v), spell: v => words(v, 120),
+  target_name: v => words(v), spell: v => words(v, 120), item: v => words(v), amount: v => whole(v, 1, 100_000),
 };
 
 export function checkOrder(order) {
@@ -134,6 +138,7 @@ export class AllyOrders {
    * io.walkable(room,col,row)-> boolean; unknown rooms answer true and the broker decides
    * io.exits(room)           -> {exits, rows, cols} from the static map, for "which door did he take"
    * io.hazard(room)          -> a reason never to go there, or null
+   * io.progress(here, name, to, crossed) -> how far a traveller is, for the client's line (optional)
    */
   constructor(io, { now = Date.now, log = () => {} } = {}) {
     this.io = io; this.now = now; this.log = log;
@@ -209,7 +214,7 @@ export class AllyOrders {
   /** End the current order and leave its running step to be stopped before anything else starts. */
   retire(b, state, detail) {
     const rec = b.current;
-    if (rec.step?.token) b.stopping = { token: rec.step.token, lease: rec.lease, since: this.now(), asked: false };
+    if (rec.step?.token) b.stopping = { give: rec.step.what === 'give' ? rec.order.item : null, token: rec.step.token, lease: rec.lease, since: this.now(), asked: false };
     b.current = null; this.end(b, rec, state, detail);
   }
   finish(b, state, detail) {
@@ -224,7 +229,8 @@ export class AllyOrders {
   view(rec) {
     return { order_id: rec.id, agent: rec.agent, kind: rec.kind, state: rec.state, detail: rec.detail,
              since: rec.at, changed_at: rec.changed_at, ...(rec.count ? { count: rec.count } : {}),
-             ...(rec.order.name ? { name: rec.order.name } : {}), ...(rec.order.leader ? { leader: rec.order.leader } : {}),
+             ...(rec.order.name ?? rec.order.item ? { name: rec.order.name ?? rec.order.item } : {}), ...(rec.order.amount ? { amount: rec.order.amount } : {}),
+             ...(rec.progress && LIVE_STATES.includes(rec.state) ? { progress: rec.progress } : {}), ...(rec.order.leader ? { leader: rec.order.leader } : {}),
              ...(rec.order.room ? { room: rec.order.room } : {}) };
   }
   /** What a client may show. No lease or control token is ever in it. */
@@ -272,7 +278,9 @@ export class AllyOrders {
     if (b.stopping) {
       if (!b.stopping.asked) {
         b.stopping.asked = true;
-        await this.io.call('cancel_action', { agent, control_token: b.stopping.token, lease_token: b.stopping.lease,
+        if (b.stopping.give) await this.io.call('commander_give', { agent, action: 'cancel', item: b.stopping.give, lease_token: b.stopping.lease,
+          server_host: this.io.server.host, server_port: this.io.server.port }).catch(() => null);
+        else await this.io.call('cancel_action', { agent, control_token: b.stopping.token, lease_token: b.stopping.lease,
           server_host: this.io.server.host, server_port: this.io.server.port }).catch(() => null);
         b.stopping.at = this.now();
         return;
@@ -291,6 +299,7 @@ export class AllyOrders {
     if (!s) { if (t - rec.seen_at > STALL_MS) this.set(rec, 'stuck', 'cannot see where they are'); return; }
     rec.seen_at = t;
     if (!rec.pos || rec.pos.room !== s.room || apart(rec.pos, s.me) > 0) { rec.pos = { ...s.me, room: s.room }; rec.moved_at = t; }
+    if (rec.room !== s.room) { if (rec.room !== undefined && rec.going) rec.crossed = (rec.crossed ?? 0) + 1; rec.room = s.room; if (rec.going) this.way(rec, s, rec.going); }
     if (rec.dropStep) { rec.dropStep = false; if (await this.stopStep(b, rec)) return; }
     const limit = LIMIT_MS[rec.kind];
     if (limit && t - rec.at > limit) return this.finish(b, 'failed', 'it took too long');
@@ -300,7 +309,7 @@ export class AllyOrders {
   // ---------------------------------------------------------------- steps
   async stopStep(b, rec) {
     if (!rec.step) return false;
-    b.stopping = { token: rec.step.token, lease: rec.lease, since: this.now(), asked: false };
+    b.stopping = { give: rec.step.what === 'give' ? rec.order.item : null, token: rec.step.token, lease: rec.lease, since: this.now(), asked: false };
     rec.step = null;
     return true;
   }
@@ -359,12 +368,22 @@ export class AllyOrders {
     return t - Math.max(st.at, rec.moved_at ?? 0) > STALL_MS ? 'stalled' : null;
   }
 
+  /** What a client shows of a journey. `going` stays until they arrive. */
+  way(rec, s, room) {
+    if (room === null || room === s.room) { rec.going = null; rec.progress = null; rec.crossed = 0; return ''; }
+    rec.going = room;
+    rec.progress = this.io.progress?.(s.room, s.look.room.name ?? null, room, rec.crossed ?? 0) ?? null;
+    const p = rec.progress;
+    return p?.left > 0 ? ` (${p.left} ${p.left === 1 ? 'room' : 'rooms'} to go)` : '';
+  }
+
   /** Get to another room. Returns true when already there. */
   async toRoom(b, rec, s, world, room, name) {
+    const far = this.way(rec, s, room);
     if (s.room === room) { if (rec.step?.what === 'travel') rec.step = null; return true; }
     if (rec.step?.what === 'travel') {
       const st = await this.tacticalState(rec);
-      if (st.state === 'running') { this.set(rec, 'doing', `on the way, in ${s.look.room.name ?? s.room}`); return false; }
+      if (st.state === 'running') { this.set(rec, 'doing', `on the way, in ${s.look.room.name ?? s.room}${far}`); return false; }
       rec.step = null; rec.refusal = st.reason ?? `the journey ${st.state}`; rec.tries++;
     }
     if (rec.step) { await this.stopStep(b, rec); return false; }
@@ -417,7 +436,7 @@ export class AllyOrders {
     if (same(s.character, o.leader)) return this.finish(b, 'failed', 'they cannot follow themselves');
     const leader = this.leaderIn(rec, s);
     if (leader && sq(leader)) {
-      rec.lead = { ...sq(leader), room: s.room, at: t };
+      rec.lead = { ...sq(leader), room: s.room, at: t }; this.way(rec, s, null);
       if (rec.step?.what === 'travel') { await this.stopStep(b, rec); return; }
       const gap = apart(s.me, rec.lead), over = this.walkOver(rec, s, 0);
       if (over === 'stalled' || over === 'circling') { rec.tries++; rec.waitUntil = t + 2_000 * Math.min(rec.tries, 5); await this.stopStep(b, rec); return; }
@@ -436,7 +455,7 @@ export class AllyOrders {
     }
     // Out of sight. A fleet character's room is known; anybody else took the nearest door.
     const known = list(world.fleet?.fleet).find(r => same(r?.character, o.leader));
-    const room = Number(known?.room_num) || null;
+    const room = Number(known?.room_num) || Number(list(world.people).find(p => same(p?.character, o.leader))?.room?.num) || null;
     if (room && room !== s.room) { rec.lost = null; return void await this.chase(b, rec, s, world, room); }
     if (rec.step?.what === 'travel') return void await this.chase(b, rec, s, world, rec.step.target.destination_room);
     if (!rec.lead) { this.set(rec, 'stuck', `cannot see ${o.leader}`); return; }
@@ -624,6 +643,52 @@ export class AllyOrders {
     return text ? `their safety stopped it: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}` : null;
   }
 
+  // BRING ME THAT. They come as for `follow`, then put exactly that in a trade window: the player takes it, as
+  // from any person. "You have it" is said when it left their pack, never because the window closed.
+  async do_bring(b, rec, s, world) {
+    const o = rec.order, t = this.now(), amount = o.amount ?? 1, st = rec.step;
+    const give = (action, more = {}) => this.io.call('commander_give', { agent: rec.agent, action, item: o.item, ...more, lease_token: rec.lease,
+      server_host: this.io.server.host, server_port: this.io.server.port });
+    if (st?.what === 'give') {
+      if (t - (st.asked ?? 0) < 900) return;
+      st.asked = t;
+      const got = await give('status').catch(error => { rec.refusal = String(error?.message || error).slice(0, 160); return null; });
+      if (!got) return;
+      if (got.held <= st.held - amount) { rec.step = null; return this.finish(b, 'done', 'you have it'); }
+      if (got.trade) st.open = true;
+      const closed = !got.trade && (st.open || t - st.at > TRADE_SHOWS_MS);
+      // The pack's own news of a trade can come a moment after the window has closed.
+      if (closed) { st.closed ??= t; if (t - st.closed > 2_000) { rec.step = null; this.finish(b, 'failed', 'you did not take it'); } return; }
+      if (t - st.at > OFFER_MS) this.finish(b, 'failed', 'you did not take it');        // retire() takes the offer back
+      return;
+    }
+    const leader = this.leaderIn(rec, s);
+    if (leader && sq(leader) && apart(s.me, sq(leader)) <= GIVE_NEAR) {
+      if (rec.step) { await this.stopStep(b, rec); return; }
+      this.way(rec, s, null);
+      const what = `offering you ${amount} ${o.item}`;
+      let got;
+      try { got = await give('offer', { to_id: leader.id, to_name: leader.name, amount }); }
+      catch (error) {
+        rec.refusal = String(error?.message || error).slice(0, 160); rec.gives = (rec.gives ?? 0) + 1;
+        if (rec.gives >= 10) return this.finish(b, 'failed', rec.refusal);
+        this.set(rec, 'doing', /busy/.test(rec.refusal) ? 'finishing what they were doing' : 'coming'); return;
+      }
+      if (got.refused === 'none') return this.finish(b, 'failed', `no longer has ${o.item}`);
+      if (got.refused === 'few') return this.finish(b, 'failed', `has only ${got.held} ${o.item}`);
+      if (got.refused === 'worn') return this.finish(b, 'failed', 'it is worn; take it off first');
+      rec.step = { what: 'give', tool: 'commander_give', token: `ally.${randomBytes(12).toString('hex')}`, at: t, held: got.held };
+      this.set(rec, 'doing', what);
+      return;
+    }
+    await this.do_follow(b, rec, s, world);
+    if (b.current !== rec) return;
+    if (rec.state === 'doing' && !rec.going) this.set(rec, 'doing', 'coming');
+    if (rec.state !== 'stuck') { rec.lostAt = null; return; }
+    rec.lostAt ??= t;
+    if (t - rec.lostAt > 30_000) this.finish(b, 'failed', 'cannot reach you');
+  }
+
   async do_rest(b, rec, s) {
     if (rec.resting) { this.set(rec, 'doing', 'resting'); return; }
     if (rec.step) { if (this.now() - rec.step.at > GRACE_MS && !s.row.busy) { rec.resting = true; rec.step = null; this.set(rec, 'doing', 'resting'); } return; }
@@ -637,15 +702,21 @@ export class AllyOrders {
 const part = v => Number.isFinite(v?.value) ? { value: v.value, max: Number.isFinite(v.max) ? v.max : null } : null;
 
 /** One row for each ally: who, where, how they are, what they are doing, and what is wrong. */
-export function allyRoster(world, orders = null, { agents = world.agents ?? [], people = new Set() } = {}) {
-  return agents.map(agent => {
+// A picture older than this says nothing about how somebody is now.
+export const OLD_VITALS_MS = 10_000;
+export function allyRoster(world, orders = null, { agents = world.agents ?? [], people = new Set(), now = Date.now() } = {}) {
+  const asked = new Map(list(world.people).map(p => [p.agent, p]));
+  const rows = agents.map(agent => {
     const look = world.looks?.[agent], row = list(world.fleet?.fleet).find(r => r?.agent === agent) ?? {};
     const control = world.control?.[agent] ?? {};
     const seen = !!look && !look.error && !!look.room?.num;
-    const v = seen ? look.vitals ?? {} : {};
+    const person = people.has(agent) || asked.has(agent) || /played by a local/i.test(control.blocked_reason ?? '');
+    const p = asked.get(agent) ?? null, at = p?.seen_at ?? world.seen_at?.[agent] ?? null, age = Number.isFinite(at) ? Math.max(0, now - at) : null;
+    // What a person did not share is not shown, and what is old is not shown as if it were now.
+    const v = person && world.people ? p?.vitals ?? {} : seen && (age === null || age <= OLD_VITALS_MS) ? look.vitals ?? {} : {};
     const health = part(v.health);
-    const o = orders?.state(agent) ?? { order: null, queued: [], recent: [] };
-    const person = people.has(agent) || /played by a local/i.test(control.blocked_reason ?? '');
+    const mine = orders?.state(agent) ?? { order: null, queued: [], recent: [] };
+    const o = p ? { order: p.order ?? null, queued: [], recent: [...list(p.recent), ...mine.recent].slice(0, 5) } : mine;
     const alerts = [];
     if (!seen) alerts.push({ kind: 'lost', text: 'no contact' });
     if (health && health.max > 0 && health.value <= 0) alerts.push({ kind: 'dead', text: 'has died' });
@@ -658,6 +729,19 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
       health, mana: part(v.mana), vigor: part(v.vigor),
       activity: typeof row.activity === 'string' ? row.activity.slice(0, 120) : null,
       command: control.lease_state ?? 'blocked', ...(control.blocked_reason ? { cannot_command: String(control.blocked_reason).slice(0, 160) } : {}),
+      seen_at: at, age_ms: age, askable: p?.askable === true, shared: person ? p?.shared ?? { pack: false, vault: false, abilities: false, vitals: false } : null,
+      paused_work: world.paused_work?.[agent] ?? null,
       order: o.order, queued: o.queued, recent: o.recent, alerts };
   });
+  // Everybody else who takes orders or shares something: a fleet character played by a person, a bridge player.
+  for (const p of list(world.people)) {
+    if (agents.includes(p.agent) || !(p.askable || Object.values(p.shared ?? {}).some(Boolean))) continue;
+    const v = p.vitals ?? {}, health = part(v.health);
+    rows.push({ agent: p.agent, character: p.character ?? null, driver: 'person', room: p.room ?? null, at: p.at ?? null, object_id: p.object_id ?? null,
+      health, mana: part(v.mana), vigor: part(v.vigor), activity: p.activity ?? null, command: 'blocked', cannot_command: 'a person plays them; they are asked',
+      seen_at: p.seen_at ?? null, age_ms: Number.isFinite(p.seen_at) ? Math.max(0, now - p.seen_at) : null, askable: p.askable === true, shared: p.shared ?? null, paused_work: null,
+      order: p.order ?? null, queued: [], recent: list(p.recent),
+      alerts: health && health.max > 0 && health.value / health.max <= LOW_HEALTH ? [{ kind: health.value <= 0 ? 'dead' : 'hurt', text: health.value <= 0 ? 'has died' : 'badly hurt' }] : [] });
+  }
+  return rows;
 }

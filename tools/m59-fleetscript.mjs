@@ -442,6 +442,10 @@ const NO_CARGO_STEPS = new Set(['walk', 'gate', 'place', 'heal', 'snapshot', 're
   'crawl_to', 'say', 'verify', 'graze', 'harvest', 'leave_raza']);
 export const planCarries = plan => !Array.isArray(plan) || plan.some(s => s?.cargo === false ? false : !NO_CARGO_STEPS.has(s?.do));
 
+// A RUN STARTED FOR SOMEBODY WHO LEADS A FEW BOTS (m59-script-runs.mjs) MAY TOUCH THOSE AND NO OTHER, whatever
+// list a script makes up for itself. Unset, which is every ordinary run: no limit.
+export const onlyAgents = (env = process.env) => env.M59_ONLY_AGENTS ? new Set(env.M59_ONLY_AGENTS.split(',').filter(Boolean)) : null;
+const ONLY = onlyAgents();
 const LED_POLL_MS = Number(process.env.M59_LED_POLL_MS) || 3000, LED_WAIT_MS = 30 * 60_000;
 /** Was this refused because a person is leading the character (m59-faculty-claim.mjs ledBy)? */
 const isLed = r => [r?.error, r?.why, r?.result?.error].some(v => typeof v === 'string' && LED_WORDS.test(v));
@@ -450,6 +454,8 @@ const isLed = r => [r?.error, r?.why, r?.result?.error].some(v => typeof v === '
 export async function call(name, args = {}, ms = 180_000) {
   if (MOVE_TOOLS.has(name) && args && typeof args === 'object' && args.origin == null)
     args = { ...args, origin: currentCallOrigin() };
+  if (ONLY && [args?.agent, args?.from].some(a => typeof a === 'string' && a && !ONLY.has(a)) && !RETRYABLE_READS.has(name))
+    return { error: `${args.agent ?? args.from} is not one of the bots this run was given` };
   // A buy is a buy however it is spelled: `shop` is not on the list above, but naming the
   // condition here means a read that later grows a mutating argument cannot slip through.
   const mutates = !RETRYABLE_READS.has(name) || Array.isArray(args?.buy_ids) && args.buy_ids.length;

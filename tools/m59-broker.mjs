@@ -10823,6 +10823,49 @@ const TOOLS = [
     },
   },
   {
+    name: 'commander_give',
+    description: 'Under a commander lease: offer exactly this much of one item to one player standing in the room, in a trade window (action offer), ' +
+      'say how it goes and accept their empty answer (action status), or take the offer back (action cancel). It never offers anything else, never a worn item, and moves nobody.',
+    schema: { type: 'object', properties: {
+      agent: { type: 'string' }, action: { type: 'string', enum: ['offer', 'status', 'cancel'] },
+      to_id: { type: 'number' }, to_name: { type: 'string' }, item: { type: 'string' }, amount: { type: 'number' },
+      control_token: { type: 'string' }, lease_token: { type: 'string' }, server_host: { type: 'string' }, server_port: { type: 'number' },
+    }, required: ['agent', 'action', 'item', 'lease_token', 'server_host', 'server_port'] },
+    run: async (a, caller) => {
+      const s = session(a.agent);
+      if (!(s instanceof KeeperProxy)) throw new Error('giving needs a keeper process');
+      const authority = requireControlSession(s, caller, a.server_host, a.server_port, a.lease_token);
+      const trade = args => keeperAction(s.name, s._index, 'trade', { ...args, commander_by: authority.lease.record.owner });
+      const said = r => { if (r?.error) throw new Error(String(r.error).slice(0, 200)); return r; };
+      if (a.action === 'cancel') return { cancelled: !!said(await trade({ op: 'cancel' })).cancelled };
+      await s._refreshState({ fresh: true }).catch(() => null);
+      const c = s.need(), want = String(a.item).trim().toLowerCase();
+      const mine = (c.inventory ?? []).filter(o => String(c.rsc.get(o.nameRsc) ?? '').trim().toLowerCase() === want);
+      const worn = new Set((c.equipment?.().equipped ?? []).map(o => o.id)), spare = mine.filter(o => !worn.has(o.id));
+      const count = rows => rows.reduce((n, o) => n + (o.amount > 0 ? o.amount : 1), 0), held = count(spare);
+      if (a.action === 'status') {
+        const at = said(await trade({ op: 'seq' }));
+        // Their answer to a gift is an empty counter-offer; only then may the giver accept.
+        if (at.trade?.role === 'offerer' && at.trade.may_accept) { said(await trade({ op: 'accept' })); return { held, trade: 'accepting' }; }
+        return { held, trade: at.trade ? 'open' : null };
+      }
+      const amount = Number(a.amount ?? 1), to = Number(a.to_id);
+      if (!Number.isSafeInteger(amount) || amount < 1 || amount > 100000 || !Number.isSafeInteger(to) || to < 1) throw new Error('an offer needs to_id and an amount from 1 to 100000');
+      const him = (s.view()?.objects ?? []).find(o => o?.id === to);
+      if (!him) throw new Error('they are not here');
+      if (a.to_name && String(him.name ?? '').trim().toLowerCase() !== String(a.to_name).trim().toLowerCase()) throw new Error('that is not who asked');
+      if (!mine.length) return { held: 0, refused: 'none' };
+      if (!spare.length) return { held: 0, refused: 'worn' };
+      if (held < amount) return { held, refused: 'few' };
+      if (said(await trade({ op: 'seq' })).trade) throw new Error('busy with another trade');
+      // A bare id means one of a thing; an amount is only for a stack (m59-parse.mjs encodeIdList).
+      const items = []; let left = amount;
+      for (const o of spare) { if (!left) break; const n = o.amount > 0 ? Math.min(o.amount, left) : 1; items.push(o.amount > 0 ? { id: o.id, amount: n } : o.id); left -= n; }
+      said(await trade({ op: 'offer', to_id: to, items }));
+      return { held, sent: amount, started_at: Date.now() };
+    },
+  },
+  {
     name: 'tactical_intent',
     description: 'One temporary exact-bound viewer attack, selected-exit or cross-room travel job. Keeper-owned sessions only; no saved policy changes.',
     schema: { type: 'object', properties: {

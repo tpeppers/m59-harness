@@ -50,6 +50,12 @@ class World {
       return { state: j.state, reason: j.reason };
     }
     assert.equal(a.lease_token, LEASE, 'every step carries the lease');
+    if (tool === 'commander_give') {
+      if (a.action === 'cancel') { b.trade = null; return { cancelled: true }; }
+      if (a.action === 'offer') { if (!b.pack?.[a.item]) return { held: 0, refused: 'none' }; if (b.pack[a.item] < a.amount) return { held: b.pack[a.item], refused: 'few' }; b.trade = { item: a.item, n: a.amount, to: a.to_id, at: this.t }; return { held: b.pack[a.item], sent: a.amount }; }
+      if (b.trade && this.t - b.trade.at > 2000 && this.answer) { if (this.answer === 'yes') b.pack[a.item] -= b.trade.n; b.trade = null; }
+      return { held: b.pack[a.item], trade: b.trade ? 'open' : null };
+    }
     if (b.job) throw new Error(`${a.agent} is busy: ${b.job.kind}`);
     const why = this.refuse[a.action ?? tool]; if (why) throw new Error(why);
     b.job = { token: a.control_token, kind: a.action ?? 'move', a };
@@ -82,7 +88,7 @@ test('orders are closed shapes', () => {
   for (const bad of [null, {}, { kind: 'dance' }, { kind: 'go' }, { kind: 'go', room: 1, col: 2 }, { kind: 'go', room: '1' }, { kind: 'rest', now: true },
     { kind: 'attack', target_id: 5 }, { kind: 'assist', leader: 'X', target_id: 5 }, { kind: 'follow', leader: '' }, { kind: 'follow', leader: 'a\nb' }])
     assert.throws(() => checkOrder(bad), { code: 'bad-order' });
-  assert.equal(ORDER_KINDS.length, 11);
+  assert.equal(ORDER_KINDS.length, 12);
   const w = setup();
   for (const extra of [{ agents: ['a', 'a'] }, { agents: ['../x'] }, { mode: 'soon' }, { lease_token: '' }, { broker_pid: 0 }])
     assert.throws(() => w.orders.submit({ id: 'x', agents: ['a'], order: { kind: 'rest' }, lease_token: LEASE, broker_pid: PID, ...extra }), { code: 'bad-order' });
@@ -221,6 +227,26 @@ test('assist: one bot finishing its target leaves the others\' orders alone', as
   const w = setup(); w.bot('b', 40, 40); w.bot('you', 11, 11); w.thing(1, 'orc', 12, 11, { life: 1 });
   w.give(['a', 'b'], { kind: 'assist', leader: 'Bot-you', target_id: 1, target_name: 'orc' });
   assert.notEqual(w.orders.agents.get('a').current.order, w.orders.agents.get('b').current.order);
+});
+
+test('bring: comes through the door, offers exactly that, and done is when it left the pack', async () => {
+  const w = setup(); w.bot('you', 30, 30, 3); w.bots.a.pack = { herb: 9 }; w.answer = 'yes';
+  w.orders.io.progress = (here, name, to, crossed) => ({ here, here_name: name, to, left: here === to ? 0 : 1, crossed });
+  w.give(['a'], { kind: 'bring', item: 'herb', amount: 4, leader: 'Bot-you' });
+  await w.run(1); assert.match(w.state('a').order.detail, /1 room to go/); assert.equal(w.state('a').order.progress.to, 3);
+  await w.run(120, () => !w.state('a').order);
+  const r = w.state('a').recent[0]; assert.deepEqual([r.state, r.detail, r.name, r.amount, r.progress], ['done', 'you have it', 'herb', 4, undefined]);
+  assert.equal(w.bots.a.pack.herb, 5); const offers = w.sent('offer'); assert.equal(offers.length, 1); assert.equal(offers[0][1].to_id, w.bots.you.id);
+});
+
+test('bring: not taken, not enough, and called off each end honestly', async () => {
+  const w = setup(); w.bot('you', 11, 11); w.bots.a.pack = { herb: 2 }; w.answer = 'no';
+  w.give(['a'], { kind: 'bring', item: 'herb', leader: 'Bot-you' }); await w.run(30, () => !w.state('a').order);
+  assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'you did not take it']);
+  w.give(['a'], { kind: 'bring', item: 'herb', amount: 5, leader: 'Bot-you' }); await w.run(5, () => !w.state('a').order); assert.match(w.state('a').recent[0].detail, /only 2 herb/);
+  w.give(['a'], { kind: 'bring', item: 'gem', leader: 'Bot-you' }); await w.run(5, () => !w.state('a').order); assert.match(w.state('a').recent[0].detail, /no longer has gem/);
+  w.answer = null; w.give(['a'], { kind: 'bring', item: 'herb', leader: 'Bot-you' }); await w.run(3); assert.ok(w.bots.a.trade);
+  w.give(['a'], { kind: 'stand_down' }); await w.run(3); assert.equal(w.bots.a.trade, null); assert.equal(w.bots.a.pack.herb, 2);
 });
 
 test('hold: goes back when pushed off the spot', async () => {
