@@ -106,6 +106,7 @@ export class StatusPart {
       // answer that question", and undefined reads as the second. With nothing attached
       // every entry is the string 'keeper', which is the case m59-faculty-test pins.
       faculties: this.facultyStatus(),
+      paused: this.pausedStatus?.() ?? null,
       recovery_travel: this.s.keeperRecoveryTravel??null,
       // NULL UNLESS THIS CHARACTER IS WORKING A LEVER PUZZLE (room 2600 on the way to 2601).
       // `waiting` is the line an operator looks for: a lone traveller at a lever square reads

@@ -434,6 +434,18 @@ export function brokerReply(d) {
   return text ?? d;
 }
 
+/**
+ * May this plan have money or goods in flight at any point? True unless every step is known to touch neither;
+ * `act` runs code of its own, so it counts unless it says `cargo: false`.
+ */
+const NO_CARGO_STEPS = new Set(['walk', 'gate', 'place', 'heal', 'snapshot', 'restore', 'rest', 'cast', 'post', 'fight', 'walk_to',
+  'crawl_to', 'say', 'verify', 'graze', 'harvest', 'leave_raza']);
+export const planCarries = plan => !Array.isArray(plan) || plan.some(s => s?.cargo === false ? false : !NO_CARGO_STEPS.has(s?.do));
+
+const LED_POLL_MS = Number(process.env.M59_LED_POLL_MS) || 3000, LED_WAIT_MS = 30 * 60_000;
+/** Was this refused because a person is leading the character (m59-faculty-claim.mjs ledBy)? */
+const isLed = r => [r?.error, r?.why, r?.result?.error].some(v => typeof v === 'string' && LED_WORDS.test(v));
+
 /** One broker call. Kept private so a step cannot bypass the pacing or the timeout. */
 export async function call(name, args = {}, ms = 180_000) {
   if (MOVE_TOOLS.has(name) && args && typeof args === 'object' && args.origin == null)
@@ -442,7 +454,7 @@ export async function call(name, args = {}, ms = 180_000) {
   // condition here means a read that later grows a mutating argument cannot slip through.
   const mutates = !RETRYABLE_READS.has(name) || Array.isArray(args?.buy_ids) && args.buy_ids.length;
   const tries = mutates ? 1 : 4;
-  let last;
+  let last, ledSince = null, ledSaid = false;
   for (let attempt = 0; attempt < tries; attempt++) {
     try {
       const r = await fetch(RPC(), {
@@ -452,7 +464,15 @@ export async function call(name, args = {}, ms = 180_000) {
         signal: AbortSignal.timeout(ms),
       });
       const d = await r.json();
-      return brokerReply(d);
+      const said = brokerReply(d);
+      if (!isLed(said)) return said;
+      // A PERSON IS LEADING THIS CHARACTER. The order was refused before anything happened, so it is asked again
+      // when they let go; an errand waits its turn and goes on (docs/m59-ally-orders.md).
+      ledSince ??= Date.now();
+      if (Date.now() - ledSince > LED_WAIT_MS) return said;
+      if (attempt === 0 && !ledSaid) { ledSaid = true; console.log(`  [${args?.agent ?? '-'}] waiting: ${said.error ?? said.why}`); }
+      await new Promise(r => setTimeout(r, LED_POLL_MS));
+      attempt--;
     } catch (e) {
       last = e;
       // A TIMEOUT IS AN ANSWER — the broker had the request and took too long, and asking
@@ -2089,6 +2109,7 @@ export function countReagents(items = []) {
 export { CAST_OUTCOMES, classifyCast, TRANCE_BREAK_EVENTS, TOOK_A_HIT } from './m59-castoutcomes.mjs';
 import { classifyCast } from './m59-castoutcomes.mjs';
 import { callerHeaders } from './m59-caller.mjs';
+import { LED_WORDS } from './m59-faculty-claim.mjs';
 
 // The catalogue knows every spell's casting trance. Imported lazily and guarded, because it
 // reads the kod tree from M59_ROOT and a checkout without one must still be able to cast.
@@ -3111,11 +3132,18 @@ export async function holdKeeper(ctx, agent, fleet) {
   // deaths — and an uncaught `fetch` rejection here took the WHOLE agent out with a bare
   // `connection refused`, naming neither the character nor what was attempted. The branch
   // below already has an honest answer for a keeper we cannot lease from; this routes into it.
-  const claim = await ask('commander_claim', {
+  const claimOnce = () => ask('commander_claim', {
     faculties: KEEPER_FACULTIES, by: `fleetscript:${ctx.name}`,
     lease_ms: KEEPER_LEASE_MS, why: `fleet errand: ${ctx.name}`,
   }).catch(e => ({ error: `keeper :${who.port} did not answer the claim (${e.message}) — ` +
                           `it has probably restarted since the port scan` }));
+  let claim = await claimOnce();
+  const ledOf = c => c?.refused?.find?.(r => r.code === 'commander') ?? null;
+  for (const until = Date.now() + LED_WAIT_MS, first = ledOf(claim); ledOf(claim) && Date.now() < until; claim = await claimOnce()) {
+    if (first) ctx.log(agent, `waiting: ${ledOf(claim).why}`);
+    await sleep(LED_POLL_MS);
+  }
+  if (ledOf(claim)) throw Error(`keeper lease refused: ${ledOf(claim).why}`);
   const got = (Array.isArray(claim?.granted) ? claim.granted : Object.keys(claim?.faculties ?? {}))
     .filter(f => KEEPER_FACULTIES.includes(f));
   const busyRefusal = claim?.refused?.find(r => r.code === 'busy');
@@ -3159,7 +3187,7 @@ export async function holdKeeper(ctx, agent, fleet) {
     throw Error(`keeper busy announcement refused: ${busy.error ?? busy.refused}`);
   }
 
-  let done = false, renewal = null, retiredPackBlocked = false, lent = false;
+  let done = false, renewal = null, retiredPackBlocked = false, lent = false, led = false;
   // GUARANTEE: A DEAD BODY DOES NOT KEEP ITS LEASE.
   //
   // This beat used to have no opinion about whether the character was still alive — it just
@@ -3228,12 +3256,16 @@ export async function holdKeeper(ctx, agent, fleet) {
     }).catch(() => {}).then(() => done ? null : ask('commander_heartbeat', { by, lease_ms: KEEPER_LEASE_MS })).then(async hb => {
       if (done) return;
       const renewed = Array.isArray(hb?.renewed) ? hb.renewed : null;
-      if (!renewed || KEEPER_FACULTIES.every(f => renewed.includes(f))) return;
+      if (!renewed || KEEPER_FACULTIES.every(f => renewed.includes(f))) { if (renewed) led = false; return; }
       const again = await ask('commander_claim', {
         faculties: KEEPER_FACULTIES, by, lease_ms: KEEPER_LEASE_MS,
         why: `fleet errand: ${ctx.name} (lease lapsed, taken back)` }).catch(() => null);
       const got = (Array.isArray(again?.granted) ? again.granted : Object.keys(again?.faculties ?? {}))
         .filter(f => KEEPER_FACULTIES.includes(f));
+      // Set aside for a person who leads this character: the keeper keeps our place and gives it back.
+      const person = again?.refused?.find?.(r => r.code === 'commander');
+      if (person) { if (!led) ctx.log(agent, `standing aside: ${person.why}`); led = true; return; }
+      led = false;
       // A walk issued by a helper module (m59-inventory walkRoom) counts as the errand's own too.
       const walking = own.walkUntil > Date.now() ||
         (globalThis.__m59OwnWalks?.get?.(agent) ?? 0) > Date.now();
@@ -5859,7 +5891,7 @@ They are driven by tools/m59-menagerie.mjs and ` +
     let hold = { ok: false, cancelJourney: async () => {}, release: async () => {} };
     // The `busy` renewal, cleared in the `finally` below. Declared out here so the finally can
     // reach it however the errand ended.
-    let busyBeat = null, busyRenewal = null;
+    let busyBeat = null, busyRenewal = null, cargo = null;
     const setHold = h => { hold = h; ctx.holds.set(agent, h); return h; };
     setHold(hold);
     try {
@@ -5889,7 +5921,7 @@ They are driven by tools/m59-menagerie.mjs and ` +
       busyBeat = setInterval(() => {
         if (ctx.holds.get(agent)?.isLent?.()) return;   // lent to the keeper: the fleet mark stays off
         busyRenewal = call('autopilot', { agent, action: 'busy', by: `fleetscript:${name}`, kind: 'fleetscript', label: name,
-                            lease_ms: BUSY_LEASE_MS }, 20_000).catch(() => {});
+                            ...(cargo === null ? {} : { cargo }), lease_ms: BUSY_LEASE_MS }, 20_000).catch(() => {});
       }, KEEPER_BEAT_MS);
       busyBeat.unref?.();
       // Waivable, and the sharpest edge in the file: without the lease a DUM bot re-decides
@@ -5921,6 +5953,9 @@ They are driven by tools/m59-menagerie.mjs and ` +
       const plan = typeof steps === 'function' ? await steps(agent, state) : steps;
       domains = scriptDomains({ name, description: telemetry.description, steps: Array.isArray(plan) ? plan : [], domains });
       activity.event(agent, 'run_plan', { domains, room: state.startRoom });
+      cargo = planCarries(plan);     // said with every busy beat: only an errand without goods stands aside for a person
+      call('autopilot', { agent, action: 'busy', by: `fleetscript:${name}`, kind: 'fleetscript', label: name, cargo,
+                          lease_ms: BUSY_LEASE_MS }, 20_000).catch(() => {});
 
       // VAULT BEFORE SELL, CHECKED BEFORE ANYTHING WALKS.
       //

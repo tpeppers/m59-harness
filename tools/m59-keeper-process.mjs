@@ -1,6 +1,7 @@
 import {cooperativeReconnectRefusal,cooperativeWaitActive} from './m59-cooperative-logoff.mjs';
 import{executeDeliveryCacheDrop}from'./m59-delivery-cache.mjs';
 import{receiveDeliveryNotice,deliveryNoticesOf}from'./m59-delivery-notices.mjs';
+import { isCommander, ledBy } from './m59-faculty-claim.mjs';
 import { classifyCast } from './m59-castoutcomes.mjs';
 import { isVaultmanName, vaultsSaid, isBankerLine } from './m59-vaults.mjs';
 import {holdStationaryTrade,releaseStationaryTrade,requireStationaryTrade} from './m59-stationary-trade.mjs';
@@ -1898,6 +1899,19 @@ function requireKeeperRtsAuthority(args, packet = 'action') {
   return session.client;
 }
 
+// What an outside caller may not do to a body a person is leading. The commander's own steps are the
+// `rts_` actions, which carry their lease; a trade made for the commander names the owner (commander_by).
+// Reads, combat orders (urgent, by an operator), rescue and leaving the Underworld are not here.
+const LED_ACTIONS = new Set(['travel', 'walk', 'fight', 'cancel', 'loot', 'walk_rail', 'press', 'walk_fine', 'step_fine', 'rest', 'face',
+  'jump', 'short_hop', 'attack_rounds', 'sell_one', 'stand', 'operate_door', 'raw_go', 'hold', 'stationary_trade_hold', 'hall_post', 'hall_move',
+  'chalice_ride', 'hall_withdraw', 'make_space', 'autopilot_town_trip', 'put', 'shop', 'bank', 'vault', 'drop', 'trade', 'go', 'go_exact',
+  'attack', 'cast', 'rawmove', 'movetest', 'buyitem', 'sell_all', 'apply', 'unuse', 'pickup', 'activate', 'use', 'equip', 'delivery_cache_drop']);
+function ledByCommander(by) {
+  autopilot?.facultyOwner?.('movement');                 // lets an expired lease lapse first
+  const c = autopilot?.claims?.get?.('movement');
+  return c && isCommander(c.owner) && c.owner !== by ? ledBy(c.why) : null;
+}
+
 function keeperRtsCancelled(controlToken) {
   const job = session.job;
   return !job || job.done || job.controlToken !== controlToken ||
@@ -2189,6 +2203,9 @@ const server = createServer(async (req, res) => {
         catch (e) { json({ error: e.message }, 409); } return; }
       if(name==='delivery_notice'){try{if(args.notice?.recipient!==agent)throw Error('delivery notice recipient mismatch');json(receiveDeliveryNotice(session,args.notice));}catch(e){json({error:e.message},400);}return;}
       if (!inGame) { json({ error: `${agent}: not in game` }, 409); return; }
+      // LED BY A PERSON: nobody else's order moves this body, whichever door it came by (docs/m59-ally-orders.md).
+      const led = LED_ACTIONS.has(name) ? ledByCommander(args.commander_by) : null;
+      if (led) { json({ error: led, code: 'commander' }, 409); return; }
       try {
         await session.runCommand(async () => {
         switch (name) {
@@ -3463,7 +3480,15 @@ const server = createServer(async (req, res) => {
               json({ error: 'running keeper does not expose faculty ownership' }, 409);
               return;
             }
+            const pauseOthers = name === 'commander_claim' && args.pauseOthers === true && isCommander(args.by);
+            // A supply or trade hold has another body waiting on this one.
+            const exempt = pauseOthers ? exceptionCancelRefusal(session) : null;
+            if (pauseOthers && (errandHold || exempt)) {
+              json({ granted: [], refused: [{ faculty: 'work', code: 'errand', why: exempt?.why ?? `on an errand: ${errandHold.why}` }], faculties: autopilot.facultyStatus() });
+              return;
+            }
             const result = autopilot.claimFaculties({
+              pauseOthers,
               faculties: Array.isArray(args.faculties) ? args.faculties : [],
               by: String(args.by ?? ''),
               leaseMs: Math.max(1000,
@@ -3473,6 +3498,12 @@ const server = createServer(async (req, res) => {
               mayYield: Array.isArray(args.mayYield ?? args.may_yield)
                 ? (args.mayYield ?? args.may_yield) : [],
             });
+            // The walk of the script that stood aside is not its claim: it goes on until it is ended.
+            if (pauseOthers && result.granted.length && session.job && !session.job.done && !session.job.leaseToken) {
+              const origin = { source: 'operator', name: 'commander_lease' };
+              autopilot.cancelJourney('a commander leads this character', null, origin);
+              result.stopped = session.job?.label ?? null;
+            }
             // The broker decides who owns a faculty from /state: a cached copy refused the next commander.
             stateCache.invalidate();
             json(result);
@@ -3518,7 +3549,8 @@ const server = createServer(async (req, res) => {
             if (!autopilot?.running) { json({ error: 'keeper is not running' }, 409); return; }
             json(autopilot.declareBusy({ by: args.by ?? null,
               kind: args.kind ?? null, label: args.label ?? null, detail: args.why ?? null,
-              leaseMs: Number(args.lease_ms ?? 300000) }));
+              leaseMs: Number(args.lease_ms ?? 300000),
+              cargo: typeof args.cargo === 'boolean' ? args.cargo : null }));
             return;
           }
           case 'autopilot_free':
@@ -5014,6 +5046,8 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/cancel') {
       const asked = JSON.parse(await readBody(req).catch(() => '{}') || '{}');
       if (!requireAddressedWrite(req, asked)) return;
+      const led = ledByCommander(asked.commander_by);
+      if (led && !(asked.control_token && asked.control_token === session.job?.controlToken)) { json({ ok: false, cancelled: false, error: led, code: 'commander' }, 409); return; }
       const why = typeof asked.why === 'string' && asked.why.trim()
         ? asked.why.trim().slice(0, 80)
         : 'POST /cancel with no caller named';

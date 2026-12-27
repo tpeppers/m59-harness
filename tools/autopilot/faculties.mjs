@@ -13,7 +13,7 @@
 //   inertStatus, static FACULTIES, static PROTECTED_FACULTIES, facultyOwner, facultyHeld,
 //   claimFaculties, releaseFaculties, heartbeatFaculties, facultyStatus
 import { describeCommitment } from '../m59-commitment.mjs';
-import { busyClaimRefusal } from '../m59-faculty-claim.mjs';
+import { busyClaimRefusal, commanderClaimRefusal, isCommander, ledBy, pauseRefusal, pausedName } from '../m59-faculty-claim.mjs';
 import { claimantOrigin, journeyResumeOptions, keeperOrigin, liveMoveOrder } from '../m59-move-origin.mjs';
 import * as party from '../m59-party.mjs';
 import { recordShelterRun } from '../m59-shelter.mjs';
@@ -588,8 +588,16 @@ export class FacultiesPart {
    * ONLY THE HOLDER MAY SET IT. Being able to mark somebody else's character hands-off is
    * the same authority as taking it.
    */
-  declareBusy({ by = null, kind = null, label = null, detail = null, leaseMs = 300_000 } = {}) {
+  declareBusy({ by = null, kind = null, label = null, detail = null, leaseMs = 300_000, cargo = null } = {}) {
     const held = this.heldStatus();
+    // LED BY A PERSON: nobody else may mark the body busy, which would also cancel the walk they ordered.
+    if (held && isCommander(held.by) && by !== held.by) {
+      if (this.paused?.busy && by && this.paused.busy.by === by) {
+        this.paused.busy.until = Date.now() + Math.min(BUSY_MAX_MS, Math.max(1_000, leaseMs));
+        if (typeof cargo === 'boolean') this.paused.busy.cargo = cargo;
+      }
+      return { busy: null, code: 'commander', refused: ledBy(this.claims?.get('work')?.why) };
+    }
     if (!held) return { busy: null, refused: 'nothing is claimed on this character — claim a ' +
                                              'faculty first, so that "busy" has an owner and a lease' };
     if (by && held.by !== by)
@@ -605,7 +613,9 @@ export class FacultiesPart {
     const wasActive = this.busy && this.busy.until > Date.now();
     const beginning = !wasActive || this.busy.by !== held.by;
     const at = (!beginning && this.busy.by === held.by) ? this.busy.at : Date.now();
-    this.busy = { by: held.by, kind, label, detail, at, until: Date.now() + ms };
+    // A renewal that does not mention its cargo keeps what the last one said.
+    const goods = typeof cargo === 'boolean' ? cargo : beginning ? null : this.busy.cargo ?? null;
+    this.busy = { by: held.by, kind, label, detail, at, until: Date.now() + ms, ...(goods === null ? {} : { cargo: goods }) };
     // TAKE THE STEERING WHEEL AT THE BOUNDARY, not one server step later by accident.
     //
     // `busy` used to be visible only to the supervisor. The keeper never read it, so an
@@ -646,6 +656,7 @@ export class FacultiesPart {
   }
 
   freeBusy({ by = null } = {}) {
+    if (this.paused?.busy && by && this.paused.busy.by === by) this.paused.busy = null;   // finished while set aside
     if (!this.busy) return { busy: null, was: null };
     // A null `by` is an operator taking it back, which is always allowed — the same rule
     // releaseFaculties uses for a bot that is gone.
@@ -775,8 +786,48 @@ export class FacultiesPart {
       return this.inert.why ? `inert:${this.inert.why}` : 'inert';
     const c = this.claims?.get(faculty);
     if (!c) return 'keeper';
-    if (c.until <= Date.now()) { this.claims.delete(faculty); return 'keeper'; }
+    if (c.until <= Date.now()) {
+      this.claims.delete(faculty);
+      // A commander who went quiet: the script that stood aside has its place again.
+      if (isCommander(c.owner) && this.resumePaused(c.owner)) return this.facultyOwner(faculty, { ignoreTravelHold });
+      return 'keeper';
+    }
     return c.owner;
+  }
+
+  /**
+   * SET ASIDE WHAT A SCRIPT OR BOT HOLDS, for a commander, and keep its place. Its claim and busy window
+   * are put away, not dropped; its heartbeats go on counting there, and it has them back when the commander
+   * lets go or goes quiet. Refused while money or goods are in flight (pauseRefusal).
+   */
+  pauseOthers(by) {
+    const now = Date.now(), busy = this.busyStatus();
+    const why = pauseRefusal({ busy, trading: !!this.s?.client?.trade });
+    if (why) return { refused: why };
+    const claims = new Map([...(this.claims ?? [])].filter(([f, c]) => !Autopilot.PROTECTED_FACULTIES.includes(f) &&
+      c.until > now && c.owner !== by && !isCommander(c.owner)));
+    if (!claims.size && !(this.busy && !isCommander(this.busy.by))) return { paused: null };
+    this.paused = { for: by, at: now, claims, busy: this.busy ? { ...this.busy } : null };
+    for (const f of claims.keys()) this.claims.delete(f);
+    this.busy = null;
+    const name = this.pausedStatus()?.name ?? null;
+    this.note('outside work set aside for a commander', { who: name, by });
+    return { paused: name };
+  }
+  pausedStatus() {
+    const p = this.paused; if (!p) return null;
+    const owner = p.busy?.by ?? [...p.claims.values()][0]?.owner ?? null;
+    return owner ? { by: owner, name: pausedName(owner), since: p.at } : null;
+  }
+  resumePaused(by) {
+    const p = this.paused;
+    if (!p || p.for !== by) return false;
+    this.paused = null;
+    const now = Date.now(); let back = 0;
+    for (const [f, c] of p.claims) if (c.until > now && !(this.claims?.get(f)?.until > now && this.claims.get(f).owner !== by)) { (this.claims ??= new Map()).set(f, c); back++; }
+    if (back && p.busy && p.busy.until > now) this.busy = p.busy;
+    if (back) this.note('outside work given back', { who: [...p.claims.values()][0]?.owner });
+    return back > 0;
   }
 
   // Does something other than the keeper own this right now? The keeper asks this before
@@ -784,7 +835,13 @@ export class FacultiesPart {
   facultyHeld(faculty, opts) { return this.facultyOwner(faculty, opts) !== 'keeper'; }
 
   claimFaculties({ faculties = [], by = null, leaseMs = 120_000, why = null,
-                   mayYield = [] } = {}) {
+                   mayYield = [], pauseOthers = false } = {}) {
+    let paused = null;
+    if (pauseOthers && isCommander(by)) {
+      const p = this.pauseOthers(by);
+      if (p.refused) return { granted: [], refused: [{ faculty: 'work', code: 'errand', why: p.refused }], faculties: this.facultyStatus() };
+      paused = p.paused;
+    }
     const want = (Array.isArray(faculties) ? faculties : [faculties]).filter(Boolean);
     const granted = [], refused = [];
     for (const f of want) {
@@ -797,6 +854,9 @@ export class FacultiesPart {
       }
       const busyRefusal = busyClaimRefusal({ busy: this.busyStatus(), faculty: f, by });
       if (busyRefusal) { refused.push(busyRefusal); continue; }
+      this.facultyOwner(f);                          // drops an expired claim, and gives a paused one back
+      const led = commanderClaimRefusal({ claim: this.claims?.get(f), faculty: f, by });
+      if (led) { refused.push(led); continue; }
       // `at` is when this owner FIRST took it, not when the lease was last pushed out. A
       // heartbeat every thirty seconds would otherwise make every claim look ten seconds
       // old for ever, and "who has been driving this character for the last two hours" is
@@ -818,7 +878,7 @@ export class FacultiesPart {
       granted, refused: refused.length ? refused : undefined, by, lease_ms: leaseMs, why,
       note: 'the keeper keeps everything not listed, and takes these back when the lease ' +
             'expires without a heartbeat' });
-    return { granted, refused, faculties: this.facultyStatus() };
+    return { granted, refused, ...(paused ? { paused } : {}), faculties: this.facultyStatus() };
   }
 
   releaseFaculties({ faculties = null, by = null } = {}) {
@@ -840,6 +900,9 @@ export class FacultiesPart {
       }
     }
     if (released.length) this.note('faculties released', { released, by });
+    // Whoever stood aside for this commander gets the body back; one that finished meanwhile does not.
+    if (this.paused && (all && !by || by === this.paused.for)) this.resumePaused(this.paused.for);
+    else if (this.paused && by) for (const f of list) if (this.paused.claims.get(f)?.owner === by) this.paused.claims.delete(f);
     return { released, faculties: this.facultyStatus() };
   }
 
@@ -848,8 +911,11 @@ export class FacultiesPart {
     const renewed = [];
     for (const [f, c] of (this.claims?.entries() ?? [])) {
       if (by && c.owner !== by) continue;
+      if (c.until <= Date.now() && isCommander(c.owner)) continue;    // lapsed is lapsed; the script may have it
       c.until = Date.now() + Math.max(1_000, leaseMs); renewed.push(f);
     }
+    // Set aside: its place is kept as long as it goes on asking, but it does not hold the body (renewed says so).
+    if (by && this.paused) for (const c of this.paused.claims.values()) if (c.owner === by) c.until = Date.now() + Math.max(1_000, leaseMs);
     return { renewed, faculties: this.facultyStatus() };
   }
 

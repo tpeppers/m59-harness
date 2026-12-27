@@ -286,9 +286,10 @@ import { rtsCastArityOk, rtsJobReport,
 import { COMMANDER_SCHEMA, COMMERCE_SCHEMA, COMMANDER_FACULTIES,
          COMMANDER_DEFAULT_TTL_MS, CommerceQuoteStore, CommanderLeaseStore,
          bindCommerceOfferEcho, canonicalCommerceItems, canonicalCommerceProvenance,
-         callOffOwnTrip, commerceItemsEqual, commanderSettings,
+         callOffOwnTrip, isOutsideWork, commerceItemsEqual, commanderSettings,
          exactRtsRoomBinding, fleetIdentity, leaseTiming, quoteTiming, redactControlArgs,
          resolveCommerceInventoryOrigins, tradeFingerprint } from './m59-rts-command.mjs';
+import { ledBy } from './m59-faculty-claim.mjs';
 import { joinSessionOnce, sessionReadiness } from './m59-session-readiness.mjs';
 import './m59-navgeom.mjs';   // installs the height model + lenient fine path onto RoomGeometry
 import { fallJumpsIn, selectDeclaredFall } from './m59-falljump.mjs';
@@ -10627,6 +10628,8 @@ const TOOLS = [
       lease_ms: { type: 'number', description: '5000-30000; default 20000' },
       interrupt_own_trip: { type: 'boolean', description: 'acquire: first end a journey the keeper chose for itself. ' +
         'A journey ordered by anybody else, and an errand hold, still refuse the lease' },
+      pause_scripts: { type: 'boolean', description: 'acquire: set a script\'s or bot\'s work aside; it has the character ' +
+        'back when the lease ends. Refused while it has money or goods in flight' },
     }, required: ['action', 'fleet', 'broker_pid', 'server_host', 'server_port'] },
     run: async (a, caller) => {
       const endpoint = commanderAuth(a, caller);
@@ -10651,6 +10654,7 @@ const TOOLS = [
       if (a.action === 'acquire') {
         const outcomes = [], candidates = [];
         for (const row of requested) {
+          let byScript = false;            // a script's journey: its keeper ends it with the claim below
           try {
             // routedSession: a character a person handed to a spectate keeper may have no proxy yet.
             const s = routedSession(row.agent);
@@ -10666,22 +10670,26 @@ const TOOLS = [
             const mine = commanderKeeper(row.agent);
             if (a.interrupt_own_trip === true && mine instanceof KeeperProxy && !commanderLeases.activeForAgent(row.agent)) {
               const off = await callOffOwnTrip({ state: () => mine._state, inert: () => mine.inert,
+                heldBy: () => mine.facultyOwner('work'), scriptsPause: a.pause_scripts === true,
                 refresh: () => mine.refreshSnapshot(),
                 cancel: () => keeperAction(mine.name, mine._index, 'cancel', { why: 'a commander called this character',
                   origin: { source: 'operator', name: 'commander_lease' } }) });
               if (!off.free) throw new Error(`agent cannot come now: ${off.why}`);
+              byScript = off.script === true;
             }
-            if (s.job && !s.job.done) throw new Error(`agent is busy: ${s.job.label}`);
+            if (!byScript && s.job && !s.job.done) throw new Error(`agent is busy: ${s.job.label}`);
             const held = commanderLeases.activeForAgent(row.agent);
             if (held) throw new Error(`agent is already held by lease ${held.leaseId}`);
             const p = commanderKeeper(row.agent);
             if (!p) throw new Error('agent has no keeper to preserve survival/telemetry and fail back to');
             if (p instanceof KeeperProxy) await p.refreshSnapshot();
             if (!p.running) throw new Error('keeper is stopped; start it before acquiring commander control');
-            if (p?.inert) throw new Error(`keeper is already inert: ${p.inert.why || 'another controller holds it'}`);
+            if (!byScript && p?.inert) throw new Error(`keeper is already inert: ${p.inert.why || 'another controller holds it'}`);
             const foreign = COMMANDER_FACULTIES
               .map(faculty => ({ faculty, owner: p.facultyOwner(faculty) }))
-              .find(value => value.owner !== 'keeper');
+              // A script's or a standing bot's claim is set aside by the keeper, if it may be (pauseRefusal).
+              .find(value => value.owner !== 'keeper' && !(a.pause_scripts === true && isOutsideWork(value.owner)) &&
+                !(byScript && /^inert\b/.test(value.owner)));
             if (foreign) throw new Error(`${foreign.faculty} is already held by ${foreign.owner}`);
             candidates.push({ ...row, host: endpoint.host, port: endpoint.port });
             outcomes.push({ agent: row.agent, character: row.character, granted: true });
@@ -10715,15 +10723,18 @@ const TOOLS = [
           }
           const claimed = await p.claimFaculties({
             faculties: COMMANDER_FACULTIES, by: record.owner, leaseMs,
-            why: `RTS commander lease ${record.leaseId}`, mayYield: fleetMayYield(),
+            // The name is what a script that is refused meanwhile is told ("being led by ...").
+            why: a.pause_scripts === true ? record.clientOwner : `RTS commander lease ${record.leaseId}`, mayYield: fleetMayYield(),
+            ...(a.pause_scripts === true ? { pauseOthers: true } : {}),
           });
           if (claimed.granted.length === COMMANDER_FACULTIES.length) {
+            if (claimed.paused) outcomes.find(value => value.agent === row.agent).paused = claimed.paused;
             actuallyGranted.push(row);
             continue;
           }
           await p.releaseFaculties({ faculties: COMMANDER_FACULTIES, by: record.owner });
           const out = outcomes.find(value => value.agent === row.agent);
-          Object.assign(out, { granted: false, blocked_reason: 'keeper refused directional faculty claim' });
+          Object.assign(out, { granted: false, blocked_reason: claimed.refused?.[0]?.why ?? 'keeper refused directional faculty claim' });
         }
         record.agents = actuallyGranted;
         if (!record.agents.length) {
@@ -13048,6 +13059,7 @@ const TOOLS = [
       key: { type: 'string', description: 'town_trip favor: dedupe key; one open favor per key' },
       kind: { type: 'string', description: 'busy: what sort of operation, e.g. "crate-check"' },
       label: { type: 'string', description: 'busy: one short phrase for the board' },
+      cargo: { type: 'boolean', description: 'busy: is money or goods in flight? Only false lets a person who leads this character set the work aside' },
       // PER-FACULTY OWNERSHIP. `inert` is the whole character; these are halves of one.
       // A bot claims `work`/`movement`/`economy` and the keeper keeps everything that
       // decides on a one-second clock. See Autopilot.claimFaculties.
@@ -14164,7 +14176,7 @@ const TOOLS = [
       // external errand — which walks a character with its keeper inert by design — reads
       // as a character standing still, because `ms_since_moved` measures the keeper.
       if (a.action === 'busy')
-        return p.declareBusy({ by: a.by, kind: a.kind, label: a.label, detail: a.why,
+        return p.declareBusy({ by: a.by, kind: a.kind, label: a.label, detail: a.why, cargo: a.cargo,
                                leaseMs: num(a.lease_ms, 300_000) });
       if (a.action === 'free') return p.freeBusy({ by: a.by });
       // PARK IS NOT STOP, AND THE DIFFERENCE IS THE WHOLE POINT. A stopped keeper is a
@@ -20927,9 +20939,26 @@ const SNAPSHOT_OPTIONAL_TOOLS = new Set([
   'dormancy',
 ]);
 
+// LED BY A PERSON: an order for a body under a commander's lease is refused here in one fixed form, before
+// the tool touches anything. The keeper refuses it too (LED_ACTIONS there), for callers that skip the broker.
+const LED_TOOLS = new Set(['travel', 'cancel_movement', 'cancel_fight', 'go_through', 'operate_door', 'jump', 'short_hop',
+  'walk_to', 'approach', 'face', 'attack', 'shop', 'trade', 'supply', 'floor_cache', 'split', 'loot', 'sell', 'fight', 'rest_up', 'equip_best',
+  'wear_best', 'sell_all', 'cast', 'act', 'rest', 'buy_next_planned_skills', 'bank', 'drop_all', 'hall_withdraw', 'make_space',
+  'chalice_ride', 'hall_move', 'hall_post', 'vault', 'container', 'tithe', 'leave_raza', 'loot_run']);
+function ledRefusal(name, args) {
+  if (!LED_TOOLS.has(name) || !args) return null;
+  for (const who of [args.agent, args.from, args.to, args.with]) {
+    const lease = typeof who === 'string' && inAnyRoster(who) ? commanderLeases.activeForAgent(who) : null;
+    if (lease) return ledBy(lease.clientOwner);
+  }
+  return null;
+}
+
 async function callTool(name, args, caller) {
   const t = byName.get(name);
   if (!t) throw new Error(`unknown tool "${name}"`);
+  const led = ledRefusal(name, args);
+  if (led) throw new Error(led);
 
   // THE MENAGERIE DOOR, AND IT IS THIS ONE BECAUSE THERE IS ONLY ONE.
   //

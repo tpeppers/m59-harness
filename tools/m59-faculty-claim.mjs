@@ -11,3 +11,30 @@ export function busyClaimRefusal({ busy, faculty, by, now = Date.now() } = {}) {
     expires_in_ms: busy.until - now,
     why: `${busy.by ?? 'another holder'} is busy with ${doing}; wait for it to finish or explicitly release the operation` };
 }
+
+// A PERSON LEADING A BOT OUTRANKS EVERY SCRIPT, BOT AND STANDING BRAIN. Prod 2026-12-27: `farm-practice`
+// claimed work straight off the keeper one second into a person's `follow`; the claim overwrote the
+// commander's, the order ended, and the next acquire was refused because the script now held the body.
+// `commander:` owners are issued by the broker only (tool commander_lease).
+export const isCommander = owner => /^commander:/.test(String(owner ?? ''));
+const nameOf = by => String(by ?? 'something').replace(/^(?:fleet)?script:/, '');
+
+/** Somebody else asks for a faculty a commander holds. Said in one fixed form, LED_WORDS: scripts wait on it. */
+export function commanderClaimRefusal({ claim, faculty, by, now = Date.now() } = {}) {
+  if (!DIRECTIONAL.has(faculty) || !claim || !(claim.until > now) || !isCommander(claim.owner) || claim.owner === by) return null;
+  return { faculty, code: 'commander', by: claim.owner, expires_in_ms: claim.until - now, why: ledBy(claim.why) };
+}
+export const ledBy = who => `this character is being led by ${who || 'a person'}; try again when they let go`;
+export const LED_WORDS = /is being led by .*; try again when they let go/;
+
+/**
+ * May a commander set this outside work aside? Null, or why not, as words for the person.
+ * MONEY OR GOODS IN FLIGHT IS NEVER PAUSED: half a purchase is a loss nobody sees. A FleetScript says
+ * `cargo: false` once its plan has no step that touches either; one that says nothing may be carrying some.
+ */
+export function pauseRefusal({ busy = null, trading = false, now = Date.now() } = {}) {
+  if (trading) return 'in the middle of a trade';
+  if (!busy || !(busy.until > now) || busy.cargo === false || isCommander(busy.by)) return null;
+  return `on an errand with money or goods: ${busy.label || busy.kind || nameOf(busy.by)}`;
+}
+export const pausedName = nameOf;
