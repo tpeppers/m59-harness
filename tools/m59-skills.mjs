@@ -2596,10 +2596,11 @@ export async function restUntil(s, { health = DEFAULT_REST_UNTIL, vigor = 0.4,
     }
     while (now() - t0 < maxSeconds * 1000 &&
            !(typeof shouldCancel === 'function' && shouldCancel())) {
-      // In slices when somebody may call it off: a cancelled rest that sat out its three seconds, and then a
-      // read, was slower than the commander's acquire waits (m59-rts-command.mjs callOffOwnTrip).
+      // The same three seconds, cut short when somebody calls it off: a cancelled rest that sat them out, and
+      // then a read, was slower than the commander's acquire waits (m59-rts-command.mjs callOffOwnTrip).
       if (typeof shouldCancel === 'function' && wait === sleep) {
-        for (let i = 0; i < 10 && !shouldCancel(); i++) await wait(300);
+        let poll; const off = new Promise(r => { poll = setInterval(() => { if (shouldCancel()) r(); }, 300); });
+        try { await Promise.race([wait(3000), off]); } finally { clearInterval(poll); }
         if (shouldCancel()) break;
       } else await wait(3000);
       v = await read();

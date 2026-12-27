@@ -9,7 +9,7 @@ const source = readToolSource(new URL('./m59-keeper-process.mjs', import.meta.ur
 const start = source.indexOf("case 'autopilot_claim':");
 const end = source.indexOf('// WHO IS ACTUALLY STANDING HERE', start);
 assert.ok(start > 0 && end > start);
-const dispatch = new Function('name', 'args', 'autopilot', 'json',
+const dispatch = new Function('name', 'args', 'autopilot', 'json', 'stateCache',
   `switch (name) { ${source.slice(start, end)} }`);
 const keeper = Object.assign(Object.create(Autopilot.prototype), {
   running: true, claims: new Map(), policy: {},
@@ -17,7 +17,7 @@ const keeper = Object.assign(Object.create(Autopilot.prototype), {
   note() {}, progress() {},
 });
 let result;
-const call = (name, args) => { dispatch(name, args, keeper, x => { result = x; }); return result; };
+const call = (name, args) => { dispatch(name, args, keeper, x => { result = x; }, { invalidate() {} }); return result; };
 assert.deepEqual(call('autopilot_claim', { by: 'director', faculties: ['work', 'mortality'],
   lease_ms: 120000 }).granted, ['work']);
 assert.ok(keeper.claims.get('work').until - Date.now() > 110000);
