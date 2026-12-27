@@ -20,6 +20,7 @@ const LEASE_MS = 20_000, BEAT_MS = 7_000, TICK_MS = 500;
 const PLAYING_MS = 3_000;        // how old "the broker says you are playing" may be
 const GONE_MS = 10_000;          // no request file for this long and the client is gone
 const ROSTER_MS = 2_000, ROSTER_IDLE_MS = 5_000;
+const ROSTER_BLIND_MS = 30_000;  // a client from before protocol 3 shows no allies; an order reads afresh anyway
 const ANSWER_MS = 2_500;         // an order that takes longer to hand over is answered later
 const STUCK_MS = 4_000;
 
@@ -230,7 +231,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     if (!ctx.client.agent) return null;
     const p = person(ctx);
     if (p.pid !== ctx.client.pid) return { ...p, rows: [], denied: 'another client is playing this character' };
-    if (!p.reading && now() - p.readAt >= (p.held.size || ctx.client.visible ? ROSTER_MS : ROSTER_IDLE_MS)) {
+    if (!p.reading && now() - p.readAt >= (p.held.size ? ROSTER_MS : ctx.client.version < 3 ? ROSTER_BLIND_MS : ctx.client.visible ? ROSTER_MS : ROSTER_IDLE_MS)) {
       p.readAt = now();
       p.reading = refresh(p, ctx).catch(e => { p.problem = why(e); p.rows = []; }).finally(() => { p.reading = null; });
     }
