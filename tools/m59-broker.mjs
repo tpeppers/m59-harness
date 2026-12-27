@@ -22269,7 +22269,11 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
       if (!brokerRtsReadAuthorized(req)) return reply(brokerLoopbackRequest(req) ? 401 : 403, { error: 'authorized loopback read required', code: 'forbidden' });
       const agent = cleanRtsReadAgent(new URL(req.url, 'http://127.0.0.1').searchParams.get('agent'));
       if (!agent) return reply(400, { error: 'name one agent', code: 'bad-request' });
-      try { const v = readAllyDetail(agent); return v ? reply(200, v) : reply(404, { error: 'nobody of that name', code: 'unknown' }); }
+      try {
+        // The keeper's own cached picture (at most 2 s old), not a game read; a slow keeper leaves the last one, with its age.
+        const s = sessions.get(agent);
+        if (s instanceof KeeperProxy) await Promise.race([s._refreshState().catch(() => null), new Promise(r => setTimeout(r, 1200).unref())]);
+        const v = readAllyDetail(agent); return v ? reply(200, v) : reply(404, { error: 'nobody of that name', code: 'unknown' }); }
       catch (e) { return reply(500, { error: String(e?.message ?? e).slice(0, 200), code: 'failed' }); }
     }
     if (req.method === 'GET' &&

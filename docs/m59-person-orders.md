@@ -54,6 +54,13 @@ A lease never vouches for a local pid, nor a process for a relayed one. On this 
 | route | they are in the destination room, any way they like. The answer and the clock count in every room on the way | 45 min |
 | cast | they answer again, 1.5 s or more after accepting | 60 s |
 | hold | they answer again, or its time ends with them within 2 squares | its time + 30 s |
+| take, take_all, bring | the pack shows it, or it left the floor or was handed over | take 120 s, the others 10 min |
+| attack_all | none of that name was seen for a while, `count` says how many | 10 min |
+| follow, assist | never by itself: a stand down or a newer order ends it | 4 h |
+
+**Players without a harness client** (the bridges of other games) are people here too. They report through
+`POST /v1/ally/me` every second (`p-...` names, gone 10 s after the last report); the same book, the same evidence. For
+`move` it is their bridge that says `near`, from the square the game server showed.
 
 If no companion has called for 60 s, an order has at most 30 s left. A companion that comes back gets
 the full time back.

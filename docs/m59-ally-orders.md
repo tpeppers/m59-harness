@@ -18,6 +18,12 @@ every packet. When the lease ends, the order ends as `lease-ended`. Survival sta
 **Come when called.** A bot walking somewhere of its own accord (a town trip, its farm) refuses the lease.
 Acquire with `"interrupt_own_trip": true` and that journey is ended first. Only its own: a journey ordered by
 a script, a bot or another person, and an errand's hold, still refuse, with the reason in `blocked_reason`.
+Add `"pause_scripts": true` to set a script aside as well: it gets the bot back on release or lapse. Money or goods
+in flight, a person at the keyboard, somebody else's lead and survival still refuse.
+
+**A person outranks a script.** While a commander leads a bot, no script can claim it, at the broker or at the
+keeper's own port: it hears "led by <name>". Fleetscripts wait for the bot and then go on. Before 2026-12-27 any
+claim overwrote any other, and a supervisor took a bot one second into `follow`.
 
 ## Giving an order
 
@@ -40,6 +46,7 @@ The same locks as `/v1/orders`: loopback, bearer, no browser `Origin`, exact key
 | `take` | `room`,`target_id` | when it left the floor; three tries, then the reason (too heavy, cannot get to it) |
 | `take_all` | `name` | when none is left; several bots share the floor |
 | `cast` | `room`,`spell`, optional `target_id` | after the cast |
+| `bring` | `item`,`amount` | when the leader has it: the bot comes, offers exactly that many, and waits for the trade |
 | `rest` | - | never; stays sitting |
 | `stand_down` | - | at once: stops the running step, clears the queue |
 
@@ -55,6 +62,23 @@ three squares it then counts as `done`, "as close as they can get". "Gone" is wh
 
 `GET /v1/allies` gives one row per ally: name, `driver` (bot, person, offline), room, square, health, mana,
 vigor, order, queue and `alerts` (`dead`, `hurt` at 35% or less, `lost`, `stuck`). It never holds a token. `binding` beside the rows is what `acquire` asks for: fleet, broker pid and game server.
+
+Each row also has `order.progress` for a journey (`crossed`, `left`, `destination_name`) and `paused_work`, the script set aside.
+
+## What else the gateway answers
+
+Shapes: `ALLY-CONTRACT.md` in the client repository. All are loopback and bearer, like the orders.
+
+| route | |
+|---|---|
+| `GET /v1/link` | is the broker there; 503 `no-link`. Poll it |
+| `GET /v1/ally/detail?agent=` | vitals, pack, vault, abilities, each with a `state` and its age. Never a game read |
+| `GET /v1/safe-spots?room=`, `/v1/places?q=&from=` | from the harness's own books (`m59-ally-data.mjs`) |
+| `GET /v1/scripts`, `/item?id=`, `/runs`; `POST /run`, `/stop` | one process for each run (`m59-script-runs.mjs`), only on bots the caller may lead |
+| `POST /v1/ally/me` | a player with no harness client: what the server showed them, in return for the orders to draw |
+
+People take the same `POST /v1/ally/orders`, without a lease: they are asked ([`m59-person-orders.md`](m59-person-orders.md)).
+One request names bots or people, not both (`mixed`).
 
 ## Following somebody out of the room
 

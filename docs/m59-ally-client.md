@@ -8,7 +8,8 @@ are the lasting ones of [`m59-ally-orders.md`](m59-ally-orders.md).
 |---|---|
 | `tools/m59-ally-desk.mjs` | who may lead, what the words mean, one lease for each bot, what the person is told |
 | `tools/plans/allies.mjs` | the two rows `ally.order` and `ally.line` of the plan desk |
-| `tools/m59-plan-desk.mjs` | protocol 3 of the client's files (the header lists its rows) |
+| `tools/m59-plan-desk.mjs` | protocols 3 and 4 of the client's files (the header lists their rows) |
+| `tools/plans/fleetscripts.mjs`, `tools/m59-script-runs.mjs` | scripts from the client: the form, dry runs, runs and `fs.stop` |
 | `Meridian59/module/merintr/allyorders.c` | client: the menu and the commands |
 | `Meridian59/clientd3d/orderpick.c` | client: which object and which floor square a click means |
 
@@ -28,7 +29,7 @@ the lease and the broker calls are the same. The desk is started by the broker, 
 ## Orders
 
     order <who> follow | assist | attack [all] <creature> | take [all] <item> | go here | go <room number>
-                hold | rest | heal [name] | cast <spell> [at <name>] | stop
+                hold | rest | heal [name] | cast <spell> [at <name>] | bring [<how many>] <item> | stop
 
 - `who`: a name (half of it is enough when it is one person's), several with commas, one of the client's saved
   name groups, `all` or nothing (those in this room, and those already with you), or `fleet` (every bot).
@@ -38,6 +39,14 @@ the lease and the broker calls are the same. The desk is started by the broker, 
 
 Answers appear in the message area as `Allies: ...`, and so does what comes later: arrived, none left, stuck,
 badly hurt.
+
+## Protocol 4
+
+What protocol 3 has, and: an ally's sheet (vitals, pack, vault, abilities), safe spots, places by name, script runs,
+the state of the link, the progress of a journey, people who can be asked, and what you share of yourself
+(`me.share`, `me.accept`). Nothing is shared until you turn it on; the choice is kept per character in
+`<plan desk>/share/<agent>.json`. The client asks with a `Q` row for the page that is open, and the desk reads
+nothing for a page that is not.
 
 An older client keeps protocol 1 or 2 and sees only the two rows. An older desk does not answer protocol 3, and a
 new client then falls back to 2 and 1 within a few seconds.
