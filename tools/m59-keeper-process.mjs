@@ -2544,6 +2544,9 @@ const server = createServer(async (req, res) => {
               }
               // Nobody casts sitting down: the server refuses it, and a called bot was often resting.
               await session.pacer.submit('rest', () => { guard('stand'); return c.stand(); });
+              // Nor at somebody behind his back ("You can't see your selected target").
+              const aim = spellHasTarget && target !== c.selfId ? c.room?.objects?.get?.(target) : null;
+              if (aim) await session.faceToward(aim, { beforePacket: guard });
               const heard = c.evSeq;
               await session.pacer.submit('cast', () => {
                 const live = guard('cast');
