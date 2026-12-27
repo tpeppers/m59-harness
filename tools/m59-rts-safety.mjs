@@ -92,6 +92,18 @@ const cancelReport = rec => ({ by: rec.by_label ?? originLabel(rec.by), origin: 
                                why: rec.why ?? null, at: rec.at ?? null,
                                summary: describePreemption(rec) });
 
+// THE SQUARE A STEP LANDS IN. A step along the grid names its square; a departure detour (getting clear of
+// where the body is jammed) names fine x/y instead. The move guard knew only the first, so a commander's walk
+// from a jammed spot died on its first step, every time, though the walker had a way out. Null: no square.
+export const RTS_SQUARE_UNITS = 64;
+export function rtsStepSquare(detail) {
+  if (!detail) return null;
+  if (Number.isSafeInteger(detail.col) && Number.isSafeInteger(detail.row)) return { col: detail.col, row: detail.row };
+  if (detail.col !== undefined || detail.row !== undefined) return null;
+  if (!Number.isFinite(detail.x) || !Number.isFinite(detail.y)) return null;
+  return { col: Math.floor(detail.x / RTS_SQUARE_UNITS), row: Math.floor(detail.y / RTS_SQUARE_UNITS) };
+}
+
 export function rtsJobReport(job, now = Date.now()) {
   if (!job) return undefined;
   const elapsed = Math.max(0, Math.round(((job.finishedAt || now) - job.startedAt) / 1000));

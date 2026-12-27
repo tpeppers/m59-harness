@@ -23,6 +23,8 @@ import {
 import { rtsCastArityOk } from './m59-rts-safety.mjs';
 import { perf } from './m59-perf.mjs';
 import { callerHeaders } from './m59-caller.mjs';
+import { ALLY_ORDERS_SCHEMA, AllyOrders, ORDER_KINDS, allyRoster } from './m59-ally-orders.mjs';
+import { hazardReason } from './m59-map.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 export const BROKER_RTS_READ_SCHEMA = 'm59-broker-rts-read/v1';
@@ -779,7 +781,7 @@ export async function dispatchCommanderRequest(reader, action, body, { now = Dat
 
   const common = ['order_id', 'fleet', 'broker_pid', 'server_host', 'server_port'];
   const allowed = action === 'acquire'
-    ? [...common, 'generation', 'agents', 'owner', 'lease_ms']
+    ? [...common, 'generation', 'agents', 'owner', 'lease_ms', 'interrupt_own_trip']
     : action === 'heartbeat'
       ? [...common, 'agents', 'lease_token', 'lease_ms']
       : action === 'release'
@@ -798,6 +800,8 @@ export async function dispatchCommanderRequest(reader, action, body, { now = Dat
     rows = exactCommanderRows(body.agents);
     assertAllowedRows(reader, rows);
     if (body.owner !== undefined) exactText(body.owner, 'commander owner', 80);
+    if (body.interrupt_own_trip !== undefined && typeof body.interrupt_own_trip !== 'boolean')
+      throw orderError(400, 'interrupt_own_trip must be a JSON boolean');
     if (body.lease_ms !== undefined &&
         (!exactInteger(body.lease_ms) || body.lease_ms < 5000 || body.lease_ms > 30000))
       throw orderError(400, 'commander lease_ms must be a numeric integer from 5000 to 30000');
@@ -831,6 +835,7 @@ export async function dispatchCommanderRequest(reader, action, body, { now = Dat
     ...(body.owner === undefined ? {} : { owner: body.owner }),
     ...(body.lease_token === undefined ? {} : { lease_token: body.lease_token }),
     ...(body.lease_ms === undefined ? {} : { lease_ms: body.lease_ms }),
+    ...(body.interrupt_own_trip === true ? { interrupt_own_trip: true } : {}),
   });
   return {
     schema: RTS_SCHEMA,
@@ -1386,6 +1391,60 @@ export function dispatchControlOrder(reader, body, options = {}) {
   throw orderError(400, 'order type must be attack, move, travel, context, or cancel');
 }
 
+// THE LASTING ORDERS (m59-ally-orders.mjs), wired to this gateway's reader. Everything they send goes
+// through `reader.order`, so it meets the same broker checks as a hand-made order.
+export const ALLY_TICK_MS = 500;
+export function createAllyOrders(reader, { sceneStore = null, map = null, now = Date.now, log = line => console.error(line) } = {}) {
+  const floors = new WeakMap();
+  return new AllyOrders({
+    fleet: reader.expectedFleet, server: reader.controlServer,
+    read: agents => reader.controlState(agents, { requireIdleKeeper: false }),
+    call: (tool, args) => reader.order(tool, args),
+    walkable: (room, col, row) => {
+      const scene = sceneStore?.get(room);
+      if (!scene?.planes?.flags) return true;
+      if (row > scene.rows || col > scene.cols) return false;
+      // Kept beside the scene, not on it: the scene object itself is served to clients.
+      if (!floors.has(scene)) floors.set(scene, Buffer.from(scene.planes.flags, 'base64'));
+      return !!(floors.get(scene)[(row - 1) * scene.cols + col - 1] & 0x01);
+    },
+    exits: room => {
+      const r = map?.rooms?.[String(room)];
+      return r ? { rows: r.rows, cols: r.cols, exits: [...(r.goExits ?? []).filter(e => !e.locked), ...(r.edgeExits ?? [])] } : null;
+    },
+    hazard: room => hazardReason(room),
+  }, { now, log });
+}
+
+function allyAgents(reader, value) {
+  const agents = value === undefined ? [...reader.allowedAgents] : value;
+  if (!Array.isArray(agents) || !agents.length || agents.length > 40 || agents.some(a => !cleanAgent(a)) ||
+      new Set(agents).size !== agents.length)
+    throw orderError(400, 'agents must be 1-40 different simple names');
+  return agents;
+}
+
+export async function dispatchAllyRequest(reader, allies, operation, body) {
+  if (!reader.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
+  const id = orderId(body);
+  if (operation === 'orders') {
+    assertExactKeys(body, ['order_id', 'broker_pid', 'agents', 'order', 'lease_token', 'mode'], 'ally order');
+    const agents = allyAgents(reader, body.agents ?? null);
+    const lease = opaqueCapability(body.lease_token, 'lease_token');
+    // Refused here, with a reason, rather than a tick later: wrong roster, server, or no lease.
+    const state = await reader.controlState(agents, { requireIdleKeeper: false, requireCommanderLease: true });
+    if (state.health.pid !== body.broker_pid) throw orderError(409, 'the broker restarted; acquire a new lease');
+    return { schema: ALLY_ORDERS_SCHEMA, order_id: id, orders: allies.submit({ id, agents, order: body.order,
+      lease_token: lease, broker_pid: body.broker_pid, ...(body.mode === undefined ? {} : { mode: body.mode }) }) };
+  }
+  if (operation === 'focus') {
+    assertExactKeys(body, ['order_id', 'target', 'lease_token'], 'ally focus');
+    return { schema: ALLY_ORDERS_SCHEMA, order_id: id,
+             ...allies.focus({ lease_token: opaqueCapability(body.lease_token, 'lease_token'), target: body.target }) };
+  }
+  throw orderError(404, 'unknown ally operation');
+}
+
 export class OrderDedupe {
   constructor({ maxEntries = 512, ttlMs = 60_000, now = Date.now } = {}) {
     this.maxEntries = Math.max(16, Math.min(4096, Number(maxEntries) || 512));
@@ -1728,7 +1787,7 @@ export class RealtimeHub {
 
 export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sceneStore = null,
                                       atlasGeneration = null, boundSceneStore = null,
-                                      orderDedupe = null }) {
+                                      orderDedupe = null, map = null, allies = null }) {
   if (boundSceneStore && !atlasGeneration)
     throw new Error('bound scene store requires the exact advertised atlas generation');
   if (boundSceneStore && boundSceneStore.generation !== atlasGeneration)
@@ -1745,12 +1804,16 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
     boundGeneration: atlasGeneration,
   });
   orderDedupe ||= new OrderDedupe();
+  allies ||= reader.ordersEnabled ? createAllyOrders(reader, { sceneStore, map }) : null;
+  const allyTimer = allies ? setInterval(() => { if (allies.active) allies.tick(); }, ALLY_TICK_MS) : null;
+  allyTimer?.unref?.();
   const server = http.createServer(async (req, res) => {
     if (!isLocalRequest(req)) return sendJson(res, 403, { error: 'RTS gateway is loopback-only' });
     const url = new URL(req.url, 'http://127.0.0.1');
     const commanderRoute = /^\/v1\/commander\/(acquire|heartbeat|release|status)$/.exec(url.pathname);
     const commerceRoute = /^\/v1\/commerce\/(status|catalog|prepare|commit)$/.exec(url.pathname);
-    const controlRoute = url.pathname === '/v1/orders' || commanderRoute || commerceRoute;
+    const allyRoute = /^\/v1\/ally\/(orders|focus)$/.exec(url.pathname);
+    const controlRoute = url.pathname === '/v1/orders' || commanderRoute || commerceRoute || allyRoute;
     if (req.method === 'POST' && controlRoute) {
       try {
         if (!reader.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
@@ -1765,15 +1828,17 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
         const body = await readJsonBody(req);
         const id = orderId(body);
         const operation = commanderRoute ? `commander.${commanderRoute[1]}`
-          : commerceRoute ? `commerce.${commerceRoute[1]}` : `orders.${body?.type || 'unknown'}`;
+          : commerceRoute ? `commerce.${commerceRoute[1]}`
+            : allyRoute ? `ally.${allyRoute[1]}` : `orders.${body?.type || 'unknown'}`;
         const result = await orderDedupe.execute(id, { operation, body }, () =>
           commanderRoute ? dispatchCommanderRequest(reader, commanderRoute[1], body)
             : commerceRoute ? dispatchCommerceRequest(reader, commerceRoute[1], body)
+              : allyRoute ? dispatchAllyRequest(reader, allies, allyRoute[1], body)
               : dispatchControlOrder(reader, body, { sceneStore }));
-        const status = url.pathname === '/v1/orders' || commerceRoute?.[1] === 'commit' ? 202 : 200;
+        const status = url.pathname === '/v1/orders' || allyRoute?.[1] === 'orders' || commerceRoute?.[1] === 'commit' ? 202 : 200;
         return sendJson(res, status, result);
       } catch (error) {
-        return sendJson(res, error.status || 503, { error: error.message, schema: RTS_SCHEMA });
+        return sendJson(res, error.status || 503, { error: error.message, ...(allyRoute && error.code ? { code: error.code } : {}), schema: RTS_SCHEMA });
       }
     }
     if (controlRoute) return sendJson(res, 405, { error: 'control endpoints require POST', schema: RTS_SCHEMA });
@@ -1821,6 +1886,20 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
           },
         });
       }
+      // WHO YOU LEAD: one row per ally, with the order each is on. A read like the snapshot, and like it
+      // without any lease or control token.
+      if (url.pathname === '/v1/allies') {
+        const asked = [...url.searchParams.getAll('agent'), ...(url.searchParams.get('agents') || '').split(',')].filter(Boolean);
+        const agents = asked.length || reader.allowedAgents.size ? allyAgents(reader, asked.length ? asked : undefined) : [];
+        const world = await reader.aggregateState(agents);
+        if (!world) throw orderError(503, 'the ally roster needs the broker aggregate endpoint');
+        const people = new Set(Object.keys(world.native_clients?.clients ?? {}));
+        return sendJson(res, 200, { schema: ALLY_ORDERS_SCHEMA, broker_pid: world.health?.pid ?? null, observed_at: world.observed_at ?? null,
+          // What /v1/commander/acquire wants back, so a client needs no second place to learn it.
+          binding: { fleet: reader.expectedFleet, broker_pid: world.health?.pid ?? null,
+            server_host: reader.controlServer?.host ?? null, server_port: reader.controlServer?.port ?? null },
+          orders: reader.ordersEnabled, allies: allyRoster(world, allies, { people }) });
+      }
       if (url.pathname === '/v1/contract') {
         if (reader.ordersEnabled) {
           try { await reader.controlState([...reader.allowedAgents], { requireIdleKeeper: false }); }
@@ -1847,7 +1926,8 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
                                         'commander-lease-acquire-heartbeat-release',
                                         'commerce-cached-status', 'commerce-on-demand-catalog',
                                         'commerce-prepare-commit',
-                                        'exact-two-sided-player-trade'] : [])],
+                                        'exact-two-sided-player-trade',
+                                        'ally-standing-orders'] : [])],
           writes,
           pvp: false,
           action_catalogue: {
@@ -1864,6 +1944,9 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
             orders: '/v1/orders',
             commander: '/v1/commander/{acquire,heartbeat,release,status}',
             commerce: '/v1/commerce/{status,catalog,prepare,commit}',
+            ally: '/v1/ally/{orders,focus}',
+            allies: 'GET /v1/allies',
+            ally_order_kinds: ORDER_KINDS,
             bearer_required: true,
             browser_origins: false,
             idempotency: 'order_id exact-payload dedupe',
@@ -2046,7 +2129,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
       return sendJson(res, error.status || 503, { error: error.message, schema: RTS_SCHEMA });
     }
   });
-  server.on('close', () => hub.close());
+  server.on('close', () => { if (allyTimer) clearInterval(allyTimer); hub.close(); });
   return server;
 }
 
@@ -2158,7 +2241,7 @@ async function main() {
     boundGeneration: atlasGeneration,
   });
   const server = createGatewayServer({
-    reader, reconcileMs, hub, sceneStore, atlasGeneration, boundSceneStore,
+    reader, reconcileMs, hub, sceneStore, atlasGeneration, boundSceneStore, map: atlasGeneration.legacySceneMap(),
   });
   const nativeServer = createNativeStreamServer({ reader, hub });
   server.listen(port, '127.0.0.1', () => {

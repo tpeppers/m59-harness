@@ -422,6 +422,29 @@ console.log('\nB. WHAT IS NEVER DROPPED');
   ok('a posted room caster and a bare-handed trainee are never made room for a weapon they will not hold',
      caster.ap.unarmedRoomShort(caster.c) === null && brawler.ap.unarmedRoomShort(brawler.c) === null &&
      (await brawler.ap.unarmedMakeSpace(brawler.c, 2_000_000_000)) === false && brawler.floorDrops.length === 0);
+  // A POST IS A PLACE (Loial, 2026-12-25): room_enchant {rooms: [153]} left on a body farming 544 exempted it from
+  // re-arming everywhere, and it fought bare-handed for hours. Outside its rooms it is a body that fights.
+  const posted = prodBody({ room: 153, policy: { roomEnchant: { enabled: true, rooms: [153] } } });
+  const away = prodBody({ room: 544, policy: { roomEnchant: { enabled: true, rooms: [153] } } });
+  const anywhere = prodBody({ room: 544, policy: { roomEnchant: { enabled: true, rooms: [] } } });
+  ok('a room caster is exempt only in a room of its post (or anywhere when no rooms are named)',
+     posted.ap.postedRoomCasterHere() === true && away.ap.postedRoomCasterHere() === false &&
+     anywhere.ap.postedRoomCasterHere() === true &&
+     /room caster/.test(posted.ap.weaponReserveNow(posted.c).why ?? '') &&
+     !/room caster/.test(away.ap.weaponReserveNow(away.c).why ?? ''),
+     J({ posted: posted.ap.weaponReserveNow(posted.c).why, away: away.ap.weaponReserveNow(away.c).why }));
+  // ...but ON THE WAY TO ITS POST it is still the caster: a live or suspended journey to a post room keeps it.
+  const walking = prodBody({ room: 544, policy: { roomEnchant: { enabled: true, rooms: [153] } } });
+  walking.ap.inert = { travelling: true, to: 153 };
+  const resuming = prodBody({ room: 544, policy: { roomEnchant: { enabled: true, rooms: [153] } } });
+  resuming.ap.suspendedJourney = { to: 153 };
+  const elsewhere = prodBody({ room: 544, policy: { roomEnchant: { enabled: true, rooms: [153] } } });
+  elsewhere.ap.inert = { travelling: true, to: 552 };
+  ok('a room caster walking to (or waiting to resume a journey to) its post keeps the exemption; to elsewhere does not',
+     walking.ap.postedRoomCasterHere() === true && resuming.ap.postedRoomCasterHere() === true &&
+     elsewhere.ap.postedRoomCasterHere() === false,
+     J({ walking: walking.ap.postedRoomCasterHere(), resuming: resuming.ap.postedRoomCasterHere(),
+         elsewhere: elsewhere.ap.postedRoomCasterHere() }));
   const g = prodBody();
   g.ap.facultyHeld = fac => fac === 'economy';
   const t0 = 2_000_000_000;

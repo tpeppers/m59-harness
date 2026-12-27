@@ -38,6 +38,8 @@ What to fight — [`docs/m59-combat.md`](../../docs/m59-combat.md):
 - Heavy armour is worse here, but BARE is worse than all of it.
 - The Graveyard of Tos generates nothing for 85 minutes in every two hours, and the clock is arithmetic on the wall clock.
 - The engagement ceiling is a proportion with ONE home; `max_threat_over` is accepted and no longer consulted.
+- Karma gating is the server's arithmetic, not a sign test: a karma-0 creature is never refused, and a kill's cost is `killKarmaChange(own karma, victim)` as run (the paren bug scores monster kills at swing 10). Fungus beasts are +10, not 0. [Karma and kills](../../docs/m59-combat.md#karma-and-kills--the-servers-arithmetic-not-a-sign-test).
+- A posted room caster is a PLACE, not a flag: roomEnchant unarmed exemptions apply only in `roomEnchant.rooms` or on a journey to one (`postedRoomCasterHere`); elsewhere it re-arms like any fighter.
 
 
 - **Hunt bands are scaled by level, and the ceiling is not a safety net.**
@@ -51,3 +53,12 @@ What to fight — [`docs/m59-combat.md`](../../docs/m59-combat.md):
   over-level. If a character is losing HP over successive passes, route them to
   a weaker-mob room or an inn — do not raise the ceiling. See
   `docs/GOAP-HANDOFF.md` § "Scaled hunt bands" for the full table.
+
+## A word said in a trance steers it
+
+**THE PACER LETS `say` THROUGH A CAST HOLD** (`CONCENTRATION_SAFE`, `m59-game.mjs`), because for most
+spells speech is harmless. It is not for all of them: speaking during PFLAG_TRANCE posts
+`SomethingSaidDuringTrance` to the trance spell (`user.kod:4077-4090`), and distill, elusion, engrave,
+illform, morph and hunt call `BreakTrance(EVENT_STEER)` and take the spoken word as their TARGET
+(`elusion.kod:138-145`, `distill.kod:330-340`). A keeper chore that speaks on its own initiative
+(`factionAsk`) must check `s.pacer.holdUntil` itself and stay silent while it is in the future.

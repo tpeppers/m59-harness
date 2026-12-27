@@ -92,11 +92,11 @@ section('the bytes on the wire: BP_REQ_PUT {number-tagged id, count} {chest}');
 // nibble is CLIENT_TAG_NUMBER) and applies UserPut (user.kod:3882): a NumberItem with no count or a count outside
 // 1..piNumber moves nothing (Split, numbitem.kod:253); a chest that will not hold the split part refuses it whole and
 // it rejoins the pack. `cap` is how many more units a chest will take.
-function fakeKeeper({ pack, chests }) {
+function fakeKeeper({ pack, chests, self = { row: 18, col: 4 } }) {
   const notes = [], sent = [];
   const objects = new Map(chests.map(ch => [ch.id, { id: ch.id, name: 'chest', nameRsc: ch.id, row: 18, col: 2 + ch.id % 7 }]));
   const c = {
-    evSeq: 0, events: [], self: { row: 18, col: 4 }, me: { name: 'Tester' }, saveCount: 3, savePausedAt: null,
+    evSeq: 0, events: [], self: { ...self }, me: { name: 'Tester' }, saveCount: 3, savePausedAt: null,
     room: { objects }, inventory: pack, using: new Set([900]),
     rsc: { get: (r) => (objects.has(r) ? 'chest' : null) },
     requestInventory() {},
@@ -211,6 +211,16 @@ section('refusals: a malformed entry moves nothing; worn never moves');
   const w = fakeKeeper({ pack: PACK(), chests: [{ id: 2578, items: [] }] });
   await w.k.hallWithdraw([], { deposit: ['hammer:1', 'id:900'] });
   ok(w.c.inventory.some(x => x.id === 900) && !w.sent.length, 'the worn hammer: never sent, by name with a count or by id');
+}
+
+// 714, 2026-12-25: bodies in door 3's stub, 12+ squares from every chest, could not get but COULD put (UserPut has no
+// range check). The get-side reach rule must not touch the put side.
+section('deposits are unaffected by the get reach rule: a put from 13 squares away still goes in, and says nothing of reach');
+{
+  const g = fakeKeeper({ pack: PACK(), chests: [{ id: 2578, items: [] }], self: { row: 7, col: 5 } });
+  const r = await g.k.hallWithdraw([], { deposit: ['elderberry:150'] });
+  ok(units(g.chests[0].items, 'elderberry') === 150 && r.ok === true, '150 in, ok', JSON.stringify(r));
+  ok(!r.why && !r.chests_out_of_reach, 'no reach complaint on a deposit-only run', JSON.stringify(r));
 }
 
 rmSync(scratch, { recursive: true, force: true });

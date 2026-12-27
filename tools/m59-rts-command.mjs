@@ -63,6 +63,35 @@ export function exactRtsRoomBinding({ expectedRoomNum, actualRoomNum,
   return { room_num: actual, room_object_id: objectId };
 }
 
+// COME WHEN CALLED. A bot walking somewhere of its own accord (to a bank, to its farm) refuses every
+// commander, and a fleet is walking somewhere most of the time. With `interrupt_own_trip` the lease
+// first ends such a journey.
+//
+// ONLY ITS OWN. A journey somebody else ordered (a script, a bot, another person), an errand's hold and
+// anything not known to be the keeper's own choice are left alone, and the lease is refused as before.
+export async function callOffOwnTrip({ state, refresh, cancel, inert }, { limitMs = 6000, everyMs = 400, settleMs = 3000,
+  now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  const from = now(), until = from + limitMs;
+  for (let asked = 0; ; ) {
+    await refresh();
+    const s = state(), why = inert()?.why ?? null, busy = s?.job?.busy ?? null;
+    if (!why && !busy) return { free: true, called_off: asked > 0 };
+    if (s?.hold) return { free: false, why: `on an errand: ${s.hold.why ?? 'held'}` };
+    const by = s?.movement?.order?.origin?.source ?? null;
+    if (by && by !== 'keeper') return { free: false, why: `${why ?? busy}, ordered by ${by}` };
+    // No live order: a cancel of ours still settling, or the last commander's step, which dies on its next
+    // packet now that the lease is gone. Anything still there after a moment is somebody else's.
+    if (!by && !asked && (why || now() - from >= settleMs)) return { free: false, why: why ?? busy };
+    if (now() >= until) return { free: false, why: `${why ?? 'its own trip'} did not end in time` };
+    if (by) {
+      const r = await cancel();
+      if (r?.refused || r?.error) return { free: false, why: r.why ?? r.refused ?? r.error };
+      asked++;
+    }
+    await sleep(everyMs);
+  }
+}
+
 const opaque = prefix => `${prefix}_${randomBytes(24).toString('base64url')}`;
 
 function boundedTtl(value, fallback, min, max) {

@@ -561,7 +561,8 @@ export class GearUpkeepPart {
     let exempt = null;
     if (!c) exempt = 'no client';
     else if (this.policy?.neverAttack === true) exempt = 'never_attack: this character swings nothing';
-    else if (this.policy?.roomEnchant?.enabled) exempt = 'posted as a room caster: holding no weapon is the job';
+    else if (this.postedRoomCasterHere?.() ?? !!this.policy?.roomEnchant?.enabled)
+      exempt = 'posted as a room caster: holding no weapon is the job';
     else if (c.pvpGearActive) exempt = 'PvP gear is on';
     else { try { if (this.bareHandedByTraining?.() === true) exempt = 'training bare-handed on its own ground'; } catch { /* not exempt */ } }
     const enabled = this.policy?.weaponReserve !== false;

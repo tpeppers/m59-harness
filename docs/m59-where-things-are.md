@@ -15,6 +15,7 @@ this file is read on purpose, not loaded on every turn.
 | debug a keeper, a death, a stall, or a rate that reads zero | [`docs/m59-keeper.md`](docs/m59-keeper.md) |
 | buy, sell, trade, supply, bank, or change a loadout | [`docs/m59-economy.md`](docs/m59-economy.md) |
 | send any guild command, or found or fund a hall | [`docs/m59-guilds.md`](docs/m59-guilds.md) |
+| read FACTION POWER STANDINGS (/faction Court standings), or change whether characters ASK the court rumour NPCs and lieges (`faction_ask`, `substrate/faction-ask-<fleet>.json`, `node tools/m59-faction-ask.mjs`) | [`docs/m59-economy.md`](docs/m59-economy.md#faction-standings--asking-the-court), `tools/m59-faction-ask.mjs` |
 | parse a packet, read a stat, trust a reply, or hit a player | [`docs/m59-protocol-traps.md`](docs/m59-protocol-traps.md) |
 | touch a board, the compendium or the planner | [`docs/m59-boards.md`](docs/m59-boards.md) |
 | launch or change the DebugClient (the patched client L starts), or its DUM / MANAGE tabs | [`docs/m59-debugclient.md`](docs/m59-debugclient.md), then [`docs/m59-plan-tab.md`](docs/m59-plan-tab.md) for MANAGE |

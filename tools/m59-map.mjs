@@ -1532,6 +1532,117 @@ function safestPath(map, fromNum, toNum, avoid, danger, budget, transitOk = null
     : { found: false, hops: [], reason: `no route from ${fromNum} to ${toNum} in the graph` };
 }
 
+// WHICH OF THE STRICT PASS'S REFUSALS A ROUTE IGNORES. A crossing the transit view refuses is
+// `cameFrom>room>goingTo`; a hop the caller blocked is `from>to`. The first hop is entered
+// from nowhere, so it is never a crossing (World.route answers for it with blockedHops).
+function relaxationsOf(hops, transitOk, blockedHops) {
+  const out = [];
+  for (let i = 0; i < hops.length; i++) {
+    const h = hops[i];
+    if (blockedHops?.has(`${h.from}>${h.to}`)) out.push(`${h.from}>${h.to}`);
+    if (i > 0 && transitOk?.(h.from, hops[i - 1].from, h.to) === false)
+      out.push(`${hops[i - 1].from}>${h.from}>${h.to}`);
+  }
+  return out;
+}
+
+// GIVE UP AS FEW OF THE STRICT PASS'S REFUSALS AS THE JOURNEY NEEDS, NOT ALL OF THEM AT ONCE.
+//
+// The permissive pass used to drop every transit refusal and every blocked hop together, so one
+// refusal the journey genuinely cannot avoid erased every other refusal on the map. West
+// Merchant Way (545), 2026-12-24, is the measured case. 545 is a road valley under a plateau: a
+// body entering from Marion (535), the Ice Pass (544) or the north (554) lands in one component
+// that reaches only those three exits, while the south doors to 556 and 546 sit on the plateau,
+// 1280-1664 units up a face the mover cannot climb. The bake knows it — `transitOk(545, 554|544|
+// 535, 556|546)` is false — and the operator says the same: a few entrances reach every exit,
+// most reach a few. But every journey to the Den of Shadows (703) is permissive, because the
+// bake refuses the guild door's last crossing (568 -> 703, a door-tile pocket the fleet walks
+// every day), and that one unavoidable refusal took 545's down with it. So 104 -> 703 planned
+// ...554 > 545 > 556 > 557... and Pepe walked at the plateau face from 19:07 to 21:02: a failed
+// exit walk in 545, a detour west into 535, and from there a permissive replan straight back
+// through 535 > 545 > 556, 233 room crossings ping-ponging 545/535/544/200 until another session
+// changed his destination. Zoot hit the same wall on 2026-12-22.
+//
+// Not a 545 special case, and not an exit ban: 556 and 546 are legitimate exits for a body that
+// came in from 556 (it reaches all five), so `m59-oneway.json`, which bans a whole exit the way
+// 599 -> 598 and 589 -> 599 are banned, cannot express it. Which exits a room reaches depends on
+// where in it you are, and that is exactly what the directed per-anchor bake already says. So:
+// count the refusals a route ignores, and prefer the route that ignores fewest, within the same
+// detour budget the danger search uses. 104 -> 703 then ignores only 568's door and goes round
+// the plateau by 535 > 536 > 537 > 547, as 104 -> 568 always did.
+//
+// RUNS ONLY WHEN IT CAN CHANGE SOMETHING: a permissive route that ignores at most one refusal is
+// returned exactly as before (none is impossible — the strict pass already failed), and so is
+// any route no cheaper alternative exists for. The search honours everything the permissive pass
+// honours (the first-hop list, NEVER_ENTER, NO_THROUGH_ROAD) and treats the soft avoid set as
+// hard, so it can never trade a refusal for the orc pit; a crossing already confirmed one-way
+// (`barred`) is never ignored. The chosen refusals are then handed to the ordinary strict pass,
+// so danger, ties and walk cost are ranked as they always were.
+function _fewerRelaxations(map, fromNum, toNum, loose,
+                           { avoid, danger, allowHazardDestination, transitOk, blockedHops,
+                             crossCost, availableFirstHops, barred }) {
+  const looseHops = loose?.hops ?? [];
+  const ignored = relaxationsOf(looseHops, transitOk, blockedHops);
+  if (ignored.length < 2) return null;
+  const maxK = ignored.length - 1;
+  const maxHops = looseHops.length * DETOUR_FACTOR + DETOUR_SLACK;
+  const from = Number(fromNum), to = Number(toNum);
+  const skip = new Set([...NEVER_ENTER.keys(), ...NO_THROUGH_ROAD.keys(), ...(avoid ?? [])]
+    .map(Number).filter(r => r !== from && r !== to));
+  // States are (room, door we came in by); a state reached again with as many refusals or more,
+  // at a depth no shallower (breadth-first), can never do better.
+  const bestK = new Map([[`null>${from}`, 0]]);
+  let frontier = [{ at: from, cameFrom: null, k: 0, relaxed: [] }];
+  let answer = null;
+  for (let depth = 0; depth < maxHops && frontier.length; depth++) {
+    const next = [];
+    for (const s of frontier) {
+      for (const ex of passableExits(map, s.at)) {
+        const dest = Number(ex.to);
+        if (!Number.isFinite(dest)) continue;
+        if (depth === 0 && availableFirstHops != null && !availableFirstHops.has(dest)) continue;
+        let k = s.k;
+        const relaxed = [...s.relaxed];
+        const hopKey = `${s.at}>${dest}`;
+        if (blockedHops?.has(hopKey)) { k++; relaxed.push(`hop:${hopKey}`); }
+        if (s.cameFrom != null) {
+          if (barred?.has(`${s.cameFrom}>${s.at}>${dest}`)) continue;
+          if (transitOk?.(s.at, s.cameFrom, dest) === false) { k++; relaxed.push(`cross:${s.at}>${dest}`); }
+        }
+        if (k > maxK || (answer && k >= answer.k)) continue;
+        if (dest === to) { answer = { k, relaxed }; continue; }
+        if (skip.has(dest)) continue;
+        const key = `${s.at}>${dest}`;
+        if (bestK.has(key) && bestK.get(key) <= k) continue;
+        bestK.set(key, k);
+        next.push({ at: dest, cameFrom: s.at, k, relaxed });
+      }
+    }
+    frontier = next;
+  }
+  if (!answer) return null;
+  // A REFUSAL IS GIVEN UP AS "CROSS THIS ROOM TOWARD THAT DOOR", FROM WHICHEVER DOOR THE STRICT
+  // PASS LIKES. Keyed on the entry door too, the strict replan could only follow the one route
+  // the search above happened to find, and 104 -> 703 went by 150 and 576 instead of the way the
+  // danger ranking sends 104 -> 568. The count check below still holds the line.
+  const allow = new Set(answer.relaxed);
+  const ok = (r, a, b) => {
+    if (barred?.has(`${a}>${r}>${b}`)) return false;
+    if (allow.has(`cross:${r}>${b}`)) return null;
+    return transitOk ? transitOk(r, a, b) : null;
+  };
+  const stillBlocked = blockedHops?.size
+    ? new Set([...blockedHops].filter(h => !allow.has(`hop:${h}`))) : null;
+  const plan = findPath(map, fromNum, toNum,
+    { avoid, danger, allowHazardDestination, transitOk: ok,
+      blockedHops: stillBlocked?.size ? stillBlocked : null,
+      crossCost, availableFirstHops, strictTransit: true });
+  if (!plan.found) return null;
+  const used = relaxationsOf(plan.hops ?? [], transitOk, blockedHops);
+  if (used.length >= ignored.length) return null;
+  return { ...plan, relaxed: used, relaxed_instead_of: ignored };
+}
+
 // TRY THE SAFER WAY FIRST, THEN THE ONLY WAY.
 //
 // Two passes rather than edge weights, deliberately. A weighted search is the textbook
@@ -1636,7 +1747,12 @@ function _findPathImpl(map, fromNum, toNum,
                            `drop (${[...barred].join(', ')}); a way up would be a declared jump ` +
                            'in substrate/m59-falljumps.json' };
         }
-        const hops = loose.hops ?? [];
+        // Fewest refusals first (see _fewerRelaxations); the drop check below then runs on the
+        // route actually chosen, so a confirmed drop is barred whichever pass found it.
+        const plan = _fewerRelaxations(map, fromNum, toNum, loose,
+          { avoid, danger, allowHazardDestination, transitOk, blockedHops, crossCost,
+            availableFirstHops, barred }) ?? loose;
+        const hops = plan.hops ?? [];
         let added = false;
         for (let i = 1; i < hops.length; i++) {
           const key = `${hops[i - 1].from}>${hops[i].from}>${hops[i].to}`;
@@ -1644,14 +1760,18 @@ function _findPathImpl(map, fromNum, toNum,
           if (transitOk?.(hops[i].from, hops[i - 1].from, hops[i].to) !== false) continue;
           if (transitRefused(hops[i].from, hops[i - 1].from, hops[i].to)) { barred.add(key); added = true; }
         }
-        if (!added) return { ...loose, transit_unverified: true,
+        if (!added) return { ...plan, transit_unverified: true,
                              ...(barred.size ? { one_way_avoided: [...barred] } : {}) };
       }
     }
     const loose = findPath(map, fromNum, toNum,
       { avoid, danger, allowHazardDestination, transitOk: null, blockedHops: null,
         crossCost, availableFirstHops });
-    return loose.found ? { ...loose, transit_unverified: true } : loose;
+    if (!loose.found) return loose;
+    const plan = _fewerRelaxations(map, fromNum, toNum, loose,
+      { avoid, danger, allowHazardDestination, transitOk, blockedHops, crossCost,
+        availableFirstHops, barred: null }) ?? loose;
+    return { ...plan, transit_unverified: true };
   }
   const crossing = strictTransit ? transitOk : null;
   const blocked = strictTransit ? blockedHops : null;

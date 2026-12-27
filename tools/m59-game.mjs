@@ -2034,11 +2034,16 @@ class Session {
   // character's own faction bonus — all prose said once. Appended to a shared JSONL log rather
   // than a broker cache, because this runs in every keeper process and the faction-status
   // cache is inert here.
+  //
+  // An answering NPC's line goes to the faction asker first (m59-faction-ask.mjs, installed by the keeper): it pairs a
+  // reply with the word one of ours said, and leaves a line to the keeper whose ask is in flight, so one sentence is
+  // written once. Everything else is recorded here with the room it was heard in and the speaker's name.
   noteFactionIntel(ev) {
     try {
+      if (this.factionAsker?.observe?.(ev)) return;
       const c = this.client;
       noteFactionLine(ev, { server: c?.host ? `${c.host}:${c.port}` : null,
-                            character: c?.me?.name ?? null });
+                            character: c?.me?.name ?? null, room: this.world?.room?.num ?? null });
     } catch { /* bookkeeping never costs an event */ }
   }
 
@@ -2789,6 +2794,8 @@ class Session {
       // CHANGING ROOM BREAKS A TRANCE (player.kod:1457), so an automatic hold has nothing left to protect.
       if (ev.kind === 'room-entered') {
         this.pacer?.endAutoTrance?.('changed room');
+        // A pending faction question is abandoned by leaving the room (left_room), never answered by the next one.
+        try { this.factionAsker?.observe?.(ev); } catch { /* bookkeeping never costs an event */ }
         // LEAVING A ROOM IS WHEN IDLE GEAR IS CHECKED (a robe worn in the inn comes off at the door).
         // Off the event loop's back, and a no-op unless a strategy answers idleGear.
         const t = setTimeout(() => idleGearCheck(this, { why: 'room change', force: true }).catch(() => {}), 250);

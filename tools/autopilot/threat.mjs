@@ -21,8 +21,9 @@ import { continuingProvenRefugeLeg } from '../m59-refuge-leg.mjs';
 import { CROWD_SQUARES, travelHuntBudget, travelHuntDecision, travelHuntSettings } from '../m59-travel-hunt.mjs';
 import { OF } from '../m59-parse.mjs';
 import * as party from '../m59-party.mjs';
-import { creatureByName, karmaSafe, loadSpawns } from '../m59-spawns.mjs';
+import { creatureByName, karmaSafe, killKarmaChange, loadSpawns } from '../m59-spawns.mjs';
 import { recordTactic } from '../m59-tactics.mjs';
+import { PLAYER_REACH } from '../m59-safespots.mjs';
 import { CLEAR_PATH_MS, FIGHT_BACK_GAP_MS, GOING_STATES, PULSE_MS, REACH, SPAWN_FILE, STARVED_FIGHT_VIGOR, UNREACHABLE_SPOT_MS, advancesUs, crowdedSquares, engagementRefusal, pct } from '../m59-autopilot.mjs';
 
 const OCEAN_RANGED_RETREAT = 'exposed to mollusk rock throws after taking damage';
@@ -496,7 +497,13 @@ export class ThreatPart {
     if (this.policy.ignoreUnreachablePrey === false) return null;
     const bad = this.unreachablePreyIn(room);
     if (!bad) return null;
-    return o => o?.col != null && o?.row != null && bad.has(`${o.col},${o.row}`);
+    // A MONSTER IN REACH IS NOT UNREACHABLE, whatever square it stands on: the memory says we could not walk
+    // beside that square, and something within PLAYER_REACH of us can be hit from where we stand. Without this a
+    // creature hitting us from a remembered square would be filtered out of the hunt AND out of fight() itself.
+    const me = this.s?.client?.self;
+    return o => o?.col != null && o?.row != null && bad.has(`${o.col},${o.row}`) &&
+      !(me && !me.predicted && Number.isFinite(me.row) && Number.isFinite(me.col) &&
+        Math.hypot(o.col - me.col, o.row - me.row) <= PLAYER_REACH);
   }
 
   // A failed rest must choose somewhere else on the next attempt. This is local,
@@ -967,14 +974,36 @@ export class ThreatPart {
   // per character, and the price is named: an attacker we may not strike is left to the
   // survival ladder (the flee line still fires) and to whoever is clearing the room for us.
   // Returns null, or a refusal shaped like engagementRefusal's.
+  //
+  // WHAT "THE WRONG WAY" MEANS is the server's own arithmetic (killKarmaChange, mirroring
+  // player.kod CalculateKarmaChangeFromKill), read against this body's karma right now:
+  // a karma-0 creature is never refused (the act is worth 0), a same-sign creature weaker
+  // than us costs nothing and is not refused, and anything with a nonzero cost in the
+  // protected direction is. Only when our own karma is not on the wire yet does it fall
+  // back to the sign rule (good takes <= 0, evil takes >= 0).
   karmaForbids(name) {
     if (!this.policy?.karmaStrict || !this.policy?.karma || !name) return null;
     const info = creatureByName(loadSpawns(SPAWN_FILE), name);
     if (info?.karma == null) return null;
-    if (karmaSafe(info.karma, this.policy.karma)) return null;
+    const own = this.ownKarma();
+    if (karmaSafe(info.karma, this.policy.karma, own)) return null;
+    const change = own == null ? null : killKarmaChange(own, info.karma);
     return { name, level: info.level ?? null, rating: info.attack_rating ?? null, karma_strict: true,
+             karma: info.karma, own_karma: own, karma_change: change == null ? null : change / 100,
              why: `karma_strict: killing a ${name} (karma ${info.karma}) moves a ${this.policy.karma} ` +
-                  "character's karma the wrong way" };
+                  "character's karma the wrong way" +
+                  (change == null ? ' (own karma unknown: sign rule)'
+                                  : ` (${change / 100} a kill at karma ${own})`) };
+  }
+
+  // This body's karma in natural units as the server last sent it (the stat is GetKarma,
+  // piKarma/100), or null when it has not arrived — never 0 by default, because 0 is a
+  // real karma with its own answers.
+  ownKarma() {
+    const v = this.s?.client?.statsById?.get?.('karma')?.value;
+    if (v == null || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
   }
 
   refuseEngagement(name) {

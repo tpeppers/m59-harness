@@ -7,6 +7,7 @@ import { loadMap } from './m59-map.mjs';
 import { doorsFor } from './m59-doorplan.mjs';
 import { waitForDoorOpen, refusedToGo, doorRetryAt } from './m59-door-wait.mjs';
 import { noteDoorPressRefused, doorPressPose } from './m59-door-refusal.mjs';
+import { OF } from './m59-parse.mjs';
 
 // THE HALLS WHOSE PASSAGE IS SURVEYED, ONE TABLE EACH, KEYED BY ROOM NUMBER.
 //
@@ -78,7 +79,30 @@ export const doors = [
   { sector: 59, inward: [[3,28],[5,28]], outward: [[4,28],[2,28]] },
   { sector: 55, inward: [[19,10],[17,10]], outward: [[18,10],[20,10]] },
   { sector: 53, inward: [[13,13],[11,13]], outward: [[11,13],[13,13]] },
-  { sector: 3, inward: [[7,8],[7,4]], outward: [[7,4],[7,8]], secret: true, within_ms:5000 },
+  // THE DOORWAY IS A ONE-SQUARE LANE, AND IT DEADLOCKED SIX BODIES (prod 2026-12-25 23:35Z -> 12-26
+  // 04:40Z). The trigger r7c4 is the top of the chest column (c4, rows 7-14); the slab is on the
+  // c7/c8 boundary; r7c5..r7c7 between them is a dead-end STUB, one square wide. All-doors-shut it
+  // is filed with the chests (section 4), so a body standing in it read "at the chests" and, going
+  // out, walked WEST to the trigger first. Two bodies on r7c4 heading out needed the stub; four in
+  // the stub queued for r7c4. So:
+  //   `lane`  trigger to across, inclusive: a body not already in it stays out while another body is in it
+  //   `stub`  the squares that are the doorway, not the section: never "arrived", and from them the
+  //           way out is EAST (the password works anywhere outside the foyer, guildh14.kod:242, so
+  //           there is no need to walk back to the trigger), and a body going in that finds the
+  //           trigger taken leaves EAST too, and queues outside
+  //   `wait`  where to queue, off the lane: `inner` the chest room (off the column and its mouth),
+  //           `outer` the hall side (off row 7)
+  //   `clear` where a body that ARRIVES on the lane walks to get off it -- never a `wait` square, so
+  //           an arrival does not walk into the body queueing to come the other way
+  // THE COLUMN IS ONE SQUARE WIDE TOO (review of c8bc297a): c4 rows 8-14 has exactly two walkable
+  // neighbours per square, so it is lane, down to its mouth r15c4 in the chest room. `lane` is
+  // ORDERED from the inner mouth to the outer end: a body re-reads only the squares AHEAD of it
+  // before committing (`laneAhead`), so the front of a queue never gives way to the body behind it.
+  // `column` is the inner part, trigger to mouth: the squares a body going in from the stub needs.
+  { sector: 3, inward: [[7,8],[7,4]], outward: [[7,4],[7,8]], secret: true, within_ms:5000,
+    lane: [[15,4],[14,4],[13,4],[12,4],[11,4],[10,4],[9,4],[8,4],[7,4],[7,5],[7,6],[7,7],[7,8]],
+    column: [[7,4],[8,4],[9,4],[10,4],[11,4],[12,4],[13,4],[14,4],[15,4]],
+    stub: [[7,5],[7,6],[7,7]], wait: { inner: [17,2], outer: [9,10] }, clear: { inner: [18,4], outer: [5,10] } },
 ];
 
 // THE HALL OF THE SLAUGHTERED COMMAND (713, guildh13.kod), the Rowlfs of War's hall on Ko'catan.
@@ -356,6 +380,130 @@ export function guildSection(row, col, room = LEGACY_HALL) {
   return strict >= 0 ? strict : member(null);
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// ------------------------------------------------------------------ doorway lanes (714's door 3)
+const onSquares = (list, row, col) => (list ?? []).some(([r, c]) => r === row && c === col);
+
+/**
+ * The door whose DOORWAY STUB holds [row, col] in hall `room`: { index, door } (door `index` joins
+ * sections index and index+1), or null. A stub square is filed with a section by guildSection but is
+ * never "arrived" there: it is the doorway.
+ */
+export function doorwayAt(row, col, room = LEGACY_HALL) {
+  const hall = hallSurvey(room);
+  const index = hall ? hall.doors.findIndex(d => onSquares(d.stub, row, col)) : -1;
+  return index >= 0 ? { index, door: hall.doors[index] } : null;
+}
+
+/** Is the object a body (collides)? A player or a monster; an item or a logoff ghost is not. */
+const isBody = (o, c) => !!o && (((Number(o.flags) || 0) & (OF.PLAYER | OF.ATTACKABLE)) !== 0 || !!c?.playersOnline?.has?.(o.id));
+
+/** Other bodies standing on any of `squares`, by name: [{ name, row, col }]. Never the session's own body. */
+export function bodiesOn(c, squares) {
+  const out = [];
+  for (const o of c?.room?.objects?.values?.() ?? []) {
+    if (!o || (c.selfId != null && o.id === c.selfId) || !Number.isFinite(o.row) || !Number.isFinite(o.col)) continue;
+    if (!isBody(o, c) || !onSquares(squares, o.row, o.col)) continue;
+    let name = null;
+    try { name = c.rsc?.get?.(o.nameRsc) || o.name || null; } catch { name = o.name ?? null; }
+    out.push({ name: name ?? '?', row: o.row, col: o.col });
+  }
+  return out;
+}
+
+/** Is the door observed at its OPEN height recently enough to walk through without asking again? */
+function doorOpenNow(c, room, door, now = Date.now()) {
+  const o = c.room?.sectorHeights?.get?.(door.sector);
+  const def = ceilingDoors(room)?.doors?.find(d => Number(d.id) === Number(door.sector));
+  if (!o || !def || o.height !== def.open || !Number.isFinite(o.at)) return false;
+  // Opened at `at`, shut DOOR_DELAY (`within_ms`) later; leave time to walk the stub.
+  return now - o.at < Math.max(1000, (door.within_ms ?? 5000) - 1500);
+}
+
+// HOW LONG A BODY QUEUES OUTSIDE A BUSY DOORWAY: ONE BUDGET PER `guildPassage` CALL, shared by every
+// wait in it (a passage is up to 12 legs, and a per-wait budget made the worst case ten minutes), then
+// the "could not be crossed: the doorway is occupied" refusal m59-hall-access pauses on and retries.
+export const LANE_QUEUE_BUDGET_MS = 75_000;
+// The lane is re-read every LANE_POLL_MS..2*LANE_POLL_MS (jittered), one sleep each, so an
+// interruption is seen within half a second. Once it reads clear, a jittered LANE_SETTLE_MS more
+// and a second reading: two bodies queued on opposite sides that saw it clear in the same tick do
+// not both set off (the commit check at the mouth / the outer end catches what is left).
+export const LANE_POLL_MS = 250, LANE_SETTLE_MS = 1200, LANE_SLICE_MS = 500;
+export const newLaneQueue = () => ({ left_ms: LANE_QUEUE_BUDGET_MS, waited_ms: 0 });
+// AT THE COLUMN MOUTH, ONE MORE LOOK (adversarial review of 6a9b30c4): positions arrive with view lag,
+// so a lane read clear on landing at the mouth is read again after a jittered MOUTH_SETTLE_MS..2x
+// before the body commits to the column. Cheap, and it turns most lagged head-ons into give-ways.
+// A body that ARRIVES on a lane square steps off it up to STEP_OFF_TRIES times, a jittered
+// STEP_OFF_NAP_MS..2x apart, before arrival is reported standing on the lane (bounded, not a wait).
+// The walk to the mouth and the walk to the trigger are each tried up to APPROACH_TRIES times.
+export const MOUTH_SETTLE_MS = 400, STEP_OFF_TRIES = 4, STEP_OFF_NAP_MS = 300, APPROACH_TRIES = 3;
+
+/**
+ * QUEUE OUTSIDE THE LANE while another body is in it. Walks to the door's waiting square on `side`
+ * ('inner' | 'outer') once, then re-reads the lane in short jittered slices. Returns { waited_ms }
+ * when the lane is clear; throws the crossing refusal, naming who is in it, when `queue` (the
+ * passage's shared budget) runs out.
+ */
+export async function waitForLane(k, door, side, { guard = () => {}, sleepFn = sleep, isInterrupted = () => false,
+                                                  queue = newLaneQueue(), random = Math.random } = {}) {
+  const s = k.s, c = s.need();
+  let busy = bodiesOn(c, door.lane);
+  if (!busy.length) return { waited_ms: 0 };
+  const spot = door.wait?.[side];
+  k.note?.('guild doorway busy: queueing outside it', { sector: door.sector, side,
+    bodies: busy.map(b => `${b.name} r${b.row}c${b.col}`), wait_at: spot ? { row: spot[0], col: spot[1] } : null,
+    queue_left_ms: queue.left_ms });
+  if (spot && !(c.self.row === spot[0] && c.self.col === spot[1])) {
+    await standUp(s, isInterrupted);
+    guard();
+    await s.walkTo(spot[1], spot[0], { maxSteps: 20, hardCap: 25, beforeMutation: guard }).catch(() => null);
+    await s.confirmPosition?.();
+  }
+  let waited = 0;
+  const nap = async ms => {
+    for (let left = Math.max(0, Math.round(ms)); left > 0;) {
+      guard();
+      const step = Math.min(left, LANE_SLICE_MS);
+      await sleepFn(step);
+      left -= step; waited += step; queue.left_ms -= step; queue.waited_ms += step;
+      guard();
+    }
+  };
+  while (queue.left_ms > 0) {
+    await nap(LANE_POLL_MS + random() * LANE_POLL_MS);
+    busy = bodiesOn(c, door.lane);
+    if (busy.length) continue;
+    await nap(random() * LANE_SETTLE_MS);
+    busy = bodiesOn(c, door.lane);
+    if (!busy.length) return { waited_ms: waited };
+  }
+  throw new Error(`guild door ${door.sector} could not be crossed: the doorway is occupied ` +
+    `(${busy.map(b => `${b.name} at r${b.row}c${b.col}`).join(', ')}) after ${Math.round(queue.waited_ms / 1000)}s ` +
+    `queued outside it, now at r${c.self.row}c${c.self.col}`);
+}
+
+/**
+ * THE BODIES AHEAD ON THE LANE for a body about to commit to it, `inward` or out. `lane` is ordered
+ * inner mouth -> outer end; ahead is toward the end it is heading for, so the front of a queue never
+ * waits on the body behind it.
+ *
+ * A BODY ON THE OUTER END (r7c8) IS AHEAD OF ONE GOING OUT, door open or shut (review of 1d7e3fd5).
+ * It used to be skipped while the door read shut ("the east end gives way"), but a body heading in
+ * checks once on landing there and then says the word: for the password's round trip and the door
+ * event (~0.3-1 s live) it stands on r7c8, committed, with the door still reading shut -- and the body
+ * at the column mouth set off up the column into it. Counting it costs no liveness: `waitForLane`
+ * already counts every lane square, r7c8 included, so a body PARKED there (not passing) held the
+ * outbound queue before this check was ever reached; here it only turns a head-on into a give-way.
+ * The inbound side closes its half of the window by re-reading this, door open, before it steps into
+ * the stub (`guildPassage`). Two bodies that read each other in the same tick both give way; the
+ * queue's jittered settle splits them, the give-way cap and the passage's queue budget bound it.
+ */
+export function laneAhead(c, door, inward) {
+  const lane = door.lane ?? [];
+  const at = lane.findIndex(([r, cc]) => r === c.self.row && cc === c.self.col);
+  const i = at >= 0 ? at : inward ? lane.length : -1;
+  return bodiesOn(c, inward ? lane.slice(0, i) : lane.slice(i + 1));
+}
 
 // THE BAKED LINE ACROSS EACH DOOR, AND WHY THERE IS ONE.
 //
@@ -672,17 +820,67 @@ export async function guildPassage(k, destination, isInterrupted) {
   if (!Number.isInteger(destination) || destination < 0 || destination >= hall.anchors.length)
     throw new Error(`hall ${room} has no section ${destination} (it has 0-${hall.anchors.length - 1})`);
   const guard = () => { if (isInterrupted()) throw new Error('guild passage paused for survival'); };
-  for (let leg = 0; leg < 8; leg++) {
+  const sleepFn = k.clock?.sleep ?? sleep;
+  // ONE QUEUE BUDGET FOR THE WHOLE PASSAGE, and a cap on giving way (a give-way is not a leg).
+  const queue = newLaneQueue(), random = k.random ?? Math.random;
+  const laneOpts = { guard, sleepFn, isInterrupted, queue, random };
+  let stepOffs = 0, gaveWay = 0;
+  // A short jittered pause on this passage's clock, in interruptible slices (not charged to the queue).
+  const nap = async (lo, hi = 2 * lo) => {
+    for (let left = Math.round(lo + random() * (hi - lo)); left > 0;) {
+      guard(); const step = Math.min(left, LANE_SLICE_MS); await sleepFn(step); left -= step;
+    }
+    guard();
+  };
+  for (let leg = 0; leg < 12; leg++) {
     if (isInterrupted()) throw new Error('guild passage paused for survival');
     // A MOATED HALL HAS SQUARES NO SECTION OWNS -- the water and the bridge deck. A body found on one
     // walks from the side it is nearest; that reading only picks a direction, never declares arrival.
     const strictSection = guildSection(c.self.row, c.self.col, room);
-    if (strictSection === destination) return;
+    // IN A DOORWAY STUB (714's r7c5..r7c7) the section reading is not where the body is. See `doors`.
+    const doorway = doorwayAt(c.self.row, c.self.col, room);
+    let fromStub = null;   // { exit: true } when leaving the stub east only to queue outside
+    if (doorway) {
+      const sideIn = doorway.index + 1, d = doorway.door;
+      const goingIn = destination >= sideIn;
+      // The stub's only way in is the trigger and the one-square column below it.
+      const inner = d.column ?? [d.outward[0]];
+      if (goingIn && !bodiesOn(c, inner).length) {
+        // THE TRIGGER AND THE COLUMN ARE FREE: step onto it and on down the section, off the lane.
+        const [ar, ac] = d.clear?.inner ?? hall.anchors[sideIn];
+        await standUp(s, isInterrupted);
+        await s.walkTo(ac, ar, { maxSteps: 30, hardCap: 40, beforeMutation: guard }).catch(() => null);
+        await s.confirmPosition?.();
+        if (!doorwayAt(c.self.row, c.self.col, room)) continue;
+      }
+      // GOING OUT, or going in with the trigger taken (or the walk refused): out through the door
+      // from where it stands -- every move in the stub is EASTWARD, so two bodies can never face off in it.
+      fromStub = { exit: goingIn };
+      k.note?.('guild doorway: leaving the stub through the door', { sector: d.sector,
+        at: { row: c.self.row, col: c.self.col }, going: goingIn ? 'in, trigger taken: queue outside' : 'out',
+        trigger_bodies: bodiesOn(c, inner).map(b => b.name) });
+    } else if (strictSection === destination) {
+      // ARRIVED -- unless on a doorway's lane (its trigger), where the next body through needs to stand.
+      // Walk on off the lane, up to STEP_OFF_TRIES times (a body in the way moves on; adversarial review
+      // of 6a9b30c4: one blocked try left it on r15c4 / r11c4 / r8c4, blocking the next body out).
+      // Arrival does not depend on that walk: after the last try it is reported where it stands.
+      const li = hall.doors.findIndex(d => onSquares(d.lane, c.self.row, c.self.col));
+      if (li >= 0 && stepOffs < STEP_OFF_TRIES) {
+        if (stepOffs++) await nap(STEP_OFF_NAP_MS);
+        const [ar, ac] = hall.doors[li].clear?.[destination > li ? 'inner' : 'outer'] ?? hall.anchors[destination];
+        await standUp(s, isInterrupted);
+        await s.walkTo(ac, ar, { maxSteps: 30, hardCap: 40, beforeMutation: guard }).catch(() => null);
+        await s.confirmPosition?.();
+        continue;
+      }
+      return;
+    }
     // ON THE BRIDGE ITSELF (out of the water, in no section): it is a lift, so ride it off towards the
     // destination rather than try to walk to a bank trigger 154 below.
     const liftAt = hall.moat && strictSection < 0 && !moatSquares(room).has(`${c.self.row},${c.self.col}`)
       ? hall.doors.findIndex(d => d.lift) : -1;
-    const section = liftAt >= 0 ? (destination > liftAt ? liftAt : liftAt + 1)
+    const section = fromStub ? doorway.index + 1
+      : liftAt >= 0 ? (destination > liftAt ? liftAt : liftAt + 1)
       : strictSection < 0 && hall.moat ? nearestSection(c.self.row, c.self.col, room) : strictSection;
     // THE BOOTH IS OFF THE LINE: out through counter door 58 into section 3 first. A character left
     // in the booth (the vault broker's post) was stranded by every ordinary hall path —
@@ -694,7 +892,7 @@ export async function guildPassage(k, destination, isInterrupted) {
     }
     if (section < 0) throw new Error('guild position is outside the known passage');
     // On a square no section owns, nearest to the destination's own side: just walk to its anchor.
-    if (section === destination) {
+    if (section === destination && !fromStub) {
       const [ar, ac] = hall.anchors[destination];
       await s.walkTo(ac, ar, { maxSteps: 30, hardCap: 40, beforeMutation: guard });
       await s.confirmPosition?.();
@@ -702,15 +900,70 @@ export async function guildPassage(k, destination, isInterrupted) {
       throw new Error(`guild position r${c.self.row}c${c.self.col} is on no section of hall ${room}, ` +
                       `and the walk to section ${destination}'s anchor did not land on one`);
     }
-    const inward = section < destination, door = hall.doors[inward ? section : section - 1];
-    const [trigger, across] = inward ? door.inward : door.outward;
+    const inward = fromStub ? false : section < destination;
+    const door = fromStub ? doorway.door : hall.doors[inward ? section : section - 1];
+    // FROM THE STUB the password is said where the body stands (guildh14.kod SomeoneSaid: anywhere
+    // outside the foyer), so the "trigger" is here; there is no walk back down the lane.
+    const [trigger, across] = fromStub ? [[c.self.row, c.self.col], door.outward[1]]
+      : inward ? door.inward : door.outward;
+    // A BUSY DOORWAY IS QUEUED FOR OUTSIDE IT (714's door 3): a body not already on the lane does not
+    // walk into it, or say the word, while another body is in it.
+    const laneSide = inward ? 'outer' : 'inner';
+    if (door.lane && !fromStub && !onSquares(door.lane, c.self.row, c.self.col))
+      await waitForLane(k, door, laneSide, laneOpts);
+    // GIVE WAY: back to the side's waiting square and queue there, then plan the leg again.
+    const giveWay = async (ahead, where) => {
+      if (++gaveWay > 8) throw new Error(`guild door ${door.sector} could not be crossed: the doorway is occupied ` +
+        `(${ahead.map(b => `${b.name} at r${b.row}c${b.col}`).join(', ')}); gave way ${gaveWay - 1} times`);
+      k.note?.('guild doorway: giving way', { sector: door.sector, where, at: { row: c.self.row, col: c.self.col },
+        ahead: ahead.map(b => `${b.name} r${b.row}c${b.col}`) });
+      await waitForLane(k, door, laneSide, laneOpts);
+      leg--;
+    };
+    // OUT THROUGH THE COLUMN (714's c4, one square wide): walk to its mouth first and re-read the lane
+    // ahead THERE, before committing to eight squares nobody can pass in.
+    // A WALK THAT STOPS SHORT OF THE MOUTH (adversarial review of 6a9b30c4) re-queues and walks again:
+    // it used to fall through to the walk to the trigger, which went up the column with no lane check.
+    const mouth = door.column?.[door.column.length - 1];
+    const atMouth = () => !!mouth && c.self.row === mouth[0] && c.self.col === mouth[1];
+    if (door.column && !fromStub && !inward && !onSquares(door.lane, c.self.row, c.self.col)) {
+      for (let t = 0; t < APPROACH_TRIES && !atMouth(); t++) {
+        if (t) {
+          k.note?.('guild column mouth not reached: queueing again', { sector: door.sector,
+            at: { row: c.self.row, col: c.self.col }, try: t });
+          await waitForLane(k, door, laneSide, laneOpts);
+          await nap(LANE_POLL_MS);
+        }
+        await standUp(s, isInterrupted);
+        guard();
+        await s.walkTo(mouth[1], mouth[0], { maxSteps: 20, hardCap: 25, beforeMutation: guard }).catch(() => null);
+        await s.confirmPosition?.();
+      }
+    }
+    // (Not from the trigger itself: a body in the stub never walks west onto an occupied trigger --
+    // going in it leaves east and queues -- so the body on the trigger says the word and goes.)
+    if (door.lane && !fromStub && !inward && onSquares(door.lane, c.self.row, c.self.col)
+        && !(c.self.row === trigger[0] && c.self.col === trigger[1])) {
+      let ahead = laneAhead(c, door, false);
+      // Read clear at the mouth: settle (jittered, >= MOUTH_SETTLE_MS) and read again before committing.
+      if (!ahead.length && atMouth()) { await nap(MOUTH_SETTLE_MS); ahead = laneAhead(c, door, false); }
+      if (ahead.length) { await giveWay(ahead, 'column'); continue; }
+    }
     // UP TO THREE APPROACHES. Prod 2026-10-27: Kermit (door 59, stopped at r2c33 after 3 steps) and Lew (door 55, r20c18)
     // stopped short with no reason and no canceller, while the same draw worked for Animal half an hour earlier -- the
     // shape of a body briefly in a one-square hall passage during a trek's staging. A short pause and another walk costs
     // seconds; the refusal costs the whole stash.
-    let approach = null, restWaits = 0;
-    for (let tryNo = 0; tryNo < 3 && !(door.lift && liftAt >= 0); tryNo++) {
+    // BEFORE EVERY WALK TO THE TRIGGER, the lane ahead is read again (adversarial review of 6a9b30c4):
+    // a body that stopped short (or never reached the mouth) and retried 1.5 s later walked into a lane
+    // somebody had entered meanwhile. Not from the trigger itself (that walk is a no-op; the checks
+    // around the press cover it).
+    let approach = null, restWaits = 0, yieldApproach = null;
+    for (let tryNo = 0; tryNo < APPROACH_TRIES && !(door.lift && liftAt >= 0) && !fromStub; tryNo++) {
       if (tryNo) { await sleep(1500); guard(); }
+      if (door.lane && !(c.self.row === trigger[0] && c.self.col === trigger[1])) {
+        const ahead = laneAhead(c, door, inward);
+        if (ahead.length) { yieldApproach = ahead; break; }
+      }
       await standUp(s, isInterrupted);
       approach = await s.walkTo(trigger[1], trigger[0], { maxSteps: 50, hardCap: 60, beforeMutation: guard });
       await s.confirmPosition?.();
@@ -732,6 +985,7 @@ export async function guildPassage(k, destination, isInterrupted) {
         }
       }
     }
+    if (yieldApproach) { await giveWay(yieldApproach, 'approach'); continue; }
     if ((c.self.row !== trigger[0] || c.self.col !== trigger[1]) && !(door.lift && liftAt >= 0)) {
       // WHO STANDS NEAR THE TRIGGER, by name: the likeliest reason a walk in this hall stops short.
       const near = [...(c.room?.objects?.values?.() ?? [])].filter(o => o.id !== c.selfId && Number.isFinite(o.row)
@@ -753,6 +1007,14 @@ export async function guildPassage(k, destination, isInterrupted) {
           : approach?.cancelled_by ? `; cancelled by ${approach.cancelled_by}` : ''}` +
         `${approach?.near_trigger?.length ? `; near the trigger: ${approach.near_trigger.join(', ')}` : ''}, after 3 approaches)`);
     }
+    // THE EAST END GIVES WAY: a body on the outer end of a lane, heading in, with a body ahead of it
+    // in the stub or the column (one coming out), steps back to the hall-side waiting square and queues.
+    // This is checked on landing on the trigger, which also covers a body that STARTED on it -- and
+    // again with the door open, just before the first step into the stub (below).
+    if (door.lane && !fromStub && inward) {
+      const ahead = laneAhead(c, door, true);
+      if (ahead.length) { await giveWay(ahead, 'outer end'); continue; }
+    }
     // `lastPress` is the scene of the last press that did not open (m59-door-refusal.mjs): the
     // pose AT the press, the trigger it was meant for, posture, movement in flight and the bodies
     // round the trigger. It is written to the ledger as `door_press_refused` and its one-line
@@ -768,7 +1030,7 @@ export async function guildPassage(k, destination, isInterrupted) {
         pressSuffix(ride.lastPress));
       continue;
     }
-    let crossed = false, refused = 0, lastPress = null;
+    let crossed = false, refused = 0, lastPress = null, yieldTo = null;
     for (let attempt = 0; attempt < 3 && !crossed; attempt++) {
       if (isInterrupted()) throw new Error('guild passage paused for survival');
       await standUp(s, isInterrupted);
@@ -797,7 +1059,13 @@ export async function guildPassage(k, destination, isInterrupted) {
         }
         continue;
       }
-      if (door.secret) {
+      // ALREADY OPEN (a lane door another body just opened): walk through, do not say it again. A
+      // saying while it is open does nothing (ptSecret), and one just after it shuts opens it again
+      // under the next body's feet -- the 160/250 flicker every ~5 s of 2026-12-25.
+      const alreadyOpen = !!door.lane && door.secret && doorOpenNow(c, room, door);
+      if (alreadyOpen) {
+        pose=doorPressPose(s, c);pressedAt=c.room.sectorHeights.get(door.sector).at;
+      } else if (door.secret) {
         pose=doorPressPose(s, c);pressedAt=Date.now();
         if (!(await k.sayHallPassword()).ok) throw new Error('guild chest key unavailable');
       } else await s.pacer.submit('move', () => { guard();pose=doorPressPose(s, c);pressedAt=Date.now();return c.go(); });
@@ -815,7 +1083,8 @@ export async function guildPassage(k, destination, isInterrupted) {
         ...(Number.isFinite(door.sequence_ms) ? { sequence_ms: door.sequence_ms } : {}),
         ...(Number.isFinite(door.cycle_ms) ? { cycle_ms: door.cycle_ms } : {}),
       };
-      const opening = await waitForDoorOpen(c, plan, { since, cancelled: isInterrupted,pressedAt });
+      const opening = alreadyOpen ? { opened: true, reason: 'already open' }
+        : await waitForDoorOpen(c, plan, { since, cancelled: isInterrupted,pressedAt });
       if (isInterrupted()) throw new Error('guild passage paused for survival');
       if (!opening.opened) {
         const cantGo = refusedToGo(c, since);
@@ -832,6 +1101,14 @@ export async function guildPassage(k, destination, isInterrupted) {
           while (Date.now() < retryAt && !isInterrupted()) await sleep(100);
         }
         continue;
+      }
+      // THE COMMIT, FROM THE INBOUND SIDE (review of 1d7e3fd5): the door is open and nothing has moved
+      // yet. Read the lane ahead -- the stub and the whole column -- once more, with no await between
+      // this reading and the first step: a body that reached the column mouth while the word was in
+      // flight is seen here, and this body steps back off the lane to queue instead of walking into it.
+      if (door.lane && inward && !fromStub) {
+        const ahead = laneAhead(c, door, true);
+        if (ahead.length) { yieldTo = ahead; break; }
       }
       // Do not coalesce across the entrance: its first and second hotplates
       // occupy consecutive squares and must be crossed in order. Confirm each
@@ -856,13 +1133,18 @@ export async function guildPassage(k, destination, isInterrupted) {
           if (!result.moved) break;
         }
       } else result = await s.walkTo(across[1], across[0], { maxSteps: 5, hardCap: 6, beforeMutation: guard });
-      crossed = guildSection(c.self.row, c.self.col, room) === section + (inward ? 1 : -1);
+      // A STUB SQUARE IS NOT THE FAR SIDE: an inward crossing that stopped in the doorway has not crossed.
+      crossed = guildSection(c.self.row, c.self.col, room) === section + (inward ? 1 : -1)
+        && !doorwayAt(c.self.row, c.self.col, room);
       k.note?.('guild door passage', { sector: door.sector, inward, crossed,
         at: { row: c.self.row, col: c.self.col }, reason: result?.reason,
         // A FALLBACK NOBODY CAN COUNT IS A FALLBACK NOBODY WILL MAINTAIN. If the rail is carrying
         // this hall, that has to be visible in the log rather than inferred from the absence of
         // the old refusal.
         ...(usedRail ? { via: 'baked rail' } : {}) });
+      // STOPPED IN THE DOORWAY ON THE WAY IN (the trigger beyond it taken): the next leg decides,
+      // from the stub -- on in if the trigger has cleared, otherwise back out east to queue.
+      if (!crossed && inward && door.stub && doorwayAt(c.self.row, c.self.col, room)) break;
       if (!crossed && attempt < 2) {
         // GO while a door is already open does not restart its five-second
         // timer. Let that cycle finish, then request a fresh opening.
@@ -870,6 +1152,10 @@ export async function guildPassage(k, destination, isInterrupted) {
         while (Date.now() < retryAt && !isInterrupted()) await sleep(100);
       }
     }
+    if (yieldTo) { await giveWay(yieldTo, 'door open'); continue; }
+    if (!crossed && inward && door.stub && doorwayAt(c.self.row, c.self.col, room)) continue;
+    // LEFT THE STUB ONLY TO GET OUT OF THE WAY: queue outside until the lane is clear, then go in.
+    if (crossed && fromStub?.exit) { await waitForLane(k, door, 'outer', laneOpts); continue; }
     if (!crossed) throw new Error(`guild door ${door.sector} could not be crossed` +
       (refused ? `: the server refused ${refused} of 3 presses as "unable to go anywhere"` : '') +
       pressSuffix(lastPress));

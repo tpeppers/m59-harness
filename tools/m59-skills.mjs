@@ -2795,6 +2795,9 @@ export function findCreature(s, needle, { attackableOnly = true, includePlayers 
 import {withIntent,setIntentTarget} from './m59-intent-observations.mjs';
 import { pressVerdict, handedBackNote, swingPace, outOfReachText } from './m59-fight-cadence.mjs';
 export const SHORT_FIGHT_APPROACH_SQUARES = 8;
+// The total fine-grid steps fight() may spend trying the eight headings round a target that has no coarse approach
+// square (the first heading always keeps its own distance-scaled allowance if that is larger). See the loop.
+export const FINE_FALLBACK_STEP_BUDGET = 120;
 export function fight(s,options){return withIntent(s,null,()=>fightWithIntent(s,options));}
 async function fightWithIntent(s, {
   target,
@@ -2997,9 +3000,12 @@ async function fightWithIntent(s, {
     : false;
 
   const approachStopped=walk=>walk?.cancelled||walk?.left_room||walk?.reason==='movement_deviation'||isTerminalMovementReason(walk?.reason);
-  const approachFailure=walk=>({ ...walk, fought:false, arrived:false, target:foeName,foe_id:foe.id,target_id:foe.id,log,
-    note:'the combat approach returned control with its confirmed movement result; no fallback or attack was sent' });
   const localDistance=meBefore?Math.hypot(foe.col-meBefore.col,foe.row-meBefore.row):0;
+  // start_distance: the straight distance before the approach, so the keeper can tell a deviation that closed real
+  // ground from one that gained nothing (Autopilot.approachGainedGround). Null when our own position was not known.
+  const approachFailure=walk=>({ ...walk, fought:false, arrived:false, target:foeName,foe_id:foe.id,target_id:foe.id,log,
+    start_distance:meBefore&&!meBefore.predicted?+localDistance.toFixed(2):null,
+    note:'the combat approach returned control with its confirmed movement result; no fallback or attack was sent' });
   // CHASE ON FOOT: WALK AS IF TO STAND ON TOP OF IT (m59-chase.mjs). Operator 2026-11-05, the Icky Cave: a quarry
   // three squares off across a ledge is fifty steps away on foot, and the local approach below searches a box
   // around the two points that cannot contain the stairs. So the walker's own planner is asked first, and when the
@@ -3101,20 +3107,47 @@ async function fightWithIntent(s, {
   } else if (!holdPosition && !spot && !foeNearby) {
     // NO COARSE APPROACH SQUARE AT ALL AND NOT NEARBY — try fine grid
     const half = KOD_FINENESS >> 1;
-    const dirs = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+    // NEAREST SIDES FIRST: the shared budget below runs out after two or three headings, so spend it on the squares
+    // beside the target that are closest to us (a fixed E,W,S,N order always tried E then W, whatever side we were on).
+    const dirs = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]
+      .map(d => ({ d, k: Math.hypot(foe.col + d[0] - (meBefore?.col ?? foe.col), foe.row + d[1] - (meBefore?.row ?? foe.row)) }))
+      .sort((p, q) => p.k - q.k).map(p => p.d);
+    // THE SQUARE approachSquare REJECTED, captured before the walks: a quarry that wanders during them must not get
+    // an untested square banned in its place.
+    const testedQuarry = { row: foe.row, col: foe.col, x: foe.x, y: foe.y };
     let fineArrived = false;
+    // ONE BUDGET FOR ALL EIGHT HEADINGS, NOT EIGHT BUDGETS. Each heading used to get 60+ steps of its own, so a
+    // target on a square nothing can reach cost ~480 steps -- about eight minutes -- every pass, and the next pass
+    // chose it again (t12, Ukgoth 599, prod 2026-12-25: a Guardian of Zjiria on its spawn square, 18+ minutes, no
+    // swing). The first heading keeps exactly the allowance it always had; every later one shares what is left of
+    // FINE_FALLBACK_STEP_BUDGET (or of that first allowance, if larger). A walk that reports no step count is
+    // charged its whole allowance, so the bound holds whatever the mover returns.
+    const distCells = Math.hypot((foe.col ?? 0) - (meBefore?.col ?? 0), (foe.row ?? 0) - (meBefore?.row ?? 0));
+    const fineMaxSteps2 = Math.max(60, Math.ceil(distCells * KOD_FINENESS / 48) * 2);
+    let fineBudget = Math.max(FINE_FALLBACK_STEP_BUDGET, fineMaxSteps2), headingsTried = 0;
     for (const [dc, dr] of dirs) {
+      if (fineBudget <= 0) break;
       const fx = (foe.col + dc) * KOD_FINENESS + half;
       const fy = (foe.row + dr) * KOD_FINENESS + half;
-      const distCells = Math.hypot((foe.col ?? 0) - (meBefore?.col ?? 0), (foe.row ?? 0) - (meBefore?.row ?? 0));
-      const fineMaxSteps2 = Math.max(60, Math.ceil(distCells * KOD_FINENESS / 48) * 2);
-      const r = await s.walkFine(fx, fy, { maxSteps: fineMaxSteps2, stride: 48, arriveWithin: KOD_FINENESS,movementGeneration,controlToken })
+      const maxSteps = Math.min(fineMaxSteps2, fineBudget);
+      headingsTried++;
+      const r = await s.walkFine(fx, fy, { maxSteps, stride: 48, arriveWithin: KOD_FINENESS,movementGeneration,controlToken })
                      .catch(e => ({ arrived: false, reason: e.message }));
       if(approachStopped(r))return approachFailure(r);
       if (r.arrived) { fineArrived = true; break; }
+      const spent = Number(r?.steps);
+      fineBudget -= Number.isFinite(spent) && spent >= 0 ? Math.min(maxSteps, spent) : maxSteps;
     }
+    say('fine_headings', { tried: headingsTried, arrived: fineArrived, budget_left: Math.max(0, fineBudget) });
+    // `unreachable` IS THE MACHINE FLAG, the reason string is for people. The keeper (finishFailedCombatApproach)
+    // matches the flag: it remembers the quarry's SQUARE and defers this exact id, so the next pass ranks a
+    // different creature rather than walking the same eight headings at the same one for ever.
     if (!fineArrived)
-      return { fought: false, reason: 'no approach square and fine-grid walk failed', log,
+      return { fought: false, unreachable: true, reason: 'no approach square and fine-grid walk failed',
+               target: foeName, foe_id: foe.id, target_id: foe.id,
+               quarry: testedQuarry,
+               headings_tried: headingsTried,
+               position: c.self ? { row: c.self.row, col: c.self.col } : null, log,
                note: 'the coarse grid found no route beside the target, and the fine grid could not reach one either' };
   } else if (foeNearby) {
     // Nearby: skip all walking, just face and attack.

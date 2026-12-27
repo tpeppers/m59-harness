@@ -110,6 +110,38 @@ for (const failure of ['cancel', 'authority', 'health', 'room', 'target', 'playe
   assert.ok(s.job.error, failure);
   assert.deepEqual(sent, [], failure);
 }
+// TRAVEL: the room changes, the lease does not. A refused packet ends the walk instead of being retried.
+{
+  const setup = () => {
+    const f = fixture(); f.args.action = 'travel'; f.args.target = { destination_room: 9 };
+    f.cancels = []; f.s.cancelMovement = (token, why) => { f.cancels.push([token, why]); f.s.job.cancelled = true; };
+    f.s.travel = async (to, opts) => {
+      f.travelled = { to, opts };
+      for (const room of [8, 9]) for (let tries = 0; ; tries++) {
+        try { await f.s.pacer.submit('move', () => { sent.push(room); f.c.room.id++; f.s.world.room.num = room; }); break; }
+        catch (e) { f.retries = tries + 1; if (tries >= 2) return { arrived: false, reason: 'stumbled' }; }
+      }
+      return { arrived: true };
+    };
+    return f;
+  };
+  sent = []; const ok = setup(); const receipt = startTacticalJob(ok.s, { policy: {} }, ok.args, () => {}); await ok.s.job.promise;
+  assert.deepEqual(sent.filter(Number.isFinite), [8, 9]); assert.equal(ok.travelled.opts.allowRescue, false); assert.equal(ok.travelled.opts.controlToken, ok.args.control_token);
+  assert.equal(tacticalJobStatus(ok.s.job, { ...ok.args, started_at: receipt.started_at }).state, 'completed');
+  assert.equal(ok.s.job.to, undefined, 'survival may not resume a leased journey after the lease');
+  for (const why of ['lease', 'health']) {
+    sent = []; const f = setup(); let held = true;
+    const r = startTacticalJob(f.s, { policy: {} }, f.args, () => { if (!held) throw Error('lost movement; owner is keeper'); });
+    if (why === 'lease') held = false; else f.c.vitals = () => ({ health: { value: 30, max: 100 } });
+    await f.s.job.promise;
+    const status = tacticalJobStatus(f.s.job, { ...f.args, started_at: r.started_at });
+    assert.equal(status.state, 'failed'); assert.match(status.reason, why === 'lease' ? /owner is keeper/ : /35%/);
+    assert.deepEqual(sent, []); assert.equal(f.cancels.length, 1);
+  }
+  for (const [target, keeper, why] of [[{ destination_room: 7 }, {}, /already/], [{ destination_room: 9, col: 1 }, {}, /exactly one/], [{ destination_room: 0 }, {}, /exactly one/], [{ destination_room: 9 }, { confineRooms: [7] }, /confinement/]]) {
+    const f = setup(); f.args.target = target; assert.throws(() => startTacticalJob(f.s, { policy: keeper }, f.args, () => {}), why); assert.equal(f.s.job, undefined);
+  }
+}
 const { s, args, exit } = fixture();
 assert.throws(() => checkTacticalBinding(s, { binding: { ...args.binding, player_id: 999 } }), /identity/);
 const target = tacticalExitDescriptor(exit);

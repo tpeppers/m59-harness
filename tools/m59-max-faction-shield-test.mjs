@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ARMIES, RANKS, shieldOf, enemiesOf, readRank, isMaxed, killsToMax, flagHolder,
+import { ARMIES, RANKS, shieldOf, enemiesOf, readRank, isMaxed, killsToMax, flagHolder, GOALS, meetsGoal, goalTitle,
          enemyHuntOrder, roomVerdict, readShield, script } from './fleetscripts/max-faction-shield.mjs';
 import { trapCheck } from './m59-fleetscript.mjs';
 import { WILDERNESS_FLAG_ROOMS } from './m59-factions.mjs';
@@ -62,6 +62,21 @@ ok('only the top band is max, and the kills are a range', () => {
   assert.deepEqual(killsToMax(at('an average soldier')), { min: 5, max: 6 });   // a fresh shield is rank 4
   assert.deepEqual(killsToMax(at('a great warrior')), { min: 1, max: 2 });
   assert.deepEqual(killsToMax(at('a supreme hero')), { min: 0, max: 0 });
+});
+
+ok('a goal of "great" stops at rank 7, the Princess shield +5 band', () => {
+  const at = t => readRank(desc('the Royal army', t));
+  assert.equal(GOALS.great, 7);
+  assert.equal(goalTitle('great'), 'a great warrior');
+  assert.equal(goalTitle('supreme'), 'a supreme hero');
+  assert.equal(meetsGoal(at('a notable fighter'), 'great'), false);
+  assert.equal(meetsGoal(at('a great warrior'), 'great'), true);
+  assert.equal(meetsGoal(at('a supreme hero'), 'great'), true);
+  assert.equal(meetsGoal(at('a great warrior')), false);              // the default goal is still the top band
+  assert.equal(meetsGoal(null, 'great'), false);
+  assert.deepEqual(killsToMax(at('an average soldier'), 'great'), { min: 3, max: 4 });   // a fresh shield: 3 kills
+  assert.deepEqual(killsToMax(at('a great warrior'), 'great'), { min: 0, max: 0 });
+  assert.throws(() => meetsGoal(at('a great warrior'), 'legendary'), /unknown rank goal/);
 });
 
 ok('the shield names the faction, and nothing else does', () => {

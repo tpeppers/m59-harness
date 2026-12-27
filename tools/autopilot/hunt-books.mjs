@@ -200,7 +200,9 @@ export class HuntBooksPart {
       // fallback applied even when a gentle rating was known, making this path disagree
       // with refuseEngagement() and huntingGrounds() about the same creature.
       const refused = engagementRefusal(info, { name, ceiling });
-      if (!karmaSafe(info?.karma, this.policy.karma)) {
+      // The server's arithmetic against our karma now (see karmaForbids): karma 0 is never
+      // a blocker, and a same-sign creature weaker than us costs nothing to clear.
+      if (!karmaSafe(info?.karma, this.policy.karma, this.ownKarma?.() ?? null)) {
         status.blocked.push({ ...row, why: `killing it moves karma the wrong way for a ` +
                                             `${this.policy.karma} character (its karma is ${info?.karma})` });
       } else if (politicalTroop) {

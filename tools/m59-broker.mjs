@@ -286,7 +286,7 @@ import { rtsCastArityOk, rtsJobReport,
 import { COMMANDER_SCHEMA, COMMERCE_SCHEMA, COMMANDER_FACULTIES,
          COMMANDER_DEFAULT_TTL_MS, CommerceQuoteStore, CommanderLeaseStore,
          bindCommerceOfferEcho, canonicalCommerceItems, canonicalCommerceProvenance,
-         commerceItemsEqual, commanderSettings,
+         callOffOwnTrip, commerceItemsEqual, commanderSettings,
          exactRtsRoomBinding, fleetIdentity, leaseTiming, quoteTiming, redactControlArgs,
          resolveCommerceInventoryOrigins, tradeFingerprint } from './m59-rts-command.mjs';
 import { joinSessionOnce, sessionReadiness } from './m59-session-readiness.mjs';
@@ -10625,6 +10625,8 @@ const TOOLS = [
       owner: { type: 'string', description: 'short UI/controller label for telemetry' },
       lease_token: { type: 'string', description: 'required after acquire' },
       lease_ms: { type: 'number', description: '5000-30000; default 20000' },
+      interrupt_own_trip: { type: 'boolean', description: 'acquire: first end a journey the keeper chose for itself. ' +
+        'A journey ordered by anybody else, and an errand hold, still refuse the lease' },
     }, required: ['action', 'fleet', 'broker_pid', 'server_host', 'server_port'] },
     run: async (a, caller) => {
       const endpoint = commanderAuth(a, caller);
@@ -10661,6 +10663,14 @@ const TOOLS = [
             s.need();
             exactRosterAuthority(s, { ...row, ...endpoint });
             requireControlEndpoint(s, endpoint.host, endpoint.port);
+            const mine = commanderKeeper(row.agent);
+            if (a.interrupt_own_trip === true && mine instanceof KeeperProxy && !commanderLeases.activeForAgent(row.agent)) {
+              const off = await callOffOwnTrip({ state: () => mine._state, inert: () => mine.inert,
+                refresh: () => mine.refreshSnapshot(),
+                cancel: () => keeperAction(mine.name, mine._index, 'cancel', { why: 'a commander called this character',
+                  origin: { source: 'operator', name: 'commander_lease' } }) });
+              if (!off.free) throw new Error(`agent cannot come now: ${off.why}`);
+            }
             if (s.job && !s.job.done) throw new Error(`agent is busy: ${s.job.label}`);
             const held = commanderLeases.activeForAgent(row.agent);
             if (held) throw new Error(`agent is already held by lease ${held.leaseId}`);
@@ -10801,9 +10811,9 @@ const TOOLS = [
   },
   {
     name: 'tactical_intent',
-    description: 'One temporary exact-bound viewer attack or selected-exit job. Keeper-owned sessions only; no saved policy changes.',
+    description: 'One temporary exact-bound viewer attack, selected-exit or cross-room travel job. Keeper-owned sessions only; no saved policy changes.',
     schema: { type: 'object', properties: {
-      agent: { type: 'string' }, action: { type: 'string', enum: ['attack', 'exit'] },
+      agent: { type: 'string' }, action: { type: 'string', enum: ['attack', 'exit', 'travel'] },
       order_id: { type: 'string' }, binding: { type: 'object' }, target: { type: 'object' },
       control_token: { type: 'string' }, lease_token: { type: 'string' },
       server_host: { type: 'string' }, server_port: { type: 'number' },
@@ -13579,9 +13589,11 @@ const TOOLS = [
           'it issues cancels the walk back to the room that does. It had no argument here at all ' +
           'until now, so the only way to set it was to reach into a running keeper' },
       karma: { type: ['string', 'null'], enum: ['evil', 'good', 'neutral', null],
-        description: 'THE KARMA SCHOOL THIS CHARACTER IS PROTECTING (policy.karma): evil kills only ' +
-          'creatures with karma > 0, good only < 0. On its own it narrows what is HUNTED and CLEARED ' +
-          'and nothing else; null clears it' },
+        description: 'THE KARMA SCHOOL THIS CHARACTER IS PROTECTING (policy.karma): good must not let karma ' +
+          'fall, evil must not let it rise. A karma-0 creature is always allowed (the kill is worth 0); otherwise ' +
+          'the server arithmetic (killKarmaChange) at the character\'s current karma decides, and with karma unknown ' +
+          'good takes karma <= 0 and evil >= 0. On its own it narrows what is CLEARED; karma_strict extends it ' +
+          'to pulls, fight-back and the rest; null clears it' },
       town_trips: { type: 'boolean',
         description: 'TOWN TRIPS OF ITS OWN (default true). false: this character never opens a town trip by itself -- ' +
           'no bank, sell, food or restock trip -- and drops one already under way at its next pass, with no hold. ' +
@@ -13905,6 +13917,11 @@ const TOOLS = [
           'character\'s map, say a random line out loud from substrate/pvp-callouts.json ({enemy} is ' +
           'their name). At most two loud characters speak to one arrival, fleet-wide. What is said, and ' +
           'what is heard in the minute after, goes into the PvP record with the quotes. Default false.' },
+      faction_ask: { type: ['boolean', 'null'],
+        description: 'ASK THE COURT (m59-faction-ask.mjs): when idle in the room of a court rumour NPC (Paddock 52, ' +
+          'D\'Franco 153, Ran er\'Hoth 200, Yevitan 376) or a liege (Duke 952, Princess 852, Jonas 371), say one bare ' +
+          'word and record the parsed reply into the faction intel the /faction board reads. null = the fleet file ' +
+          'substrate/faction-ask-<fleet>.json (default ON); false never asks; M59_FACTION_ASK=0 beats both.' },
       pvp_rooms: { type: ['array', 'null'], items: { type: 'integer', minimum: 1 },
         description: 'the MAP room numbers (room.num, never object ids) where this character may ' +
           'fight a PLAYER at all. Set and non-empty, it does NOT return fire after a player hit, ' +
@@ -14689,6 +14706,10 @@ const TOOLS = [
       if (a.pvp_loud !== undefined) {
         if (typeof a.pvp_loud !== 'boolean') throw new Error('pvp_loud must be true or false');
         p.policy.pvpLoud = a.pvp_loud;
+      }
+      if (a.faction_ask !== undefined) {
+        if (a.faction_ask !== null && typeof a.faction_ask !== 'boolean') throw new Error('faction_ask must be true, false or null');
+        p.policy.factionAsk = a.faction_ask === null ? null : a.faction_ask === true;
       }
       // AN UNRECOGNISED KEY IS REFUSED, NEVER DROPPED. `purpose` sat outside a schema for a
       // year with every keeper's audit switched off because a setting that silently does
@@ -19349,7 +19370,8 @@ const TOOLS = [
       room: { type: 'number', description: 'ask what THIS room spawns, instead of where a creature is' },
       for_level: { type: 'number', description: 'ask what a character of this level should hunt next' },
       karma: { type: 'string', enum: ['evil', 'good', 'neutral'],
-               description: 'restrict to prey whose death pushes karma this way (Qor: evil, Shal\'ille: good)' },
+               description: 'restrict to prey whose death pushes karma this way (Qor: evil, Shal\'ille: good), ' +
+                 'ranked first, then karma-0 prey, which moves nobody\'s karma; faction soldiers are never listed' },
       max_danger: { type: 'number', description: 'skip rooms that can generate something above this level; normally current max HP plus 50% (1.5 × current max HP)' },
       limit: { type: 'number' },
     } },
@@ -23268,7 +23290,8 @@ function serveDashboard(port, { handle = null } = {}) {
           if (e?.credentials?.host) servers.add(`${e.credentials.host}:${e.credentials.port ?? PORT}`);
         }
         characters.sort((a, b) => String(a.character ?? a.agent).localeCompare(String(b.character ?? b.agent)));
-        const opts = { characters: narrowToWho(characters, url.searchParams.get('who')), server: servers.size === 1 ? [...servers][0] : null };
+        const opts = { characters: narrowToWho(characters, url.searchParams.get('who')), server: servers.size === 1 ? [...servers][0] : null,
+                       fleet: FLEET };
         if (url.searchParams.get('format') === 'json') {
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(JSON.stringify(factionReport(opts)));

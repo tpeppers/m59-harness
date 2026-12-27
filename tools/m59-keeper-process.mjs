@@ -63,11 +63,13 @@ import * as watchdog from './m59-watchdog.mjs';
 import './m59-navgeom.mjs';   // installs the height model + lenient fine path onto RoomGeometry
 import { resolveFleet, fleetName as resolvedFleetName, ledgerDirFor } from './m59-fleetpath.mjs';
 import { createSightingsObserver, makeClassifier, TICK_MS as SIGHTINGS_TICK_MS } from './m59-sightings.mjs';
+import { FactionAsker, FACTION_STATUS_DIR } from './m59-faction-ask.mjs';
+import { FactionStatusCache } from './m59-faction-status.mjs';
 import { createWorldObserver } from './m59-worldbook.mjs';
 import { lootPolicyStatus } from './m59-loot-policy-runtime.mjs';
 import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
-import { rtsJobReport, rtsCastArityOk } from './m59-rts-safety.mjs';
+import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
 import { startTacticalJob, tacticalJobStatus } from './m59-tactical-job.mjs';
 import { audioView } from './m59-audio-observations.mjs';
 import { intentObservation,setIntentTarget } from './m59-intent-observations.mjs';
@@ -671,6 +673,28 @@ if (process.env.M59_SIGHTINGS !== '0') {
       SIGHTINGS_TICK_MS).unref?.();
   } catch (e) { console.error(`[keeper] ${agent} sightings unavailable: ${e.message}`); }
 }
+
+// ASK THE COURT (tools/m59-faction-ask.mjs): the observing half on every keeper -- an answering NPC's reply is paired
+// with the word one of ours said, or recorded once as overheard -- and the asking half (SocialPart.factionAsk, the
+// keeper's pass preamble) only when this keeper drives its own body: never for a watcher (a person plays it), never for
+// a menagerie host, never with M59_FACTION_ASK=0. Fleet-wide policy: substrate/faction-ask-<fleet>.json.
+try {
+  const statuses = new FactionStatusCache({ dir: FACTION_STATUS_DIR });
+  session.factionAsker = new FactionAsker({
+    agent, fleet: resolvedFleetName(), dir: ledgerDirFor(resolvedFleetName()),
+    canAsk: !WATCHING && !isHostCharacter && process.env.M59_FACTION_ASK !== '0',
+    context: () => {
+      const c = session.client;
+      return { server: c?.host ? `${c.host}:${c.port}` : null, character: c?.me?.name ?? character,
+               room: session.world?.room?.num ?? null, selfId: c?.selfId ?? null };
+    },
+    memberOf: name => statuses.read(name)?.faction ?? null,
+    log: m => console.error(`[keeper] ${agent} ${m}`),
+    report: m => console.error(`[keeper] ${agent} ${m}`),
+  });
+  // Deadlines resolve even while the autopilot is inert or busy: an unanswered word is written down as no_answer.
+  setInterval(() => { try { session.factionAsker?.tick(); } catch {} }, 1000).unref?.();
+} catch (e) { console.error(`[keeper] ${agent} faction asker unavailable: ${e.message}`); }
 
 // THE WORLD BOOK (tools/m59-worldbook.mjs): the NPCs in the room this keeper stands in, and any
 // buy list it opens, written to one file per fleet so every script and the broker's `world` tool
@@ -2013,7 +2037,7 @@ const server = createServer(async (req, res) => {
       json({
         schema: 'm59-keeper-live/v1',
         cooperative_wait: cooperativeWaitActive(session),
-        tactical_orders: 1,
+        tactical_orders: 1, tactical_travel: 1,
         // POST /policy understands `replace: true` (see there). An older keeper would merge the
         // word in as a policy field, so a writer sends it only to a keeper that says this.
         policy_replace: 1,
@@ -2070,7 +2094,7 @@ const server = createServer(async (req, res) => {
       // The broker may survive-reuse this process across a Windows service restart.
       // Publishing the exact PID lets it adopt the existing keeper instead of spawning
       // a doomed duplicate on the occupied port and recording that dead child's PID.
-      json({ ok: inGame, agent, pid: process.pid, ...s, as_of_ms: snapshot.ageMs, tactical_orders: 1 });
+      json({ ok: inGame, agent, pid: process.pid, ...s, as_of_ms: snapshot.ageMs, tactical_orders: 1, tactical_travel: 1 });
       return;
     }
 
@@ -2175,7 +2199,10 @@ const server = createServer(async (req, res) => {
           }
           case 'rts_tactical_intent': {
             json(startTacticalJob(session, autopilot, args,
-              packet => requireKeeperRtsAuthority(args, packet)));
+              // A journey changes rooms: its lease, server and faculties are rechecked before every
+              // packet, its room only at the start (checkTacticalBinding).
+              packet => requireKeeperRtsAuthority(args.action === 'travel'
+                ? { ...args, room: session.world?.room?.num, room_object_id: session.client?.room?.id } : args, packet)));
             return;
           }
           case 'rts_tactical_status': {
@@ -2209,14 +2236,13 @@ const server = createServer(async (req, res) => {
                   requireKeeperRtsAuthority(args, packet);
                   if (keeperRtsCancelled(controlToken))
                     throw new Error(`RTS ${packet} cancelled before mutation`);
-                  if (!detail || !Number.isSafeInteger(detail.col) ||
-                      !Number.isSafeInteger(detail.row))
-                    throw new Error(`RTS ${packet} has no exact next-step square`);
+                  const next = rtsStepSquare(detail);
+                  if (!next) throw new Error(`RTS ${packet} has no exact next-step square`);
                   const liveGeometry = session.world?.geometry;
-                  if (!liveGeometry || detail.row < 1 || detail.row > liveGeometry.rows ||
-                      detail.col < 1 || detail.col > liveGeometry.cols ||
-                      !liveGeometry.standable(detail.row, detail.col))
-                    throw new Error(`RTS ${packet} next step ${detail.col},${detail.row} is not walkable`);
+                  if (!liveGeometry || next.row < 1 || next.row > liveGeometry.rows ||
+                      next.col < 1 || next.col > liveGeometry.cols ||
+                      !liveGeometry.standable(next.row, next.col))
+                    throw new Error(`RTS ${packet} next step ${next.col},${next.row} is not walkable`);
                 },
               }),
               { controlToken, leaseToken });
@@ -2537,7 +2563,7 @@ const server = createServer(async (req, res) => {
               json({ error: 'lease_token does not own the active background action' }, 409);
               return;
             }
-            if (job.kind === 'move' || job.kind.startsWith('context:')) {
+            if (job.kind === 'move' || job.kind === 'travel' || job.kind.startsWith('context:')) {
               json(session.cancelMovement(job.controlToken, 'RTS controller cancellation',
                                           { origin: moveOrigin(args.origin ?? null, { source: 'operator', name: 'rts_controller' }) }));
               return;
@@ -2862,6 +2888,10 @@ const server = createServer(async (req, res) => {
               return;
             }
             const kind = Number(args.kind ?? 1);
+            // A bare court word said near an NPC who answers it (a fleetscript, the broker's say tool, a bot) is
+            // attributed like the keeper's own ask, so its reply is recorded with who asked and where.
+            if (kind === 1) session.factionAsker?.noteOutgoing?.(text, { npcInRoom: npc =>
+              [...(c.room?.objects?.values?.() ?? [])].some(o => String(c.rsc?.get?.(o.nameRsc) ?? o.name ?? '').toLowerCase().includes(npc.name.toLowerCase())) });
             await session.pacer.submit('say', () => c.say(text, kind));
             const { events } = await c.waitFor({ since, kinds: ['said', 'message'], timeoutMs: 2500 });
             const mine = events.find(e => e.kind === 'said' && e.speaker === c.selfId);
@@ -3433,7 +3463,7 @@ const server = createServer(async (req, res) => {
               json({ error: 'running keeper does not expose faculty ownership' }, 409);
               return;
             }
-            json(autopilot.claimFaculties({
+            const result = autopilot.claimFaculties({
               faculties: Array.isArray(args.faculties) ? args.faculties : [],
               by: String(args.by ?? ''),
               leaseMs: Math.max(1000,
@@ -3442,7 +3472,10 @@ const server = createServer(async (req, res) => {
               why: String(args.why ?? 'RTS commander lease'),
               mayYield: Array.isArray(args.mayYield ?? args.may_yield)
                 ? (args.mayYield ?? args.may_yield) : [],
-            }));
+            });
+            // The broker decides who owns a faculty from /state: a cached copy refused the next commander.
+            stateCache.invalidate();
+            json(result);
             return;
           }
           case 'autopilot_heartbeat':
@@ -3451,12 +3484,14 @@ const server = createServer(async (req, res) => {
               json({ error: 'running keeper does not expose faculty ownership' }, 409);
               return;
             }
-            json(autopilot.heartbeatFaculties({
+            const result = autopilot.heartbeatFaculties({
               by: String(args.by ?? ''),
               leaseMs: Math.max(1000,
                 Math.min(Number(args.leaseMs ?? args.lease_ms ?? 20000),
                   name === 'autopilot_heartbeat' ? 900000 : 30000)),
-            }));
+            });
+            stateCache.invalidate();
+            json(result);
             return;
           }
           case 'autopilot_yield':
@@ -3465,10 +3500,12 @@ const server = createServer(async (req, res) => {
               json({ released: [], faculties: {} });
               return;
             }
-            json(autopilot.releaseFaculties({
+            const result = autopilot.releaseFaculties({
               faculties: Array.isArray(args.faculties) ? args.faculties : null,
               by: String(args.by ?? ''),
-            }));
+            });
+            stateCache.invalidate();
+            json(result);
             return;
           }
           case 'autopilot_town_trip': {

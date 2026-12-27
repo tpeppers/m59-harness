@@ -1,0 +1,27 @@
+{
+  "_": "THE SHAPE of substrate/faction-ask-<fleet>.json (gitignored). Copy it there to change this fleet's faction questioning. An absent file means these committed defaults (asking ON); an unparsable file is reported and the defaults stand; an unusable value is reported and that key's default stands; an unknown key is reported and never applied. Keys starting with _ are documentation. Argument: docs/m59-economy.md 'Faction standings - asking the court'. Code: tools/m59-faction-ask.mjs.",
+  "_enabled": "the fleet default. A character's autopilot key faction_ask (true/false) beats it; M59_FACTION_ASK=0 in a keeper's environment beats both.",
+  "enabled": true,
+  "_approach": "may walk inside the room into earshot (about 7 squares: SAY_RADIUS 50, squared, holder.kod:604-627), once per visit, never when pinned or when movement is held",
+  "approach": true,
+  "approach_max_squares": 20,
+  "_strangers": "'skip': never speak while a player who is not ours is in the room (every player hears the word); 'ask' to speak anyway",
+  "strangers": "skip",
+  "_in_transit": "phase 2, not wired: a word at a journey hop boundary",
+  "in_transit": false,
+  "word_gap_ms": { "town": 8000, "liege": 5000 },
+  "character_hour_cap": 20,
+  "npc_gap_ms": 8000,
+  "npc_hour_cap": 40,
+  "reply_timeout_ms": 4000,
+  "_rooms": "null = every room in the kod table (52 Paddock, 153 D'Franco, 200 Ran er'Hoth, 376 Yevitan, 952 Duke, 852 Princess, 371 Jonas); a list can only narrow it",
+  "rooms": null,
+  "_needs": "when to stop asking: power_votes current rumour lines per faction (majority of 3; ~8% of lines are wrong), each kind's freshness in ms",
+  "needs": {
+    "power_votes": 3,
+    "power_fresh_ms": 21600000,
+    "membership_fresh_ms": 7200000,
+    "councilor_fresh_ms": 43200000,
+    "token_fresh_ms": 1800000
+  }
+}

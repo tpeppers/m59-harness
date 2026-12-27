@@ -124,4 +124,14 @@ await ok('a door that refused every press (a keeper rest mid-crossing) is retrie
   assert.ok(PASSAGE_REFUSAL.test('guild door 59 could not be crossed: x'));
 });
 
+await ok('a doorway another body is standing in: the retry waits pauseMs (full health would not wait at all)', async () => {
+  const b = broker([{ ok: false, why: 'guild door 3 could not be crossed: the doorway is occupied (Janice at r7c5) after 75s queued outside it, now at r17c2' },
+                    { ok: true, took: { emerald: 10 }, give: { emerald: 10 } }]);
+  const slept = [];
+  const r = await withdrawWithRecovery(b.call, 't3', [{ item: 'emerald', amount: 10 }], { sleepFn: async ms => { slept.push(ms); }, pauseMs: 15_000 });
+  assert.equal(r.ok, true); assert.equal(r.attempts, 2);
+  assert.deepEqual(slept, [15_000], 'one pause of pauseMs');
+  assert.equal(b.calls.filter(c => c === 'status').length, 0, 'no health wait: nothing about this body to recover from');
+});
+
 console.log(`\n${n} passed`);

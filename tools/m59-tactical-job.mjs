@@ -52,15 +52,79 @@ export function tacticalJobStatus(job, args, now = Date.now()) {
     job.leaseToken === args.lease_token && job.startedAt === args.started_at,
     'the exact accepted job is no longer available');
   const report = rtsJobReport(job, now);
+  // A travel job its own guard stopped was cancelled by the mechanism, not by a person: it failed, and says why.
+  const reason = job.stopReason ?? (job.done && report.failed ? report.failed : null);
   return { order_id: job.tacticalId, observed_at: now,
-    state: !job.done ? 'running' : report.cancelled ? 'cancelled' : report.failed ? 'failed' : 'completed' };
+    state: !job.done ? 'running' : job.stopReason ? 'failed' : report.cancelled ? 'cancelled' : report.failed ? 'failed' : 'completed',
+    ...(reason ? { reason: String(reason).slice(0, 240) } : {}) };
+}
+
+// TO ANOTHER ROOM, WITH THE LEASE CHECKED BEFORE EVERY PACKET. The ordinary `travel` job rechecks
+// nothing about who ordered it, which is why the gateway refuses it. This runs the same hop planner
+// (never-enter rooms, learned refusals, confinement and all) inside the same packet scope an exact
+// exit uses, so the walk stops at the next packet when the commander lets go.
+//
+// The room is bound at the START only: changing rooms is the order. Rescue shortcuts and errands are
+// left out, because a person who said "go there" did not ask for them.
+export const TRAVEL_DEADLINE_MS = 45 * 60_000;
+export function startTacticalTravel(session, keeper, args, authority) {
+  const destination = args.target?.destination_room;
+  requireThat(args.target && Object.keys(args.target).length === 1 && Number.isSafeInteger(destination) && destination > 0,
+    'travel needs exactly one destination_room');
+  const c = checkTacticalBinding(session, args);
+  requireThat(destination !== args.binding.room, 'already in that room');
+  const confined = Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms.map(Number) : [];
+  requireThat(!confined.length || confined.includes(destination), 'the destination is outside the keeper confinement');
+  const deadline = Date.now() + TRAVEL_DEADLINE_MS;
+  const check = kind => {
+    const job = session.job;
+    requireThat(job && !job.done && job.controlToken === args.control_token && job.leaseToken === args.lease_token &&
+      !job.cancelled && !job.cancelRequestedAt &&
+      !session.movementWasCancelled(job.generation, args.control_token), 'order cancelled or superseded');
+    if (kind === 'read') return;
+    requireThat(Date.now() < deadline, 'order deadline expired');
+    requireThat(['move', 'turn', 'rest'].includes(kind), `unexpected ${kind} packet`);
+    authority(kind);
+    requireThat(session.need() === c && c.selfId === args.binding.player_id, 'client connection changed');
+    const health = c.vitals()?.health, maximum = health?.max ?? health?.scale_max;
+    requireThat(Number.isFinite(health?.value) && maximum > 0 && health.value / maximum > 0.35,
+      'health is unknown or at/below 35%; returning control');
+  };
+  const guard = kind => {
+    try { check(kind); }
+    catch (error) {
+      // The hop loop retries a failed step. A refused authority must not be retried: end the walk.
+      const job = session.job;
+      if (job && !job.done && job.controlToken === args.control_token && !job.cancelled && !job.stopReason) {
+        job.stopReason = String(error.message).replace(/^tactical: /, '');
+        session.cancelMovement?.(args.control_token, `tactical travel stopped: ${job.stopReason}`);
+      }
+      throw error;
+    }
+  };
+  const job = session.startJob('travel', `tactical travel to room ${destination}`, async generation => {
+    await Promise.resolve();
+    setIntentTarget(session, { kind: 'route', destination_room: destination });
+    return withPacketScope(guard, async () => {
+      guard('rest');
+      await session.standBeforeGo();
+      return session.travel(destination, { movementGeneration: generation, controlToken: args.control_token,
+        allowRescue: false, origin: { source: 'operator', name: 'rts_controller' } });
+    });
+    // NO `to` ON THIS JOB. The keeper keeps an operator's walk that survival interrupted and walks it
+    // again later (Autopilot.suspendPreemptedOrder, keyed on `to`). This one belongs to a lease that
+    // may be over by then, so an interrupted leased journey ends, and the commander gives it again.
+  }, { controlToken: args.control_token, leaseToken: args.lease_token });
+  job.tacticalId = args.order_id;
+  return { accepted: true, order_id: args.order_id, started_at: job.startedAt };
 }
 
 export function startTacticalJob(session, keeper, args, authority) {
   requireThat(/^[a-f0-9]{32}$/.test(args.order_id ?? ''), 'invalid order identity');
   requireThat(args.control_token === args.order_id && typeof args.lease_token === 'string' &&
     args.lease_token.length >= 16, 'missing order capability');
-  requireThat(args.action === 'attack' || args.action === 'exit', 'unsupported action');
+  requireThat(['attack', 'exit', 'travel'].includes(args.action), 'unsupported action');
+  if (args.action === 'travel') return startTacticalTravel(session, keeper, args, authority);
   authority('tactical-intent');
   const c = checkTacticalBinding(session, args);
   const roomObject = c.room.id;

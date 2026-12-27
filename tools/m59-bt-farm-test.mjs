@@ -331,6 +331,21 @@ t('fightNode captures foe_id so the next fight resumes the wounded prey', async 
   if (k.foeId !== 7) throw new Error(`expected foeId=7 (resume wounded prey), got ${k.foeId}`);
 });
 
+t('fightNode keeps a cooling quarry within PLAYER_REACH and skips a far one, even with a predicted position', async () => {
+  const k = mockKeeper({ hibernation: false });
+  k.s.client.self = { row: 5, col: 5, predicted: true };
+  const near = { id: 8, nameRsc: 'giant rat', row: 6, col: 6 }, far = { id: 9, nameRsc: 'giant rat', row: 30, col: 5 };
+  k._btFarmFoundTargets = () => [far, near];
+  k.pullTargetCooling = () => ({ backoff: true, until: Date.now() + 60_000 });
+  k.inReachOfUs = () => [];
+  k._btFarmFight = async () => ({ killed: true, died: false, rounds: 1, target: 'giant rat', foe_id: 8 });
+  const r = await fightNode(k).tickAsync(bb(k));
+  if (r !== SUCCESS) throw new Error(`expected SUCCESS (the in-reach rat is fought), got ${r}`);
+  k._btFarmFoundTargets = () => [far];
+  const r2 = await fightNode(k).tickAsync(bb(k));
+  if (r2 !== FAILURE) throw new Error(`expected FAILURE (the far backed-off rat is skipped), got ${r2}`);
+});
+
 t('fightNode sets swungAt so the stall detector sees progress', async () => {
   const k = mockKeeper({ hibernation: false });
   k.policy.hunt = 'giant rat';

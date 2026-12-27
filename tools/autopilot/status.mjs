@@ -64,6 +64,10 @@ export class StatusPart {
         room: this.s?.world?.room?.num ?? null,
         allowed_here: pvpAllowedHere(this.policy, this.s?.world?.room?.num) },
       pvp_loud: this.policy?.pvpLoud === true,
+      // ASK THE COURT (m59-faction-ask.mjs): always present. effective/source say whether this character asks and who
+      // decided (env | character | fleet | default | watching); why_not is the first gate that refused on the last check.
+      faction_ask: this.s?.factionAsker?.status?.(this.policy?.factionAsk ?? null)
+        ?? { effective: false, source: 'not installed', why_not: 'this keeper has no faction asker' },
       // THE TOUCH SPELL BEING TRAINED, and whether the server last said it was on. Null when
       // touch_spell is unset. `blocked_reason` is why it is not being cast (mana, reagents, an
       // unknown spell) while the character fights bare.

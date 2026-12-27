@@ -58,3 +58,9 @@ accident: **silence means the behaviour that was already there, never paralysis 
 empty policy**, and **`claim` leaves a character takeable while `busy` is what makes
 everything step over it**, because `ms_since_moved` measures the KEEPER and climbs while
 an errand is walking the character perfectly well.
+
+**A FACULTY CLAIM NEVER SETS `inert`.** `claimFaculties` writes `this.claims`; only the legacy
+whole-character `goInert` sets `this.inert`. A keeper chore on a directional faculty must ask
+`facultyHeld('<that faculty>')`, not `this.inert`: the first cut of the faction ask checked only
+`inert` and would have spoken for a character a lend borrower or the RTS commander held (social).
+Test with a real `claimFaculties` claim, never a stubbed `facultyHeld: () => false`.

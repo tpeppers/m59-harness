@@ -143,3 +143,15 @@ Wire, kod and the shape of a reply — [`docs/m59-protocol-traps.md`](../../docs
   through the keeper.** Reading it back from `/state` proves the half that was never in
   doubt. This is the same family as [`status` having two shapes](../../docs/m59-keeper.md) and as
   an object id that names a different object: a value that looks present and is not.
+
+## SAY_RADIUS clips both ways, and the reply reaches every fleet-mate in earshot
+
+Speech to a monster that is not MOB_FULL_TALK is dropped beyond squared distance 50 in squares
+(`SayRangeCheck`, `holder.kod:604-627`), AND the NPC's SAY_RESOURCE answer is posted with
+`Post(owner,@SomeoneSaid)` through the same check, so it reaches only users within about seven
+squares of the NPC. Two consequences: a word said from across the room gets no answer and no error
+(`m59-sayrange.mjs` decides before speaking; null is "unknown", never "heard"), and every keeper of
+ours standing near the NPC receives the SAME reply on its own socket. Anything that records NPC
+answers must claim the ask fleet-wide and de-duplicate by utterance (`m59-faction-ask.mjs`
+`reserveAsk`/`inflightAt`, `uttKey`), or one sentence is written once per keeper. Player-to-player
+speech is NOT clipped: every player in the room hears the word.

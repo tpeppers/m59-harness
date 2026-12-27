@@ -8,9 +8,10 @@
 // (tools/autopilot/source.mjs) rebuilds the original single-file text for source-shape tests;
 // the `@part` markers are what it splices on.
 //
-// 26 methods: pull, deferCrowdedOceanPull, farmBuffContext, farmBuffAsk, farmBuffPass, castSelfSpell, pullFocusId,
+// 34 methods: pull, deferCrowdedOceanPull, farmBuffContext, farmBuffAsk, farmBuffPass, castSelfSpell, pullFocusId,
 //   closestPullable, closeOnQuarry, breakOut, pullFollowWaitMs, pullTargetCooling, deferPullTarget,
-//   combatApproachCooling, deferBlockedCombatApproach, finishFailedCombatApproach, finishChasePiece, pendingPullWait,
+//   combatApproachCooling, quarryBackoffResetSquares, quarryBackoffMs, approachBackoffRoom, quarryContact, quarryHitUs,
+//   approachGainedGround, quarryApproachFailed, deferBlockedCombatApproach, deferUnreachableCombatApproach, finishFailedCombatApproach, finishChasePiece, pendingPullWait,
 //   switchFromStalledPull, pullDidNotConvert, pullAttemptFailed, pullConverted, huntRoomCheck,
 //   yieldCheck, equipCheck, equippedNames
 import { closeIfHealed, mayLogoff, mayOverrideLogoff, noteLogoff } from '../m59-healing-session.mjs';
@@ -391,6 +392,8 @@ export class PullPart {
     // walker's own plan toward the quarry's square, a bounded piece at a time, and lets the next pass look again.
     // Only when the plan exists: no mask, no route or a floorless goal keep the old walk, unchanged.
     let out = null, went = null;
+    // Where the walk starts from, for approachGainedGround: a walk that deviates after covering real ground is progress.
+    const startDistance = c.self && !c.self.predicted ? Math.hypot(foe.row - c.self.row, foe.col - c.self.col) : null;
     const geo = s.world?.geometry;
     if (this.policy?.chaseOnFoot === true && chaseCapable(geo) && c.self && !c.self.predicted) {
       const plan = walkPlan(geo, c.self, foe);
@@ -458,11 +461,17 @@ export class PullPart {
         return { closed: false, target: name, ...terminal };
       }
       if(!out.cancelled&&c.self&&!c.self.predicted&&['movement_deviation','object_blocked','no_ground_gained','spinning_without_packets'].includes(out.reason)){
-        const deferred=this.deferPullTarget(s.world?.room?.num,foe.id,`approach refused: ${out.reason}`);
-        if(deferred)deferred.approachSignature=quarryApproachSignature(s,c.room.objects.get(foe.id));
-        this.note('quarry approach deferred until its inputs change',{
-          target:name,at:`r${foe.row}c${foe.col}`,reason:out.reason,
-          until:deferred?.until,why:'retrying the same approach from the same pose and room bodies is a loop'});
+        // The first failure: deferred until its inputs change, as always. A repeat without contact backs it off for
+        // longer each time instead (quarryApproachFailed), which the ranking cannot reopen on a moved quarry.
+        // A walk that covered ground before it deviated is not a failure (approachGainedGround): no count, no deferral.
+        const deferred=this.quarryApproachFailed(s.world?.room?.num,foe.id,`approach refused: ${out.reason}`,
+          {target:name,steps:out.steps,startDistance});
+        if(deferred&&!deferred.backoff){
+          deferred.approachSignature=quarryApproachSignature(s,c.room.objects.get(foe.id));
+          this.note('quarry approach deferred until its inputs change',{
+            target:name,at:`r${foe.row}c${foe.col}`,reason:out.reason,
+            until:deferred?.until,why:'retrying the same approach from the same pose and room bodies is a loop'});
+        }
       }
       return { closed: false, target: name, why: out.reason || 'could not get to it' };
     }
@@ -544,6 +553,9 @@ export class PullPart {
 
   pullTargetCooling(room, id, now = Date.now()) {
     if (room == null || id == null) return null;
+    // Leaving the room is seen here too, not only where passFarm calls approachBackoffRoom (which earlier HANDLED
+    // returns can skip): every reader of a back-off asks about the room the body is actually in.
+    this.approachBackoffRoom(this.s?.world?.room?.num ?? null);
     const store = (this.pullTargetCooldowns ??= new Map());
     const key = `${room}:${id}`;
     const record = store.get(key);
@@ -551,6 +563,18 @@ export class PullPart {
     if(record.quarry_position){
       const foe=this.s?.client?.room?.objects?.get?.(id),at=record.quarry_position;
       if(!foe||['row','col','x','y'].some(k=>foe[k]!==at[k])){store.delete(key);return null;}
+    }
+    // A BACKED-OFF QUARRY (quarryApproachFailed) is NOT reopened by its position or the room's bodies changing:
+    // a fast monster and a busy room change both on every pass, which is exactly how the loop it ends survived.
+    // It reopens on contact, on coming close, on vanishing (a kill, a despawn), on the id now naming a different
+    // creature (ids are recycled), on it hurting us (quarryHitUs), or when its time is up.
+    if(record.backoff){
+      const foe=this.s?.client?.room?.objects?.get?.(id),me=this.s?.client?.self;
+      const near=foe&&me&&!me.predicted&&Math.hypot(foe.row-me.row,foe.col-me.col)<=this.quarryBackoffResetSquares();
+      const renamed=foe&&record.nameRsc!=null&&foe.nameRsc!==record.nameRsc;
+      if(!foe||near||renamed||this.quarryHitUs(id,now)){store.delete(key);this._approachFails?.delete(key);return null;}
+      if(record.until<=now){store.delete(key);return null;}
+      return record;
     }
     if(record.approachSignature&&record.approachSignature!==quarryApproachSignature(this.s,this.s?.client?.room?.objects?.get?.(id))){
       store.delete(key);return null;
@@ -572,6 +596,117 @@ export class PullPart {
     return !!cooling?.combat_approach&&!!me&&Math.hypot(foe.row-me.row,foe.col-me.col)>PLAYER_REACH;
   }
 
+  // ESCALATING BACK-OFF PER QUARRY. One failed approach defers the exact quarry for the usual pull cooldown (30 s)
+  // and keys it on the approach's inputs, so a changed pose or room reopens it -- unchanged. But a fast monster
+  // and a room with other bodies change those inputs on every pass, and huntPriority puts the same quarry first
+  // again the moment it reopens. t12, Ukgoth (599), 2026-12-26 02:40-03:05Z: one Guardian of Zjiria ~25 squares
+  // off, on a reachable square, chosen every pass for 25+ minutes -- "quarry approach deferred until its inputs
+  // change", "too far to approach this pass", movement_deviation, again -- while the trolls beside the body went
+  // unfought. So failures are COUNTED per quarry (room:id) without contact, and the second and later ones defer it
+  // for 60 s, 2 min, 4 min, capped at 5 min (policy.quarryBackoffMaxMs), by time alone (`record.backoff`).
+  // Contact (a landed hit on it, `quarryContact`), its disappearance (a kill, a despawn), coming within
+  // `quarryBackoffResetSquares` (4) and leaving the room all start the count again. SURVIVAL IS UNTOUCHED: the
+  // ranking filter (passFarm) and preyAvoid exempt anything within PLAYER_REACH, and a monster attacking us in
+  // melee is that close, which resets its back-off besides. A chase piece that moves is progress and never counts.
+  quarryBackoffResetSquares() {
+    return Math.max(PLAYER_REACH, Number(this.policy?.quarryBackoffResetSquares ?? 4));
+  }
+
+  quarryBackoffMs(failures) {
+    const base = Math.max(3_000, Number(this.policy?.pullTargetCooldownMs ?? 30_000));
+    const max = Math.max(base, Number(this.policy?.quarryBackoffMaxMs ?? 300_000));
+    return Math.min(max, base * 2 ** Math.max(0, (Number(failures) || 1) - 1));
+  }
+
+  // Called at the top of passFarm and by every pullTargetCooling. A new room starts every count again; in the same
+  // room, a count whose id has left the room or now names a different creature (recycled ids) is dropped.
+  approachBackoffRoom(room) {
+    if (room == null) return;
+    if (this._approachFailRoom !== room) {
+      this._approachFailRoom = room;
+      this._approachFails?.clear();
+      for (const [k, r] of this.pullTargetCooldowns ?? []) if (r?.backoff && r.room !== room) this.pullTargetCooldowns.delete(k);
+      return;
+    }
+    const objects = this.s?.client?.room?.objects;
+    if (!this._approachFails?.size || typeof objects?.get !== 'function') return;
+    for (const [k, f] of this._approachFails) {
+      const o = objects.get(f.id);
+      if (!o || (f.nameRsc != null && o.nameRsc !== f.nameRsc)) this._approachFails.delete(k);
+    }
+  }
+
+  // A LANDED HIT ON (or the kill of) this exact quarry: its failure count and any back-off are over.
+  quarryContact(room, id) {
+    if (room == null || id == null) return;
+    const key = `${room}:${id}`;
+    this._approachFails?.delete(key);
+    const r = this.pullTargetCooldowns?.get(key);
+    if (r?.backoff) this.pullTargetCooldowns.delete(key);
+  }
+
+  // A BACKED-OFF QUARRY THAT HURTS US IS NOT BACKED OFF. In melee it is within PLAYER_REACH and exempt anyway; this is
+  // the one hitting from range. By id when combat mode recorded the blow (monsterHits); otherwise any health lost in
+  // the last 10 s that was not poison, with nothing attackable in melee reach, came from range -- and since the keeper
+  // cannot say from whom, every backed-off quarry in the room reopens. Survival outranks the rotation.
+  quarryHitUs(id, now = Date.now()) {
+    const s = this.s, windowMs = 10_000;
+    if ((s?.combat?.monsterHits ?? []).some(h => h?.id === id && now - h.at >= 0 && now - h.at < windowMs)) return true;
+    const at = Number(s?.damagedAt) || 0;
+    if (!at || !(now - at >= 0 && now - at < windowMs)) return false;
+    if (s?.client?.poisoned?.()) return false;
+    return !(this.inReachOfUs?.() ?? []).length;
+  }
+
+  // GROUND GAINED IS NOT A FAILED APPROACH. A walk or chase piece can report movement_deviation after covering real
+  // ground; counting it would back off a chase that is closing. Steps taken AND the straight distance to the quarry
+  // down by at least `policy.quarryProgressSquares` (2) since the walk began.
+  approachGainedGround(id, steps, startDistance) {
+    if (!((Number(steps) || 0) > 0) || !Number.isFinite(startDistance)) return false;
+    const foe = this.s?.client?.room?.objects?.get?.(id), me = this.s?.client?.self;
+    if (!foe || !me || me.predicted) return false;
+    const min = Math.max(1, Number(this.policy?.quarryProgressSquares ?? 2));
+    return startDistance - Math.hypot(foe.row - me.row, foe.col - me.col) >= min;
+  }
+
+  // One more failed approach on this quarry. Returns the cooldown record it laid down (null when none), with
+  // `failures`. The first failure defers it exactly as before (`firstDefers`, the plain pull cooldown); the
+  // second and later ones back it off for longer each time and say so.
+  quarryApproachFailed(room, id, why, { now = Date.now(), firstDefers = true, target = null, steps = 0, startDistance = null } = {}) {
+    if (room == null || id == null) return null;
+    this.approachBackoffRoom(room);
+    if (this.approachGainedGround(id, steps, startDistance)) {
+      this.note('approach stopped short but gained ground - not counted as a failure', {
+        target, target_id: id, steps, from: +startDistance.toFixed(1), reason: why,
+        why: 'a walk that closed on the quarry before it deviated is progress; the next pass carries on' });
+      return null;
+    }
+    const fails = (this._approachFails ??= new Map()), key = `${room}:${id}`;
+    const nameRsc = this.s?.client?.room?.objects?.get?.(id)?.nameRsc ?? null;
+    const prev = fails.get(key);
+    // A failure long after the last one is a new episode, not the next rung of the old one; and an id now naming a
+    // different creature (ids are recycled) is a different quarry.
+    const stale = prev && (now - prev.lastAt > 2 * this.quarryBackoffMs(prev.failures) + 60_000 ||
+                           (prev.nameRsc != null && nameRsc != null && prev.nameRsc !== nameRsc));
+    const failures = prev && !stale ? prev.failures + 1 : 1;
+    fails.set(key, { room, id, nameRsc, failures, lastAt: now });
+    if (failures < 2) {
+      if (!firstDefers) return null;
+      const record = this.deferPullTarget(room, id, why, now);
+      if (record) { record.failures = 1; record.nameRsc = nameRsc; }
+      return record;
+    }
+    const ms = this.quarryBackoffMs(failures);
+    const record = { room, id, nameRsc, at: now, until: now + ms, why, backoff: true, failures, combat_approach: true };
+    (this.pullTargetCooldowns ??= new Map()).set(key, record);
+    if (this.foeId === id) this.foeId = null;
+    if (!this.pendingPull) releaseQuarry(this.s?.name);
+    this.note('quarry backed off after repeated failed approaches - choosing another quarry', {
+      target, target_id: id, failures, backoff_ms: ms, until: record.until, reason: why,
+      why: 'each failed approach without contact lengthens the deferral; contact, a kill, coming close or leaving the room resets it' });
+    return record;
+  }
+
   deferBlockedCombatApproach(result) {
     if(!result?.approach_blocked||result.cancelled||result.left_room)return false;
     const room=this.s.world?.room?.num,id=result.target_id??result.foe_id,foe=this.s.client?.room?.objects?.get?.(id);
@@ -589,12 +724,57 @@ export class PullPart {
     return true;
   }
 
+  // A QUARRY fight() PROVED IT CANNOT WALK TO: no coarse approach square AND every fine-grid heading failed
+  // (result.unreachable, m59-skills.mjs). Until 2026-12-25 nothing recognised this result -- not approach_blocked,
+  // not a terminal movement reason -- so the target was neither deferred nor remembered, huntPriority ranked it
+  // first again, and t12 spent 18+ minutes in Ukgoth (599) walking at the same Guardian of Zjiria on a spawn
+  // square while reachable trolls went unfought. Both memories, for the same reasons closeOnQuarry has both:
+  // the SQUARE (noteUnreachablePrey) catches a respawn in the same corner, and the exact id (deferPullTarget,
+  // reopened the moment the quarry moves, as deferBlockedCombatApproach does) stops this one being re-ranked.
+  // Neither removes a monster in reach from threat: preyAvoid and the cooldown filter both exempt one within
+  // PLAYER_REACH, and this result only exists for a quarry more than two squares away.
+  deferUnreachableCombatApproach(result) {
+    if(!result?.unreachable||result.fought!==false||result.cancelled||result.left_room)return false;
+    const room=this.s.world?.room?.num??null,id=result.target_id??result.foe_id??null;
+    const live=id!=null?this.s.client?.room?.objects?.get?.(id):null;
+    // The SQUARE banned is the one fight() actually tested (result.quarry); the live position only keys the id
+    // deferral, so a quarry that has wandered reopens at once rather than banning a square nobody tried.
+    const tested=result.quarry??live??null,at=live??result.quarry??null;
+    if(id==null&&!tested)return false;
+    if(tested?.col!=null&&tested?.row!=null)this.noteUnreachablePrey(room,tested.col,tested.row);
+    const record=id!=null?this.deferPullTarget(room,id,result.reason??'no approach square and fine-grid walk failed'):null;
+    if(record){
+      record.combat_approach=true;
+      if(at)record.quarry_position=Object.fromEntries(['row','col','x','y'].map(k=>[k,at[k]]));
+    }
+    if(id!=null&&this.foeId===id)this.foeId=null;
+    if(!this.pendingPull)releaseQuarry(this.s.name);
+    this.note('ignoring prey we cannot walk to',{
+      target:result.target,target_id:id,at:tested?.row!=null?`r${tested.row}c${tested.col}`:null,reason:result.reason,
+      headings_tried:result.headings_tried,position:result.position,until:record?.until,
+      why:'no coarse square beside it and no fine-grid heading reached one',
+      how:'remembered by SQUARE for a few minutes and the exact quarry deferred, so the next pass picks something reachable instead'});
+    return true;
+  }
+
   finishFailedCombatApproach(result) {
     if(this.deferBlockedCombatApproach(result)){
       this.noProgress('local combat approach blocked; exact quarry deferred briefly');
       return true;
     }
+    if(this.deferUnreachableCombatApproach(result)){
+      this.noProgress('quarry unreachable on foot; square remembered and exact quarry deferred');
+      return true;
+    }
     if(result?.fought===false&&(result.cancelled||result.left_room||result.reason==='movement_deviation'||isTerminalMovementReason(result.reason))){
+      // A REPEATED movement_deviation on the same quarry is the same loop as closeOnQuarry's. The first one still
+      // only returns control (firstDefers:false); the second and later back the quarry off (quarryApproachFailed).
+      if(result.reason==='movement_deviation'&&!result.cancelled&&!result.left_room&&!this.s.client?.self?.predicted){
+        const id=result.target_id??result.foe_id??null,foe=id!=null?this.s.client?.room?.objects?.get?.(id):null,me=this.s.client?.self;
+        if(foe&&me&&Math.hypot(foe.row-me.row,foe.col-me.col)>PLAYER_REACH)
+          this.quarryApproachFailed(this.s.world?.room?.num??null,id,'combat approach: movement_deviation',
+            {firstDefers:false,target:result.target,steps:result.steps,startDistance:result.start_distance});
+      }
       this.note('combat approach returned control',{
         reason:result.reason,cancelled:!!result.cancelled,position:result.position??result.deviation?.position,
         deviation:result.deviation,why:'no attack occurred; the next pass must decide from the confirmed movement failure'});
@@ -625,7 +805,9 @@ export class PullPart {
     if(result.moved){this.movedAt=Date.now();st.idle=0;}else st.idle++;
     const maxPieces=Math.max(2,Number(this.policy?.chaseMaxPieces??12));
     if(st.idle>=2||st.pieces>maxPieces){
-      const record=this.deferPullTarget(room,id,st.idle>=2?`chase did not move: ${result.reason??'no reason given'}`:`chased ${st.pieces} pieces without contact`);
+      // Through quarryApproachFailed, so a quarry that outruns the walker again is backed off for longer each time
+      // (30 s, then 60 s, ...) instead of being chased afresh every 30 s.
+      const record=this.quarryApproachFailed(room,id,st.idle>=2?`chase did not move: ${result.reason??'no reason given'}`:`chased ${st.pieces} pieces without contact`,{target:result.target});
       if(record)record.combat_approach=true;
       if(this.foeId===id)this.foeId=null;
       if(!this.pendingPull)releaseQuarry(this.s.name);

@@ -146,6 +146,8 @@ export class PassFarmPart {
   async passFarm(ctx) {
     const { s, c, room, v, hp } = ctx;
     const farming = this.mode === 'farm' && this.policy?.neverAttack !== true;
+    // A changed room ends every quarry back-off (pull.mjs quarryApproachFailed) before any branch below can return.
+    this.approachBackoffRoom(room?.num);
     // Before any work is chosen: is there an unfinished journey to pick back up? Ahead of
     // the `work` claim check on purpose — resuming restores a decision that was ALREADY
     // made and interrupted, it does not make a new directional one, so it is not the
@@ -736,6 +738,7 @@ export class PassFarmPart {
       // as the tie-break. This is advisory: with ten monsters and twenty-one keepers the
       // second lap still happens, but only after all ten have somebody assigned.
       let coolingTargets = [];
+      this.approachBackoffRoom(room?.num);
       if (found.length) {
         // A quarry whose live position stopped closing after a tagged pull gets a short
         // room-local cooldown. Do not immediately select it again; only a creature already
@@ -2065,8 +2068,10 @@ export class PassFarmPart {
       // land nothing. Close the exact quarry's progress watch only on an observed hit or
       // its death, and use the id fight() actually selected rather than our old claim.
       if (!alternate) {
-        if ((f.landed_hits ?? 0) > 0 || f.killed)
+        if ((f.landed_hits ?? 0) > 0 || f.killed) {
+          this.quarryContact(room?.num, f.target_id ?? f.foe_id);
           this.pullConverted(f.target_id ?? f.foe_id, f.target ?? engageName);
+        }
         this.foeId = f.foe_id ?? null;
       }
       if (!alternate || f.fought) this.swungAt = Date.now();

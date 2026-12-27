@@ -1614,6 +1614,22 @@ export const cast = (spell, opts = {}) => ({ do: 'cast', spell, ...opts });
 // failure prints, and prose gets reworded — a timing history keyed on it would break its own trend.
 export const verify = (fn, why, label) => ({ do: 'verify', fn, why, ...(label ? { label } : {}) });
 
+// A STAGE THAT RUNS ONLY WHEN IT IS DUE, WHATEVER ITS STEPS ARE. `onlyWhen(pred, steps)` stamps a `when`
+// predicate of the run state on every step; a step whose `when` answers false at run time is SKIPPED as
+// done ({ok: true}), before any of its dynamic fields are resolved and before anything is sent. It exists for
+// composition (max-mysticism.mjs, 2026-12-26): another script's steps -- faction-shield's join and shield
+// quest, max-faction-shield's farm -- are spliced into one run, and whether each stage is due is only known
+// once the run has read the world. Wrapping each kind of step by hand (a walk to where the body stands, a
+// gate on nothing, a say of '', a harvest whose goal is already met) needed a different no-op per kind, and
+// a kind with no no-op could not be composed at all. `always` steps keep their predicate: an always step of
+// a stage that never ran has nothing to clean up. A predicate that throws counts as false (not due).
+export function stepWhen(step, state) {
+  if (typeof step?.when !== 'function') return true;
+  try { return !!step.when(state); } catch { return false; }
+}
+export const onlyWhen = (pred, steps = []) =>
+  steps.map(s => ({ ...s, when: typeof s.when === 'function' ? (st => !!pred(st) && !!s.when(st)) : pred }));
+
 /**
  * EVERY STEP IS TIMED. With M59_STEP_TIMES naming a file, each step appends one JSON line:
  * {script, agent, at, do, label, why, to, t0, ms, ok, dead, outcome}. The raid runner points it at
@@ -2086,6 +2102,10 @@ async function castTimeOf(spell) {
   return hit?.cast_time_ms ?? 0;
 }
 
+// Shortest gap between two event polls of castVerified's ear: a poll that returns sooner (a message
+// already queued, or an erroring keeper) waits out the rest, so one listener stays under 4 calls a second.
+export const EAR_MIN_POLL_MS = 250;
+
 /**
  * Cast one spell and say honestly whether it landed.
  *
@@ -2129,9 +2149,17 @@ export async function castVerified(agent, spell, { target = null, cost = null, s
   const said = [];
   let listening = listen;
   const ear = listening ? (async () => {
+    // ONLY MESSAGES WAKE THE EAR, AND IT NEVER SPINS (2026-12-25). Unfiltered, the poll returned on
+    // the first event of any kind, and a character in a fight or a trance emits several a second, so
+    // farm-practice's listeners made ~9,900 broker calls in 30 min (715 in one second for one body),
+    // a third of the call log, while the PC was stalling. A keeper that errors answers
+    // no_event_stream at once, which spun the same way. kinds:['message'] is honoured end to end
+    // (broker wait_for_event -> KeeperProxy.waitFor -> keeper 'events'); the floor covers the rest.
     while (listening) {
-      const ev = await call('wait_for_event', { agent, timeout_ms: 4000 }, 20_000).catch(() => null);
+      const t0 = Date.now();
+      const ev = await call('wait_for_event', { agent, kinds: ['message'], timeout_ms: 4000 }, 20_000).catch(() => null);
       for (const e of (ev?.events ?? [])) if (e?.kind === 'message' && e.text) said.push(String(e.text));
+      if (listening && Date.now() - t0 < EAR_MIN_POLL_MS) await sleep(EAR_MIN_POLL_MS - (Date.now() - t0));
     }
   })() : null;
   let stopped = false;
@@ -3406,6 +3434,9 @@ export function resolveStep(step, state) {
 }
 
 async function runStep(ctx, agent, rawStep, state) {
+  // A STAGE THAT IS NOT DUE (onlyWhen): skipped before its closures are resolved -- they may read run state the
+  // stage's own first step would have set.
+  if (!stepWhen(rawStep, state)) return { ok: true, skipped: 'not due (when)', when_skipped: true };
   // Every read below — including the control guard — sees values, never closures.
   const step = resolveStep(rawStep, state);
   // GUARANTEE 1, THE OTHER HALF: a script drives what it declared, and nothing else.

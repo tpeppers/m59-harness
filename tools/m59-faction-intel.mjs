@@ -31,7 +31,8 @@
 // Everything this module infers is an ESTIMATE from what was overheard, and says how much it
 // could not see: an unseen flag is unknown, not neutral.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -113,15 +114,82 @@ const BONUS_LINES = [
 
 const RANK_RE = /Your rank within (.+?) is: (.+?)\./i;
 
+// ------------------------------------------------------------------ what the court says when ASKED
+//
+// The answers below come only when someone says the right bare word to the right NPC, in earshot
+// (m59-faction-ask.mjs has the table, the vocabulary and the argument). Every sentence is the
+// kod's own resource; the test reads them back out of the tree when one is present.
+
+// parlia.kod:65-72 parliament_rumor_number + the five suffixes; "mine" when a liege answers about
+// its own faction (CourtNumberRumor, parlia.kod:827-902). The bucket is EXACT (no wrong chance).
+export const MEMBERSHIP_BUCKETS = Object.freeze({
+  1: 'few but get much direct instruction',
+  2: 'small but growing in power',
+  3: 'an average sized group that is given many advantages',
+  4: 'large in number but not given much individual attention',
+  5: 'an incredibly large and unruly group',
+});
+const MEMBERSHIP_RE = new RegExp(`Ah, followers of (.+?) are (${Object.values(MEMBERSHIP_BUCKETS).join('|')})`, 'i');
+// parlia.kod:77 — said in 11% of town answers, carries no fact.
+const FILLER_RE = /someone on the Meridian Council is accepting favors from a faction in exchange for his vote/i;
+// tokngame.kod:35 (DoScandal, 474-490): the named councilor becomes neutral and weak.
+const SCANDAL_RE = /Under suspicion of accepting favors in exchange for votes, Councilman (.+?) undertakes a pilgrimage/i;
+// tokngame.kod:37-41.
+const TOKEN_SECRET_RE = /only tell members of my faction information on the rumored whereabouts of tokens/i;
+const TOKEN_LIEGE_RE = /Our spy network reports (.+?) was last seen near (.+?)\. See if thou/i;
+const TOKEN_NONE_RE = /Our spy network indicates that all the tokens are safely in the presence of their Councilor/i;
+const TOKEN_TOWN_RE = /I heard a rumor that (.+?) had teleported away from its Councilor again, and was seen near (.+?)\. Hopefully/i;
+// monster.kod:75-76 — an anonymous or morphed asker is ignored, privately. Not an observation:
+// the asker reads it as the outcome `anonymous`.
+export const ANONYMOUS_RE = /looks at you with a peculiar expression, and does not respond/i;
+// tokngame.kod TokenLocRumor: 15% of the places named are a random room (blakston.khd:2338).
+export const TOKEN_LOCATION_WRONG_CHANCE = 15;
+// blakston.khd:2337: 10% of power lines are re-rolled at random(1,5), so about 8% are wrong.
+export const COURT_STATE_WRONG_CHANCE = 10;
+
+// Token N belongs to seat N: tokngame.kod RecreateTokens/RecreateCouncilors build both from the
+// same plSenate entry (First(i)), TokenClass/CouncilorClass at :413-470; names token1-5.kod:19,
+// onecon-fivecon.kod name resources.
+export const TOKEN_SEAT = Object.freeze({
+  'runed coffer': 'Alzahakar', 'jeweled egg': 'Bei Naq', 'jade cat': 'Cylill',
+  'demon skull': 'Drechx', 'crystal sphere': 'Esseldi',
+});
+// The councilors' home rooms (council/onecon.kod … fivecon.kod viHomeroom), for the levers note.
+export const COUNCILOR_HOMES = Object.freeze({ Alzahakar: 37, 'Bei Naq': 576, Cylill: 563, Drechx: 2, Esseldi: 526 });
+export const seatOfToken = token => {
+  const t = String(token ?? '').toLowerCase();
+  return Object.entries(TOKEN_SEAT).find(([k]) => t.includes(k))?.[1] ?? null;
+};
+const stripArticle = s => String(s ?? '').trim().replace(/^(the|a|an) /i, '');
+
 /**
  * One line of prose -> one typed observation, or null. `speaker` is the name on a `said`
- * event (a councilor, a liege, a townsperson) and is only consulted for councilor thanks.
+ * event (a councilor, a liege, a townsperson): consulted for councilor thanks, and for the
+ * liege's "followers of mine" and token answers, whose faction is the speaker's own.
  */
 export function parseFactionLine(text, { speaker = null } = {}) {
   const t = clean(text);
   if (!t) return null;
   let m;
   if (/sense a shift in the balance of power at the Royal Court/i.test(t)) return { type: 'power_shift' };
+  if ((m = MEMBERSHIP_RE.exec(t))) {
+    const mine = /^mine$/i.test(m[1].trim());
+    const faction = mine ? liegeOf(speaker) : liegeOf(m[1]);
+    const bucket = Number(Object.entries(MEMBERSHIP_BUCKETS).find(([, s]) => s.toLowerCase() === m[2].toLowerCase())?.[0]);
+    if (faction && bucket) return { type: 'membership', faction, bucket, from: mine ? 'liege' : 'town' };
+  }
+  if (FILLER_RE.test(t)) return { type: 'rumour_filler' };
+  if ((m = SCANDAL_RE.exec(t))) {
+    const councilor = COUNCILORS.find(c => m[1].includes(c)) ?? null;
+    if (councilor) return { type: 'scandal', councilor };
+  }
+  if (TOKEN_SECRET_RE.test(t)) return { type: 'refused', reason: 'token_secret', faction: liegeOf(speaker) };
+  if (TOKEN_NONE_RE.test(t)) return { type: 'token_none', source: 'liege', faction: liegeOf(speaker) };
+  if ((m = TOKEN_LIEGE_RE.exec(t)) || (m = TOKEN_TOWN_RE.exec(t))) {
+    const token = stripArticle(m[1]);
+    return { type: 'token_rumour', token, seat: seatOfToken(token), place: m[2].trim(),
+             source: TOKEN_LIEGE_RE.test(t) ? 'liege' : 'town', wrong_chance: TOKEN_LOCATION_WRONG_CHANCE };
+  }
   if ((m = /who has successfully claimed (.+?) in the name of (.+?)!/i.exec(t)))
     return { type: 'flag', place: m[1].trim(), holder: liegeOf(m[2]) };
   if ((m = /has bravely staked a claim to (.+?) in the name of (.+?)!/i.exec(t)))
@@ -157,6 +225,15 @@ export function parseFactionLine(text, { speaker = null } = {}) {
 const lastBonus = new Map();          // per process: one bonus sighting per kind per 10 min
 const BONUS_THROTTLE_MS = 10 * 60_000;
 
+/**
+ * A short hash of one spoken sentence where it was heard: server|room|npc|text. Every fleet keeper
+ * within earshot of an NPC hears the SAME reply (holder.kod:585-627 clips only by distance), so one
+ * sentence must fold to one vote however many processes wrote it down.
+ */
+export function uttKey({ server = null, room = null, npc = null, text = '' } = {}) {
+  return createHash('sha1').update(`${server ?? ''}|${room ?? ''}|${npc ?? ''}|${clean(text)}`).digest('hex').slice(0, 12);
+}
+
 /** Append one observation. Never throws: bookkeeping must not cost an event. */
 export function recordIntel(obs, { file = INTEL_FILE, at = Date.now(), server = null,
                                    character = null, agent = null } = {}) {
@@ -176,10 +253,20 @@ export function recordIntel(obs, { file = INTEL_FILE, at = Date.now(), server = 
   } catch { return null; }
 }
 
-/** Parse and record in one step; what a keeper's event hook calls. */
+/**
+ * Parse and record in one step; what a keeper's event hook calls. `room` (world.room.num) and the
+ * speaker's name ride along on every row a keeper observes, so the board can say WHO said it WHERE;
+ * `via` is 'broadcast' for a system message and 'overheard' for an NPC line nobody of ours asked for.
+ */
 export function noteFactionLine(ev, ctx = {}) {
+  const npc = ev?.kind === 'said' ? (ev?.name ?? null) : null;
   const obs = parseFactionLine(ev?.text, { speaker: ev?.name ?? null });
-  return obs ? recordIntel(obs, { ...ctx, at: ev?.at ?? Date.now() }) : null;
+  if (!obs) return null;
+  const { room = null, via = null, ...rest } = ctx;
+  const tag = { ...(room != null ? { room } : {}), ...(npc ? { npc } : {}),
+                via: via ?? (npc ? 'overheard' : 'broadcast'),
+                ...(npc ? { utt: uttKey({ server: rest.server, room, npc, text: ev.text }) } : {}) };
+  return recordIntel({ ...obs, ...tag }, { ...rest, at: ev?.at ?? Date.now() });
 }
 
 export function readIntelRows({ file = INTEL_FILE, server = null, sinceMs = null, now = Date.now() } = {}) {
@@ -198,33 +285,232 @@ export function readIntelRows({ file = INTEL_FILE, server = null, sinceMs = null
   return rows.sort((a, b) => a.at - b.at);
 }
 
-/** Fold the log into the latest known state. Later sightings win. */
-export function foldIntel(rows) {
-  const s = { flags: {}, councilors: {}, rumours: {}, shifts: [], tokens: [], attempts: [],
-              bonuses: {}, ranks: {} };
+// ------------------------------------------------------------------ the fold
+//
+// TWO HALVES so the log can be read INCREMENTALLY: `foldRows` accumulates rows into a state in log
+// order (cheap, mutates, called again with only the new rows), and `finishFold` derives the
+// time-dependent views (current votes, staleness, the last day's asks) without touching it.
+// `foldIntel(rows)` is both at once and is what the CLI and the tests use.
+
+export const UTT_DEDUPE_MS = 3_000;      // the same sentence from two keepers within this is one sentence
+export const FOLD_DEFAULTS = Object.freeze({
+  power_votes: 3,                        // a majority of at least three lines (8% are wrong)
+  power_fresh_ms: 6 * 3_600_000,
+  membership_fresh_ms: 2 * 3_600_000,
+  councilor_fresh_ms: 12 * 3_600_000,
+  token_fresh_ms: 30 * 60_000,
+});
+const VOTES_KEPT = 50, TOKEN_RUMOURS_KEPT = 20, ASK_RESULTS_KEPT = 2000;
+
+export function emptyFold() {
+  return { flags: {}, councilors: {}, rumours: {}, shifts: [], tokens: [], attempts: [],
+           bonuses: {}, ranks: {},
+           // asked-for state (2026-12-24, m59-faction-ask.mjs)
+           votes: { duke: [], princess: [], rebel: [], neutral: [] }, epoch: null,
+           membership: {}, tokenRumours: [], tokenAnswers: [], scandals: [],
+           askRows: [], askResults: [], fillers: 0, _utt: new Map(), _rows: 0 };
+}
+
+const by = r => r.character ?? r.agent ?? null;
+const ctxOf = r => ({ npc: r.npc ?? null, room: r.room ?? null, by: by(r), via: r.via ?? null });
+
+/** Accumulate rows (in log order) into `s`. Unknown types are ignored, so old readers stay valid. */
+export function foldRows(s, rows) {
   for (const r of rows) {
+    s._rows++;
+    if (r.utt) {                         // one sentence, many keepers
+      const prev = s._utt.get(r.utt);
+      if (prev != null && Math.abs(r.at - prev) <= UTT_DEDUPE_MS) continue;
+      s._utt.set(r.utt, r.at);
+      if (s._utt.size > 2000) for (const [k, t] of s._utt) { if (r.at - t > UTT_DEDUPE_MS) s._utt.delete(k); }
+    }
     switch (r.type) {
       case 'flag': if (r.place && r.holder) s.flags[r.place] = { holder: r.holder, at: r.at }; break;
       case 'claim_attempt': s.attempts.push({ place: r.place, faction: r.faction, at: r.at }); break;
-      case 'councilor': if (r.councilor) s.councilors[r.councilor] = { faction: r.faction, strength: r.strength ?? null, at: r.at, source: r.source }; break;
-      case 'rumour': s.rumours[r.faction] = { band: r.band, at: r.at }; break;
-      case 'power_shift': if (!s.shifts.length || r.at - s.shifts.at(-1) > 60_000) s.shifts.push(r.at); break;
-      case 'token_returned': if (!s.tokens.some(x => x.token === r.token && Math.abs(x.at - r.at) < 60_000)) s.tokens.push({ token: r.token, at: r.at }); break;
+      case 'councilor': if (r.councilor) s.councilors[r.councilor] = { faction: r.faction, strength: r.strength ?? null, at: r.at, source: r.source,
+        ...(r.npc || r.room != null ? ctxOf(r) : {}), stale_reason: null }; break;
+      case 'rumour': {
+        s.rumours[r.faction] = { band: r.band, at: r.at };
+        const v = (s.votes[r.faction] ??= []);
+        v.push({ band: r.band, at: r.at, ...ctxOf(r) });
+        if (v.length > VOTES_KEPT) v.shift();
+        break;
+      }
+      case 'power_shift':
+        if (!s.shifts.length || r.at - s.shifts.at(-1) > 60_000) s.shifts.push(r.at);
+        s.epoch = Math.max(s.epoch ?? 0, r.at);
+        break;
+      case 'token_returned': {
+        if (!s.tokens.some(x => x.token === r.token && Math.abs(x.at - r.at) < 60_000)) s.tokens.push({ token: r.token, at: r.at });
+        const seat = seatOfToken(r.token), c = seat && s.councilors[seat];
+        if (c && c.at < r.at) c.stale_reason = `its token (${r.token}) was returned ${new Date(r.at).toISOString()}`;
+        break;
+      }
+      case 'scandal': {
+        if (!r.councilor) break;
+        s.scandals.push({ councilor: r.councilor, at: r.at });
+        s.councilors[r.councilor] = { faction: 'neutral', strength: 'weak', at: r.at, source: 'scandal', stale_reason: null,
+                                      ...ctxOf(r) };
+        break;
+      }
+      case 'membership': {
+        const cur = s.membership[r.faction];
+        // A liege's own count beats a townsperson's that came soon after (both exact; the liege is
+        // the one asked on purpose, the town answer is a 30% side effect of a power question).
+        if (cur && cur.from === 'liege' && r.from === 'town' && r.at - cur.at < FOLD_DEFAULTS.membership_fresh_ms) break;
+        s.membership[r.faction] = { bucket: r.bucket, at: r.at, from: r.from ?? null, ...ctxOf(r) };
+        break;
+      }
+      case 'rumour_filler': s.fillers++; break;
+      case 'token_rumour':
+        s.tokenRumours.push({ token: r.token, seat: r.seat ?? seatOfToken(r.token), place: r.place, source: r.source,
+                              wrong_chance: r.wrong_chance ?? TOKEN_LOCATION_WRONG_CHANCE, at: r.at, ...ctxOf(r) });
+        if (s.tokenRumours.length > TOKEN_RUMOURS_KEPT) s.tokenRumours.shift();
+        if (r.source === 'liege') s.tokenAnswers.push({ at: r.at, kind: 'location', faction: liegeOf(r.npc), by: by(r) });
+        break;
+      case 'token_none': s.tokenAnswers.push({ at: r.at, kind: 'none', faction: r.faction ?? liegeOf(r.npc), by: by(r) }); break;
+      case 'refused': if (r.reason === 'token_secret') s.tokenAnswers.push({ at: r.at, kind: 'refused', faction: r.faction ?? liegeOf(r.npc), by: by(r) }); break;
+      case 'ask': s.askRows.push({ ask_id: r.ask_id, word: r.word, npc: r.npc, room: r.room, kind: r.kind, at: r.at, by: by(r) });
+        if (s.askRows.length > ASK_RESULTS_KEPT) s.askRows.shift(); break;
+      case 'ask_result':
+        s.askResults.push({ ask_id: r.ask_id, outcome: r.outcome, at: r.at, room: r.room ?? null, npc: r.npc ?? null,
+                            word: r.word ?? null, by: by(r), latency_ms: r.latency_ms ?? null, text: r.text ?? null });
+        if (s.askResults.length > ASK_RESULTS_KEPT) s.askResults.shift();
+        break;
       case 'bonus': {
-        const who = r.character ?? r.agent; if (!who) break;
+        const who = by(r); if (!who) break;
         const b = (s.bonuses[who] ??= {});
         const k = (b[r.kind] ??= { up: 0, down: 0, last: null, last_at: null });
         k[r.up ? 'up' : 'down']++; k.last = r.up ? 'up' : 'down'; k.last_at = r.at;
         break;
       }
       case 'rank': {
-        const who = r.character ?? r.agent; if (!who) break;
+        const who = by(r); if (!who) break;
         s.ranks[who] = { title: r.title, army: r.army ?? null, min: r.min ?? null, max: r.max ?? null, at: r.at };
         break;
       }
     }
   }
   return s;
+}
+
+/** The majority band of a list of votes, ties to the newest. */
+function majority(votes) {
+  const n = new Map();
+  for (const v of votes) n.set(v.band, (n.get(v.band) ?? 0) + 1);
+  let best = null, bestN = 0;
+  for (const v of [...votes].reverse()) { const k = n.get(v.band); if (k > bestN) { best = v.band; bestN = k; } }
+  return { band: best, agree: bestN };
+}
+
+/** Derive the time-dependent views. Never mutates `s`. */
+export function finishFold(s, { now = Date.now(), fresh = {} } = {}) {
+  const f = { ...FOLD_DEFAULTS, ...fresh };
+  const power = {};
+  for (const fac of FACTIONS) {
+    const all = s.votes?.[fac] ?? [];
+    const since = Math.max(s.epoch ?? 0, now - f.power_fresh_ms);
+    const current = all.filter(v => v.at > since && v.at >= (s.epoch ?? 0));
+    const m = majority(current);
+    power[fac] = {
+      votes: all.slice(-12), current: current.length, majority: m.band, agree: m.agree, n: current.length,
+      newest_at: all.at(-1)?.at ?? null, newest: all.at(-1) ?? null,
+      // Votes exist but none is current: the band moved (a shift) or they aged out.
+      stale: all.length > 0 && current.length === 0,
+      stale_reason: all.length > 0 && current.length === 0
+        ? (s.epoch && all.at(-1).at < s.epoch ? 'a power shift was heard after the last rumour' : 'older than the freshness limit')
+        : null,
+      enough: current.length >= f.power_votes,
+    };
+  }
+  const councilors = {};
+  for (const [name, c] of Object.entries(s.councilors ?? {})) {
+    const old = now - c.at > f.councilor_fresh_ms;
+    councilors[name] = { ...c, stale_reason: c.stale_reason ?? (old ? 'older than the freshness limit' : null) };
+  }
+  const membership = {};
+  for (const [fac, m] of Object.entries(s.membership ?? {}))
+    membership[fac] = { ...m, M: membershipFactor(m.bucket), stale: now - m.at > f.membership_fresh_ms };
+  const day = (s.askResults ?? []).filter(a => now - a.at <= 24 * 3_600_000);
+  const by_outcome = {}, by_room = {};
+  for (const a of day) {
+    by_outcome[a.outcome] = (by_outcome[a.outcome] ?? 0) + 1;
+    const k = a.room ?? '?';
+    (by_room[k] ??= {})[a.outcome] = (by_room[k][a.outcome] ?? 0) + 1;
+  }
+  const asks = { day: day.length, by_outcome, by_room, last_at: (s.askResults ?? []).at(-1)?.at ?? null,
+                 last: (s.askResults ?? []).at(-1) ?? null,
+                 unparsed: (s.askResults ?? []).filter(a => a.outcome === 'unparsed' && a.text).slice(-10).reverse() };
+  const { _utt, ...rest } = s;
+  return { ...rest, power, councilors, membership, asks, fresh: f };
+}
+
+/** Fold the log into the latest known state. Later sightings win. */
+export function foldIntel(rows, opts = {}) {
+  return finishFold(foldRows(emptyFold(), rows), opts);
+}
+
+// ------------------------------------------------------------------ reading the log incrementally
+//
+// THE LOG IS 11 MB AND GROWING (87,503 rows on prod by 2026-12-24, 55k of them bonus hints), and the
+// broker serves /faction from it while each of ~24 keepers wants the asked-for rows to decide what is
+// still worth asking. Re-reading it whole per request is how a broker stalls (the lesson of the
+// ledger readers, 9e335dac). So: remember where the read stopped, read only what was appended, and
+// JSON-parse only lines that hold one of the wanted `"type":"…"` needles. The place kept is always
+// just after a newline, so a half-written last line is read again whole next time. A file that got
+// SHORTER, or whose identity changed, is read again from the start.
+export class IntelTail {
+  constructor({ file = INTEL_FILE, types = null, server = null, chunkBytes = 4 << 20 } = {}) {
+    this.file = resolve(file); this.server = server; this.chunkBytes = chunkBytes;
+    this.needles = types ? types.map(t => Buffer.from(`"type":"${t}"`)) : null;
+    this.reset();
+  }
+  reset() { this.state = emptyFold(); this.pos = 0; this.id = null; this.stats = { bytes: 0, parsed: 0, restarts: 0, rows: 0 }; }
+
+  /** Read whatever was appended since last time into the accumulated state; returns that state. */
+  read() {
+    let fd;
+    try { fd = openSync(this.file, 'r'); } catch { if (this.pos) this.reset(); return this.state; }
+    try {
+      const st = fstatSync(fd), id = `${st.dev}:${st.ino}:${st.birthtimeMs}`;
+      if ((this.id && this.id !== id) || st.size < this.pos) { this.reset(); this.stats.restarts++; }
+      this.id = id;
+      let carry = Buffer.alloc(0);
+      while (this.pos + carry.length < st.size) {
+        const want = Math.min(this.chunkBytes, st.size - this.pos - carry.length);
+        const buf = Buffer.allocUnsafe(carry.length + want);
+        carry.copy(buf);
+        const n = readSync(fd, buf, carry.length, want, this.pos + carry.length);
+        if (!n) break;
+        this.stats.bytes += n;
+        const have = buf.subarray(0, carry.length + n), cut = have.lastIndexOf(10) + 1;
+        if (cut) { this.#lines(have.subarray(0, cut)); this.pos += cut; carry = Buffer.from(have.subarray(cut)); }
+        else carry = Buffer.from(have);
+      }
+    } finally { closeSync(fd); }
+    return this.state;
+  }
+
+  #lines(buf) {
+    const rows = [];
+    let from = 0;
+    while (from < buf.length) {
+      const nl = buf.indexOf(10, from), end = nl === -1 ? buf.length : nl;
+      const line = buf.subarray(from, end);
+      from = end + 1;
+      if (line.length < 2) continue;
+      if (this.needles && !this.needles.some(n => line.includes(n))) continue;
+      this.stats.parsed++;
+      let r; try { r = JSON.parse(line.toString('utf8')); } catch { continue; }
+      if (this.server && r.server && r.server !== this.server) continue;
+      rows.push(r);
+    }
+    this.stats.rows += rows.length;
+    foldRows(this.state, rows);
+  }
+
+  /** The derived view, as foldIntel would give it for the rows read so far. */
+  snapshot(opts = {}) { return finishFold(this.read(), opts); }
 }
 
 // ------------------------------------------------------------------ the estimate
@@ -326,4 +612,96 @@ export function benefitValue(b, faction, { contribution = 100, members = 100, in
   let max = Math.floor(b.base * 150 / 100);
   if (faction === 'neutral') { v = Math.max(0, Math.floor(v / 4)); max = Math.floor(max / 4); }
   return { value: v, max };
+}
+
+// ------------------------------------------------------------------ what the court's answers imply
+//
+// A power band is a RANGE of raw points, a membership bucket is a RANGE of the membership factor,
+// and the bonus a member gets is base × A × M / 10000 (parlia.kod CalcFactionBonus, :998-1074). So
+// every answer heard narrows a range, and the board prints ranges rather than pretending to a number.
+
+// The source defaults on a server where nobody has touched the faction game (territry.kod:131-141,
+// 284-366; flag.kod:81): each liege holds its city and three capture points, everything else is
+// Neutral. Shown on the board as a PRIOR, labelled as such, never as an observation.
+export const LAZY_DEFAULT_FLAGS = Object.freeze({ duke: 4, princess: 4, rebel: 4, neutral: 24 });
+export const COUNCILOR_POINTS = GAME_POINTS / COUNCILORS.length;   // 200: one seat of the token game
+export const FLAG_POINTS = GAME_POINTS / FLAG_COUNT;               // ~27.8: one flagpole of the territory game
+
+/**
+ * The raw points a power band means, out of `total` (FigurePowerFromCount, parlia.kod:481-519).
+ * RedoPower never passes bNeutral (and the neutral test reads the karma constant), so every faction's
+ * balance is total × 25%: band 5 ≥ 2b, 4 ≥ 1.5b, 3 ≥ b, 2 ≥ b/2, 1 below.
+ */
+export function bandPoints(band, total = 2 * GAME_POINTS) {
+  const b = Math.floor(total * BALANCE_FACTOR / 100);
+  switch (Number(band)) {
+    case 5: return [2 * b, total];
+    case 4: return [Math.floor(3 * b / 2), 2 * b - 1];
+    case 3: return [b, Math.floor(3 * b / 2) - 1];
+    case 2: return [Math.floor(b / 2), b - 1];
+    case 1: return [0, Math.floor(b / 2) - 1];
+    default: return null;
+  }
+}
+
+/**
+ * The membership factor M (percent, 25..100) a bucket means. CalcFactionBonus: M = 100 when
+ * n ≤ b, otherwise 150 − 50n/b bounded 25..100, with b = intriguers × 25%. `tiny` (b < 3, fewer
+ * than 12 intriguers on the server) means no penalty at all, whatever the bucket says.
+ */
+export function membershipFactor(bucket, { tiny = false } = {}) {
+  if (tiny) return [100, 100];
+  switch (Number(bucket)) {
+    case 1: case 2: return [100, 100];
+    case 3: return [50, 100];
+    case 4: return [25, 50];
+    case 5: return [25, 25];
+    default: return null;
+  }
+}
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/**
+ * Per faction: what the answers heard so far imply. `state` is a FINISHED fold (finishFold or
+ * foldIntel), `est` is estimatePower(state). The server's own band, when a current majority exists,
+ * outranks the arithmetic; the two are intersected, and a disagreement is reported, not hidden.
+ */
+export function inferStandings(state, est = estimatePower(state), { now = Date.now() } = {}) {
+  const census = COUNCILORS.every(c => state.councilors?.[c] && !state.councilors[c].stale_reason);
+  const out = {};
+  for (const f of FACTIONS) {
+    const pw = state.power?.[f] ?? null;
+    const e = est.factions[f];
+    const band = pw?.majority ?? null;
+    const bandRange = band ? bandPoints(band) : null;
+    let points = e.points, conflict = false;
+    if (bandRange) {
+      const lo = Math.max(bandRange[0], e.points[0]), hi = Math.min(bandRange[1], e.points[1]);
+      if (lo <= hi) points = [lo, hi]; else { points = bandRange; conflict = true; }
+    }
+    const seats = census ? COUNCILORS.filter(c => state.councilors[c].faction === f).length : null;
+    const council = census ? [seats * COUNCILOR_POINTS, seats * COUNCILOR_POINTS] : e.tokens;
+    const flags = [clamp(Math.floor((points[0] - council[1]) / FLAG_POINTS), 0, FLAG_COUNT),
+                   clamp(Math.ceil((points[1] - council[0]) / FLAG_POINTS), 0, FLAG_COUNT)];
+    const neutral = f === 'neutral';
+    const A = [powerContribution(points[0], 2 * GAME_POINTS, neutral), powerContribution(points[1], 2 * GAME_POINTS, neutral)];
+    const mem = state.membership?.[f] ?? null;
+    const M = mem ? membershipFactor(mem.bucket) : [25, 100];
+    const benefits = BENEFITS.map(b => {
+      const lo = benefitValue(b, f, { contribution: A[0], members: M[0] });
+      if (!lo) return null;
+      const hi = benefitValue(b, f, { contribution: A[1], members: M[1] });
+      return { kind: b.kind, label: b.label, unit: b.unit, on: b.applies[f], low: lo.value, high: hi.value, max: lo.max,
+               fixed: !!lo.fixed };
+    }).filter(Boolean);
+    out[f] = {
+      band, band_phrase: band ? RUMOUR_BANDS.find(([, n]) => n === band)?.[0] ?? null : null,
+      votes: pw, points, band_points: bandRange, estimate_points: e.points, conflict,
+      council_points: council, census, seats, flags_implied: flags, prior_flags: LAZY_DEFAULT_FLAGS[f],
+      A, M, members_known: !!mem, membership: mem, benefits,
+      never_rumoured: neutral,     // parlia.kod: the &towns 'court' entries are commented out (library.kod:1295-1299)
+    };
+  }
+  return { factions: out, census, at: now };
 }

@@ -173,7 +173,7 @@ export function newLetter(before = [], after = []) {
 // ---------------------------------------------------------------- the world-facing helpers
 
 /** Every `message`/`said` line since `cursor`, plus the cursor to carry on from. */
-async function proseSince(call, agent, cursor, ms) {
+export async function proseSince(call, agent, cursor, ms) {
   const out = [], until = Date.now() + ms;
   let at = cursor;
   while (Date.now() < until) {
@@ -188,7 +188,7 @@ async function proseSince(call, agent, cursor, ms) {
   return { lines: out, cursor: at };
 }
 
-const cursorNow = (call, agent) =>
+export const cursorNow = (call, agent) =>
   call('wait_for_event', { agent, kinds: ['message'], timeout_ms: 1 }, 30_000)
     .then(w => w?.cursor ?? 0).catch(() => 0);
 
@@ -204,7 +204,7 @@ const packOf = async (call, agent) => {
 };
 
 /** Membership, read off the character's own profile. 'unknown' when nothing answered. */
-async function membership(call, agent) {
+export async function membership(call, agent) {
   const r = await call('faction_status', { agent, refresh: true }, 40_000).catch(() => null);
   if (r?.faction && r.faction !== 'unknown') return { faction: r.faction, soldier: !!r.soldier, via: 'faction_status' };
   // The keeper-backed fallback: look at yourself and read the faction line the server appends.
