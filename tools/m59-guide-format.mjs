@@ -22,17 +22,22 @@
 //   position is in CLIENT units, 1024 per square and 0-based. distance is in squares.
 // view:    { at, pid, session, status, orders:[{ id, rev, action, state, left_ms, room_resource,
 //            room_security, quiet, title, ground:{col,row}|null, object:{object_id,name,friendly}|null,
-//            destination:{room_resource,name}|null, spell:{name,harmful}|null }] }
+//            destination:{room_resource,name}|null, spell:{name,harmful}|null,
+//            marks:[{object_id,name}], count:{done,left}|null, next:{col,row,room,name,rooms_left|null}|null,
+//            bring:{item,amount,asker}|null, leader:name|null, from:name|null }] }
 //   ground is a whole 1-based square. A room_resource of 0 means not known.
+//   The last six are for a client with the cap `orders2`, and are absent when not said; an older reader skips their rows.
 
 export const GUIDE_MAX_BYTES = 32768;
 export const GUIDE_FRESH_MS = 6000;
 export const GUIDE_FACTS = Object.freeze(['shown', 'seen', 'accepted', 'declined', 'near', 'lost', 'invalid', 'done']);
-export const ORDER_ACTIONS = Object.freeze(['move', 'attack', 'exit', 'cast', 'route', 'hold', 'regroup']);
+// The second line needs the client's cap `orders2`: an older client cannot draw them.
+export const ORDER_ACTIONS2 = Object.freeze(['attack_all', 'take', 'take_all', 'follow', 'assist', 'bring']);
+export const ORDER_ACTIONS = Object.freeze(['move', 'attack', 'exit', 'cast', 'route', 'hold', 'regroup', ...ORDER_ACTIONS2]);
 export const ORDER_ENDED = Object.freeze(['completed', 'declined', 'expired', 'cancelled', 'replaced', 'failed']);
 export const ORDER_STATES = Object.freeze(['asked', 'seen', 'accepted', 'doing', 'stalled', ...ORDER_ENDED]);
 
-const MAX_FACTS = 64, MAX_ORDERS = 8, MAX_TEXT = 256;
+const MAX_FACTS = 64, MAX_ORDERS = 8, MAX_MARKS = 32, MAX_TEXT = 256;
 const U32 = 0xffffffff, MAX_INT = Number.MAX_SAFE_INTEGER, MAX_NATIVE = 1024 * 1024 - 1;
 const CONTROL = /[\x00-\x1f\x7f]/g;
 const TOKEN = /^[A-Za-z0-9_-]{1,64}$/, WORD = /^[a-z][a-z_-]{0,31}$/, CAPS = /^[A-Za-z0-9_.,-]{1,128}$/;
@@ -128,7 +133,16 @@ export function parseGuide(source, now = Date.now()) {
       B: ['object', f => ({ object_id: int(f[2], 1), name: text(f[3]), friendly: flag(f[4]) })],
       D: ['destination', f => ({ room_resource: int(f[2]), name: text(f[3]) })],
       Z: ['spell', f => ({ name: text(f[2]), harmful: flag(f[3]) })],
+      C: ['count', f => ({ done: int(f[2]), left: int(f[3]) })],
+      N: ['next', f => ({ col: int(f[2], 1, 4096), row: int(f[3], 1, 4096), room: int(f[4], 1), name: text(f[5]), rooms_left: f[6] === '-' ? null : int(f[6]) })],
+      I: ['bring', f => ({ item: text(f[2]), amount: int(f[3], 1), asker: text(f[4]) })],
+      L: ['leader', f => text(f[2])],
+      A: ['from', f => text(f[2])],
     };
+    for (const f of rows) if (f[0] === 'M') {
+      const order = byId.get(token(f[1])), mark = { object_id: int(f[2], 1), name: text(f[3]) };
+      if (order && (order.marks ??= []).push(mark) > MAX_MARKS) bad();
+    }
     for (const f of rows) {
       if (!Object.hasOwn(DETAIL, f[0])) continue;
       const order = byId.get(token(f[1]));
@@ -191,6 +205,13 @@ export function renderGuide(v) {
     if (o.object) rows.push(['B', id, outInt('object_id', o.object.object_id, 1), encodeGuideText(o.object.name), outFlag(o.object.friendly)]);
     if (o.destination) rows.push(['D', id, outInt('destination', o.destination.room_resource ?? 0), encodeGuideText(o.destination.name)]);
     if (o.spell) rows.push(['Z', id, encodeGuideText(o.spell.name), outFlag(o.spell.harmful)]);
+    for (const m of (o.marks ?? []).slice(0, MAX_MARKS)) rows.push(['M', id, outInt('mark', m.object_id, 1), encodeGuideText(m.name)]);
+    if (o.count) rows.push(['C', id, outInt('done', o.count.done), outInt('left', o.count.left)]);
+    if (o.next) rows.push(['N', id, outSquare('col', o.next.col), outSquare('row', o.next.row), outInt('next room', o.next.room, 1),
+      encodeGuideText(o.next.name), o.next.rooms_left === null ? '-' : outInt('rooms left', o.next.rooms_left)]);
+    if (o.bring) rows.push(['I', id, outText('item', o.bring.item), outInt('amount', o.bring.amount, 1), encodeGuideText(o.bring.asker)]);
+    if (o.leader) rows.push(['L', id, outText('leader', o.leader)]);
+    if (o.from) rows.push(['A', id, outText('from', o.from)]);
   }
   return finish(rows);
 }

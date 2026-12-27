@@ -35,6 +35,13 @@ test('view: every action, literal text and record in both directions', () => {
     ['route', [['D', ID, 0, 'Old%20Inn']], { destination: { room_resource: 0, name: 'Old Inn' } }],
     ['cast', [['B', ID, 900, 'Giant%20Rat', 0], ['Z', ID, 'spark', 1]],
       { object: { object_id: 900, name: 'Giant Rat', friendly: false }, spell: { name: 'spark', harmful: true } }],
+    ['attack_all', [['M', ID, 900, 'Giant%20Rat'], ['M', ID, 901, 'Giant%20Rat'], ['C', ID, 1, 2], ['A', ID, 'Test%20Lead']],
+      { marks: [{ object_id: 900, name: 'Giant Rat' }, { object_id: 901, name: 'Giant Rat' }], count: { done: 1, left: 2 }, from: 'Test Lead' }],
+    ['take', [['G', ID, 24, 20], ['B', ID, 77, 'Test%20Herb', 1]], { ground: { col: 24, row: 20 }, object: { object_id: 77, name: 'Test Herb', friendly: true } }],
+    ['take_all', [['C', ID, 0, 0]], { count: { done: 0, left: 0 } }],
+    ['follow', [['N', ID, 1, 9, 11, 'Old%20Inn', 2], ['L', ID, 'Test%20Lead']], { next: { col: 1, row: 9, room: 11, name: 'Old Inn', rooms_left: 2 }, leader: 'Test Lead' }],
+    ['assist', [['N', ID, 1, 9, 11, 'Old%20Inn', '-'], ['L', ID, 'Test%20Lead']], { next: { col: 1, row: 9, room: 11, name: 'Old Inn', rooms_left: null }, leader: 'Test Lead' }],
+    ['bring', [['I', ID, 'Test%20Herb', 10, 'Test%20Lead'], ['L', ID, 'Test%20Lead']], { bring: { item: 'Test Herb', amount: 10, asker: 'Test Lead' }, leader: 'Test Lead' }],
   ];
   assert.deepEqual(CASES.map(c => c[0]).sort(), [...F.ORDER_ACTIONS].sort());
   for (const [action, rows, extra] of CASES) {

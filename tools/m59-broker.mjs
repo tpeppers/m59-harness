@@ -148,6 +148,8 @@ import { liveDesk } from './m59-plan-desk.mjs';
 import { PLAN_RELAY_PATH, servePlanRelay } from './m59-plan-relay.mjs';
 import { LiveObservation, clientReader, indexRooms } from './m59-live-observation.mjs';
 import { PersonOrders, servePersonOrders, PERSON_ORDERS_PATH } from './m59-person-orders.mjs';
+import { OrderGuests } from './m59-order-guests.mjs';
+import { abilitiesFrom, allyDetail, findRoom, nextExitSquare, shareOf, spellSafety } from './m59-ally-data.mjs';
 import { GUIDE_RELAY_PATH, serveGuideRelay, forgetGuide, leaseFacts, claimPidAlive } from './m59-guide-relay.mjs';
 import { roomPoint } from './m59-room3d.mjs';
 import { readBook, observeShop, npcInfo, whoSells, roomInfo, recent as recentNpcs, WANDERERS } from './m59-worldbook.mjs';
@@ -273,7 +275,7 @@ import { collectInsights } from './m59-fleet-insights.mjs';
 import { renderInsights } from './m59-fleet-insights-page.mjs';
 import { createActivityRecorder, telemetryContext } from './m59-activity-telemetry.mjs';
 import { createCallLog } from './m59-calllog.mjs';
-import { strategyStatsReport } from './m59-strategy-stats.mjs';
+import { readVaultSnapshots, strategyStatsReport } from './m59-strategy-stats.mjs';
 import { renderHero, startScript } from './m59-hero-page.mjs';
 import { dashboardRedirectUrl } from './m59-dashboard-route.mjs';
 import { inboxIfAny, dropInbox, sanitizeInbound, unwrapSpeech } from './m59-inbox.mjs';
@@ -21778,7 +21780,60 @@ const ORDERS_TOKEN_FILE = join(PLAN_DESK_DIR, 'guide', `orders-${FLEET || 'defau
 const ordersToken = randomBytes(32).toString('hex');
 let ordersTokenWritten = false, possessionTimer = null;
 
+// WHAT A PERSON AT A DEBUG CLIENT SHARES WITH THOSE THEY PLAY WITH: <client context>/share/<agent>.json, written by
+// the plan desk (m59-ally-desk.mjs) when they say so in their own client. No file, or a broken one, shares nothing.
+const shareFiles = new Map();
+function sharedBy(agent) {
+  const now = Date.now(), kept = shareFiles.get(agent);
+  if (kept && now - kept.at < 1000) return kept.value;
+  let value = null;
+  try {
+    const v = JSON.parse(readFileSync(join(PLAN_DESK_DIR, 'share', `${agent}.json`), 'utf8'));
+    // The file is for one character; another one on the same agent starts with nothing shared.
+    if (v?.character && v.character === rosterEntry(agent)?.credentials?.character)
+      value = { parts: shareOf(v), accepting: v.accepting !== false, vitals: v.vitals === true && v.own?.at > 0 && now - v.own.at < 10_000 ? v.own : null };
+  } catch { /* nothing shared */ }
+  shareFiles.set(agent, { at: now, value });
+  return value;
+}
+const allyOf = name => { const n = String(name ?? '').trim().toLowerCase(); return n && [...sessions.keys()].find(a => String(rosterEntry(a)?.credentials?.character ?? '').toLowerCase() === n) || null; };
+/** The pack as the owning keeper last saw it. While a person plays, only a watcher on their connection knows. */
+function heldBy(agent) {
+  const s = sessions.get(agent), v = s instanceof KeeperProxy ? s._state : null;
+  if (!Array.isArray(v?.items) || (v.ids_as_of && !v.ids_as_of.inventory_at) || (humanHeld(agent) && !ridealong.status(agent).watching)) return null;
+  return { at: s._stateAt - (Number(v.as_of_ms) || 0), items: v.items };
+}
+const orderGuests = new OrderGuests({
+  roomBy: (resource, security) => { const r = findRoom(worldMap, { resource, security }); return r ? { num: r.num, name: r.name, size: { cols: r.cols, rows: r.rows } } : null; },
+  taken: name => !!allyOf(name),
+});
+const readAllyDetail = agent => {
+  const guest = orderGuests.get(agent), now = Date.now();
+  if (guest) return allyDetail({ agent, character: guest.character, driver: 'person', now, shared: guest.share, vitals: guest.vitals, pack: guest.pack, vaults: guest.vault, abilities: guest.abilities });
+  const entry = rosterEntry(agent), s = sessions.get(agent);
+  if (!entry) return null;
+  const character = entry.credentials?.character ?? null, person = humanHeld(agent), share = person ? sharedBy(agent) : null;
+  const shared = person ? share?.parts ?? shareOf(null) : null, v = s instanceof KeeperProxy ? s._state : null;
+  const from = v ? s._stateAt - (Number(v.as_of_ms) || 0) : null, live = !!v && (!person || !!ridealong.status(agent).watching);
+  const held = heldBy(agent), c = held ? s.client : null, worn = c?.equipment?.() ?? { known: false, equipped: [] }, on = new Set(worn.equipped.map(o => o.id));
+  let snapshots = []; try { snapshots = readVaultSnapshots(); } catch { /* the cache alone */ }
+  let vaults = null; try { vaults = character ? storage.readVaults(character, { snapshots }).vaults : null; } catch { /* unknown */ }
+  const spell = x => ({ name: x.name, ability: x.ability ?? null, school: Number.isInteger(x.school) ? x.school + 1 : null, targets: x.targets ?? x.numTargets ?? null });
+  return allyDetail({ agent, character, driver: person ? 'person' : 'bot', now, shared,
+    vitals: live ? { at: from, health: v.hp, mana: v.mana, vigor: v.vigor && typeof v.vigor === 'object' ? v.vigor : Number.isFinite(v.vigor) ? { value: v.vigor, max: 200 } : null } : share?.vitals ?? null,
+    pack: held ? { at: held.at, items: held.items.filter(i => i?.name).map(i => ({ id: i.id ?? null, name: i.name, amount: i.amount > 0 ? i.amount : 1, worn: worn.known ? on.has(i.id) : null })) } : null,
+    vaults, abilities: character ? abilitiesFrom(abilities.loadBook(character), v ? { skills: v.skills ?? [], spells: (v.spells ?? []).map(spell) } : null) : null });
+};
+
 const personOrders = new PersonOrders({
+  guests: orderGuests, share: sharedBy, spellSafety,
+  nextExit: (from, to, at) => nextExitSquare(worldMap, from, to, at),
+  whereIs: name => {
+    const agent = allyOf(name);
+    if (agent) { const s = sessions.get(agent); return Number(s?._roomView?.room_num ?? s?._state?.room?.num) || null; }
+    const guest = orderGuests.agents().map(a => orderGuests.get(a)).find(g => g.character.toLowerCase() === String(name).toLowerCase());
+    return guest?.room.num ?? null;
+  },
   dir: PLAN_DESK_DIR, fleet: FLEET || 'default', pidAlive, log: line => console.error(line),
   agents: () => [...fleetState.keys()],
   roomInfo: num => { const r = worldMap?.rooms?.[num]; return r ? { name: r.name, room_resource: r.roomRsc } : null; },
@@ -21789,7 +21844,8 @@ const personOrders = new PersonOrders({
     const raw = s instanceof KeeperProxy ? s.observedView() : { error: 'no keeper' };
     const look = liveObservation.compose({ [agent]: raw }, () => facts)[agent];
     const hp = s?._state?.hp, known = Date.now() - (s?._stateAt ?? 0) < 10_000 && hp?.max > 0 && Number.isFinite(hp.value);
-    return { ...facts, look: look.error ? null : look, health_pct: known ? Math.round(100 * hp.value / hp.max) : null };
+    const carried = name => { const h = heldBy(agent), n = String(name).toLowerCase(); return h && h.items.filter(i => String(i?.name ?? '').toLowerCase() === n).reduce((sum, i) => sum + (i.amount > 0 ? i.amount : 1), 0); };
+    return { ...facts, carried, look: look.error ? null : look, health_pct: known ? Math.round(100 * hp.value / hp.max) : null };
   },
 });
 
@@ -22058,6 +22114,11 @@ async function brokerRtsRead(url) {
     },
     control,
     commerce,
+    // For the ally roster: when each picture was taken, the script a commander set aside, and the people
+    // who take orders or share something, bridge players included (m59-order-guests.mjs).
+    seen_at: Object.fromEntries(agents.map(agent => { const s = sessions.get(agent); return [agent, s instanceof KeeperProxy && s._stateAt ? s._stateAt - (Number(s._state?.as_of_ms) || 0) : null]; })),
+    paused_work: Object.fromEntries(agents.map(agent => [agent, commanderKeeper(agent)?._state?.autopilot_status?.paused?.name ?? null])),
+    ...(url.searchParams.has('people') ? { people: personOrders.allyRows() } : {}),
     native_clients: nativeClients,
   };
 }
@@ -22158,6 +22219,16 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
     // envelopes cost more than the reads. This endpoint crosses the process boundary
     // once, never calls a tool that can send a Meridian packet, and is loopback-only
     // even when the full MCP transport was deliberately bound to a LAN interface.
+    // ONE ALLY'S SHEET, for the gateway and the desk: pack, vault, abilities, vitals, each with its age.
+    // From what this process and its files already hold. Nothing is asked of the game.
+    if (req.method === 'GET' && req.url.startsWith('/rts/v1/ally-detail?')) {
+      const reply = (status, value) => { const body = JSON.stringify(value); res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) }); res.end(body); };
+      if (!brokerRtsReadAuthorized(req)) return reply(brokerLoopbackRequest(req) ? 401 : 403, { error: 'authorized loopback read required', code: 'forbidden' });
+      const agent = cleanRtsReadAgent(new URL(req.url, 'http://127.0.0.1').searchParams.get('agent'));
+      if (!agent) return reply(400, { error: 'name one agent', code: 'bad-request' });
+      try { const v = readAllyDetail(agent); return v ? reply(200, v) : reply(404, { error: 'nobody of that name', code: 'unknown' }); }
+      catch (e) { return reply(500, { error: String(e?.message ?? e).slice(0, 200), code: 'failed' }); }
+    }
     if (req.method === 'GET' &&
         (req.url === '/rts/v1/read' || req.url.startsWith('/rts/v1/read?'))) {
       if (!brokerRtsReadAuthorized(req)) {
