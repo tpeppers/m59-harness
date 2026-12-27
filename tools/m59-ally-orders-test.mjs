@@ -197,6 +197,12 @@ test('follow: comes, keeps up, stands apart, and never on the leader', async () 
   assert.notDeepEqual([a.col, a.row], [b.col, b.row]);
 });
 
+test('follow: called one by one they still stand apart', async () => {
+  const w = setup(); w.bot('b', 10, 11); w.bot('c', 9, 10); w.bot('you', 40, 40);
+  for (const a of ['a', 'b', 'c']) w.give([a], { kind: 'follow', leader: 'Bot-you' });
+  await w.run(60); assert.equal(new Set(['a', 'b', 'c'].map(a => `${w.bots[a].col},${w.bots[a].row}`)).size, 3);
+});
+
 test('follow: standing still sends nothing', async () => {
   const w = setup(); w.bot('you', 11, 11); w.give(['a'], { kind: 'follow', leader: 'Bot-you' });
   await w.run(20); assert.equal(w.sent('move_intent').length, 0);

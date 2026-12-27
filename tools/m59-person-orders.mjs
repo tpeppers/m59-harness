@@ -302,7 +302,7 @@ export class PersonOrders {
         objects: (d.marks ?? []).map(m => ({ id: m.object_id, name: m.name })), count: d.count ?? null,
         next: d.next ? { col: d.next.col, row: d.next.row, to: d.next.room, to_name: d.next.name, rooms_left: d.next.rooms_left } : null,
         destination: d.destination ? { room: o.target.destination_room, name: d.destination.name } : null,
-        item: o.target.item ?? null, amount: o.target.amount ?? null, spell: o.target.spell_name ?? null, harmful: o.action === 'cast' ? o.safety.harmful : null, leader: o.target.leader ?? null };
+        name: o.object?.name ?? (o.target.name || null), item: o.target.item ?? null, amount: o.target.amount ?? null, spell: o.target.spell_name ?? null, harmful: o.action === 'cast' ? o.safety.harmful : null, leader: o.target.leader ?? null };
     });
   }
 

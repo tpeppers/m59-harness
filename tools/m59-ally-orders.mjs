@@ -165,8 +165,8 @@ export class AllyOrders {
     if (mode === 'queue')
       for (const agent of agents) if (this.book(agent).queue.length >= MAX_QUEUE) refuse('queue-full', `${agent} already has ${MAX_QUEUE} orders waiting`);
     const at = this.now();
-    return agents.map((agent, index) => {
-      const rec = { id, agent, index, kind: checked.kind, order: { ...checked }, lease, pid, state: 'accepted', detail: null,
+    return agents.map(agent => {
+      const rec = { id, agent, kind: checked.kind, order: { ...checked }, lease, pid, state: 'accepted', detail: null,
                     at, changed_at: at, step: null, tries: 0, seen_at: at, count: 0, skip: new Map() };
       const b = this.book(agent);
       if (checked.kind === 'stand_down') {
@@ -368,6 +368,13 @@ export class AllyOrders {
     return t - Math.max(st.at, rec.moved_at ?? 0) > STALL_MS ? 'stalled' : null;
   }
 
+  /** Which follower of that leader this is. Clients send one order for each bot, so the order alone cannot say. */
+  place(rec) {
+    let n = 0;
+    for (const [agent, b] of this.agents) if (agent < rec.agent && b.current && same(b.current.order.leader, rec.order.leader)) n++;
+    return n;
+  }
+
   /** What a client shows of a journey. `going` stays until they arrive. */
   way(rec, s, room) {
     if (room === null || room === s.room) { rec.going = null; rec.progress = null; rec.crossed = 0; return ''; }
@@ -448,7 +455,7 @@ export class AllyOrders {
       }
       if (gap <= FOLLOW_NEAR + 1) { rec.tries = 0; this.set(rec, 'doing', 'with you'); return; }
       if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', 'cannot reach you from here'); return; }
-      const to = followSquare(rec.lead, rec.index, s.me, (c, r) => this.io.walkable(s.room, c, r));
+      const to = followSquare(rec.lead, this.place(rec), s.me, (c, r) => this.io.walkable(s.room, c, r));
       if (to) await this.walk(b, rec, s, to, 'coming');
       if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', rec.refusal ?? 'cannot reach you from here');
       return;
