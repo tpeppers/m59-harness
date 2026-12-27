@@ -169,3 +169,27 @@ test('the drawn way does not lead through the illusion wall of room 27', async (
   const { routeBetween } = await import('./m59-ally-data.mjs'), { loadMap } = await import('./m59-map.mjs'), map = loadMap();
   assert.equal(routeBetween(map, 2500, 101), null); assert.ok(routeBetween(map, 2500, 27)?.length); assert.ok(routeBetween(map, 101, 5)?.length);
 });
+
+test('Hazar and Raza share their files; the name the server sends tells each pair apart', async () => {
+  const { TWIN_ROOMS, findRoom, safeSpotsOf } = await import('./m59-ally-data.mjs'), { loadMap } = await import('./m59-map.mjs'), map = loadMap(), byFile = new Map();
+  for (const r of Object.values(map.rooms)) { const k = `${r.roomRsc}:${r.roo?.security}`; byFile.set(k, [...(byFile.get(k) ?? []), r]); }
+  const pairs = [...byFile.values()].filter(v => v.length > 1);
+  assert.equal(pairs.length, 8); assert.deepEqual(new Set(pairs.flat().map(r => r.num)), TWIN_ROOMS, 'a new pair on the map belongs in TWIN_ROOMS');
+  for (const pair of pairs) for (const r of pair) {
+    const seen = { resource: r.roomRsc, security: r.roo.security };
+    assert.equal(findRoom(map, { ...seen, nameResource: r.nameRsc })?.num, r.num, r.name); assert.equal(findRoom(map, seen), null, 'without the name nobody can say');
+    assert.equal(safeSpotsOf(map, { ...seen, nameResource: r.nameRsc }).room, r.num);
+    const guests = new OrderGuests({ roomBy: (resource, security, nameResource) => { const x = findRoom(map, { resource, security, nameResource }); return x && { num: x.num, name: x.name, size: null }; } });
+    const agent = guests.report({ character: 'Test Rowan', server: SERVER, session: 's1', player_id: 501, room_resource: r.roomRsc, room_security: r.roo.security, room_name_resource: r.nameRsc, accepting: true });
+    assert.equal(guests.facts(agent).look.room_wire.resolved_room_num, r.num, r.name);
+  }
+  const alone = Object.values(map.rooms).find(r => r.num === 2500); assert.equal(findRoom(map, { resource: alone.roomRsc, security: alone.roo.security })?.num, 2500, 'an old client without the name goes on as before');
+});
+
+test('the sheet: what the client knows now, with the numbers of the book; a lost one goes', async () => {
+  const { abilitiesFrom } = await import('./m59-ally-data.mjs'), book = { read_at: { skills: 5, spells: 5 }, skills: { dodge: { ability: 9 }, parry: { ability: 4 } }, spells: { light: { ability: 7 } } };
+  const names = live => { const a = abilitiesFrom(book, live); return [a.skills.map(s => `${s.name} ${s.percent}`), a.spells.map(s => s.name)]; };
+  assert.deepEqual(names(null), [['dodge 9', 'parry 4'], ['light']]);
+  assert.deepEqual(names({ skills: [], spells: [] }), [['dodge 9', 'parry 4'], ['light']], 'lists that have not come say nothing');
+  assert.deepEqual(names({ read: { skills: true, spells: true }, skills: [{ name: 'dodge' }, { name: 'slash' }], spells: [] }), [['dodge 9', 'slash null'], []]);
+});

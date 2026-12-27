@@ -591,7 +591,7 @@ export class PersonOrders {
 
     // 2. Still in a room where the order means something?
     const where = whereabouts(look, heard);
-    if (ROAM.has(o.action) && where && (where.resource !== o.room_resource || where.security !== o.room_security)) {
+    if (ROAM.has(o.action) && where && (where.resource !== o.room_resource || where.security !== o.room_security || where.num !== null && o.room !== null && where.num !== o.room)) {
       if (where.num !== null && this.isUnderworld({ num: where.num, name: look?.room?.name ?? null })) return end('expired', 'died');
       Object.assign(o, { room_resource: where.resource, room_security: where.security, room: where.num ?? o.room, watchId: null, seenKeys: new Set() });
       if (o.action === 'assist') o.object = null;

@@ -158,6 +158,29 @@ console.log('\na pushed advancement');
   ok('and does not reset the read age', c.abilitiesAt.skills === before);
 }
 
+console.log('\nlearned and lost while logged in: 142, 143, 145, 146, and the group alone');
+{
+  const c = client(), seen = [], names = k => (c[k] || []).map(o => c.rsc.get(o.nameRsc));
+  for (const [id, name] of [[951, 'light'], [952, 'dodge']]) c.rsc.set(id, name);
+  const emit = c.emit.bind(c); c.emit = (kind, v) => { seen.push({ kind, ...v }); return emit(kind, v); };
+  const one = (id, rsc) => skillList([[id, rsc]]).subarray(2);             // the list's own record, without its count
+  c.onGameMessage(BP_STAT_GROUP, statGroup(STAT_GROUP_SKILLS, [[1, 11, 37]]));
+  ok('numbers before the first list change no list', c.skills.length === 0);
+  c.onGameMessage(BP_SPELLS, u16(0)); c.onGameMessage(BP_SKILLS, skillList([[11, 801]]));
+  c.onGameMessage(142, Buffer.concat([one(21, 951), Buffer.from([1, 3])]));
+  c.onGameMessage(BP_STAT_GROUP, statGroup(STAT_GROUP_SPELLS, [[1, 21, 5]]));
+  eq('a spell added is known, with its school and targets', [names('spells'), c.spells[0].numTargets, c.spells[0].school, c.abilityOf('light')], [['light'], 1, 2, 5]);
+  ok('and told once', seen.filter(e => e.kind === 'spells' && e.added?.includes('light')).length === 1, JSON.stringify(seen));
+  c.onGameMessage(142, Buffer.concat([one(21, 951), Buffer.from([1, 3])])); ok('added twice is still one', c.spells.length === 1);
+  c.onGameMessage(143, u32(21));
+  eq('a spell removed is gone, its number too', [names('spells'), c.abilityOf('light'), c.abilitiesKnown().spells.length], [[], null, 0]);
+  c.onGameMessage(145, one(12, 952)); eq('a skill added', names('skills'), ['axe wielding', 'dodge']);
+  c.onGameMessage(146, u32(12)); eq('a skill removed', names('skills'), ['axe wielding']);
+  // What this server really sends for a skill: group 4, whole.
+  c.onGameMessage(BP_STAT_GROUP, statGroup(STAT_GROUP_SKILLS, [[1, 12, 9], [2, 11, 37]])); eq('the group alone brings a new skill', c.skills.map(o => o.id).sort(), [11, 12]);
+  c.onGameMessage(BP_STAT_GROUP, statGroup(STAT_GROUP_SKILLS, [[1, 12, 9]])); eq('and takes a lost one', [c.skills.map(o => o.id), c.abilities.has(11)], [[12], false]);
+}
+
 console.log('\nwhen the stat arrives before the list that names it');
 {
   const c = client();

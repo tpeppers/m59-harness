@@ -1699,6 +1699,8 @@ function state() {
         return o.amount > 1 ? `${name} (x${o.amount})` : name;
       })
       .filter(Boolean) : [],
+    // Which lists have come, so that an empty one can mean "knows none".
+    abilities_read: { skills: c?.skillsAt != null, spells: c?.spellsAt != null },
     skills: (c?.skills ?? []).map(s => ({
       name: c.rsc?.get?.(s.nameRsc) ?? '',
     })).filter(s => s.name),

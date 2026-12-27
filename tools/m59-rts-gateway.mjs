@@ -2059,9 +2059,9 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
         if (!map) throw coded(503, 'off', 'this gateway has no map');
         const number = (name, min = 1) => { const v = url.searchParams.get(name); if (v === null || v === '') return null; if (!/^\d{1,10}$/.test(v) || Number(v) < min) throw coded(400, 'bad-request', `${name} is a whole number`); return Number(v); };
         if (url.pathname === '/v1/places') return sendJson(res, 200, placesOf(map, { q: (url.searchParams.get('q') ?? '').slice(0, 80), from: number('from'), limit: number('limit') ?? 1000 }));
-        const room = number('room'), resource = number('room_resource'), security = number('room_security', 0);
+        const room = number('room'), resource = number('room_resource'), security = number('room_security', 0), nameResource = number('room_name_resource');
         if (room === null && resource === null) throw coded(400, 'bad-request', 'name a room: ?room= or ?room_resource=&room_security=');
-        return sendJson(res, 200, safeSpotsOf(map, { room, resource, security }));
+        return sendJson(res, 200, safeSpotsOf(map, { room, resource, security, nameResource }));
       }
       if (/^\/v1\/scripts(\/(item|runs))?$/.test(url.pathname)) {
         if (!scripts) throw coded(409, 'off', 'this gateway carries no orders');

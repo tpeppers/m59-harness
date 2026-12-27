@@ -29,8 +29,8 @@ class Broker {
   health() { const s = ['me', ...Object.keys(this.bots)]; return { pid: this.pid, fleet: 'lab', game_server: GAME, sessions: s, session_game_servers: Object.fromEntries(s.map(a => [a, GAME])) }; }
   read(agents) {
     const of = f => Object.fromEntries(agents.map(a => [a, f(this.bots[a], a)]));
-    return { schema: 'm59-broker-rts-read/v1', read_only: true, observed_at: new Date().toISOString(), sequence: `${Date.now()}-${this.pid}`, health: this.health(), agents, equipment: {}, inventory: {}, commerce: {}, commander: { enabled: true },
-      looks: of(b => ({ room: { num: b.room, name: `Room ${b.room}` }, room_wire: b.room === 200 ? WIRE : { room_resource_id: 8, room_security_u32: 100 }, you: { object_id: b.id, col: b.col, row: b.row },
+    return { schema: 'm59-broker-rts-read/v1', read_only: true, observed_at: new Date().toISOString(), sequence: `${Date.now()}-${this.pid}`, health: this.health(), agents, ...(this.people ? { people: this.people } : {}), equipment: {}, inventory: {}, commerce: {}, commander: { enabled: true },
+      looks: of(b => ({ room: { num: b.room, name: `Room ${b.room}` }, room_wire: b.room === 200 || b.room > 1000 ? WIRE : { room_resource_id: 8, room_security_u32: 100 }, you: { object_id: b.id, col: b.col, row: b.row },
         vitals: { health: { value: b.hp, max: 100 }, mana: { value: 5, max: 20 }, vigor: { value: 80, max: 200 } }, objects: b.room === 200 ? this.floor : [] })),
       spells: of(b => b.id === 11 ? [{ id: 1, name: 'minor heal', targets: 1 }, { id: 2, name: 'light', targets: 0 }] : [{ id: 3, name: 'fireball', targets: 1 }]),
       control: of((b, a) => ({ lease_state: [...this.leases.values()].includes(a) ? 'active' : 'available', lease_id: 'x' })), fleet: { fleet: agents.map(a => ({ agent: a, character: this.bots[a].character, autopilot: { running: true } })) } };
@@ -62,6 +62,14 @@ function world({ pid = 500, ...client } = {}) {
   return w;
 }
 const ready = async options => { const w = world(options); await w.rows(); return w; };
+
+test('a bot in the twin room of Hazar or Raza is not here; one in my own is', async () => {
+  for (const [mine, bot, here] of [[1011, 1011, true], [1001, 1011, false], [null, 1011, false], [null, 200, true]]) {
+    const w = world(); w.broker.bots.t1.room = bot; w.broker.bots.t2.room = 300;
+    w.broker.people = mine ? [{ agent: 'me', room: { num: mine } }] : [];
+    assert.equal((await w.rows()).find(r => r.agent === 't1').here, here, `${mine} and ${bot}`);
+  }
+});
 
 test('words: who, which order, what', () => {
   const names = ['Kermit', 'Miss Piggy', 'Gonzo', 't1', 'tanks'], p = s => { const { who, kind, ...rest } = parseOrderLine(s, names); return [who.join('+'), kind, rest]; };

@@ -1059,6 +1059,22 @@ export function parseSkills(body) {
   return done(r, { count, skills });
 }
 
+// One spell or skill learned (142, 145): the same record as in the lists above, without a count.
+export function parseSpellAdd(body) {
+  const r = new Reader(body);
+  const obj = extractObject(r);
+  return done(r, { spell: { ...obj, numTargets: r.u8(), school: r.u8() - 1 } });
+}
+export function parseSkillAdd(body) {
+  const r = new Reader(body);
+  return done(r, { skill: extractObject(r) });
+}
+// One lost (143, 146): its object id and nothing else.
+export function parseAbilityRemove(body) {
+  const r = new Reader(body);
+  return done(r, { id: objId(r.u32()) });
+}
+
 // ----------------------------------------------------------------- describe
 
 // The point of all of the above: a line an agent can read.

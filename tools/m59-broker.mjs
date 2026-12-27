@@ -21869,7 +21869,7 @@ function heldBy(agent) {
   return { at: s._stateAt - (Number(v.as_of_ms) || 0), items: v.items };
 }
 const orderGuests = new OrderGuests({
-  roomBy: (resource, security) => { const r = findRoom(worldMap, { resource, security }); return r ? { num: r.num, name: r.name, size: { cols: r.cols, rows: r.rows } } : null; },
+  roomBy: (resource, security, nameResource) => { const r = findRoom(worldMap, { resource, security, nameResource }); return r ? { num: r.num, name: r.name, size: { cols: r.cols, rows: r.rows } } : null; },
   taken: name => !!allyOf(name),
 });
 const readAllyDetail = agent => {
@@ -21887,7 +21887,7 @@ const readAllyDetail = agent => {
   return allyDetail({ agent, character, driver: person ? 'person' : 'bot', now, shared, safety: !person && live ? v.safety ?? null : null,
     vitals: live ? { at: from, health: v.hp, mana: v.mana, vigor: v.vigor && typeof v.vigor === 'object' ? v.vigor : Number.isFinite(v.vigor) ? { value: v.vigor, max: 200 } : null } : share?.vitals ?? null,
     pack: held ? { at: held.at, items: held.items.filter(i => i?.name).map(i => ({ id: i.id ?? null, name: i.name, amount: i.amount > 0 ? i.amount : 1, worn: worn.known ? on.has(i.id) : null })) } : null,
-    vaults, abilities: character ? abilitiesFrom(abilities.loadBook(character), v ? { skills: v.skills ?? [], spells: (v.spells ?? []).map(spell) } : null) : null });
+    vaults, abilities: character ? abilitiesFrom(abilities.loadBook(character), v ? { read: v.abilities_read ?? null, skills: v.skills ?? [], spells: (v.spells ?? []).map(spell) } : null) : null });
 };
 
 const personOrders = new PersonOrders({

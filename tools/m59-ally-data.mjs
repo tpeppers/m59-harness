@@ -66,6 +66,8 @@ export function abilitiesFrom(book, live = null) {
       out.set(x.name.toLowerCase(), { name: x.name, percent: Number.isFinite(x.ability) ? x.ability : had?.percent ?? null,
         ...(kind === 'spells' ? { school: x.school ?? null, targets: x.targets ?? null } : {}) });
     }
+    // The client's own list, once it has come, is all there is: what was lost stays in the book.
+    if (live?.read?.[kind] || names(kind).length) { const now = new Set(names(kind).map(x => x.name.toLowerCase())); for (const k of [...out.keys()]) if (!now.has(k)) out.delete(k); }
     return [...out.values()].map(r => kind === 'spells' ? { school: null, targets: null, ...r } : r).sort((a, b) => a.name.localeCompare(b.name));
   };
   const times = [book?.read_at?.skills ?? book?.read_at, book?.read_at?.spells].map(t => typeof t === 'string' ? Date.parse(t) : Number(t)).filter(t => t > 0);
@@ -85,12 +87,16 @@ export function spellSafety(name, aimed) {
 
 // ---------------------------------------------------------------- rooms
 const roomOf = (map, num) => map?.rooms?.[String(num)] ?? null;
-/** By number, or by what a client without map numbers has: the room's resource and security. */
-export function findRoom(map, { room = null, resource = null, security = null } = {}) {
+// Eight rooms of Hazar and eight of Raza are drawn from the same eight files, so resource and security are
+// the same in both. The room's NAME resource is the server's own difference (BP_PLAYER sends the three).
+export const TWIN_ROOMS = new Set([1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018]);
+/** By number, or by what a client without map numbers has: the room's resource, security and name resource. */
+export function findRoom(map, { room = null, resource = null, security = null, nameResource = null } = {}) {
   if (room !== null) return roomOf(map, room);
   const hits = Object.values(map?.rooms ?? {}).filter(r => r.roomRsc === resource && resource !== null);
   const exact = hits.filter(r => security !== null && (r.roo?.security >>> 0) === (security >>> 0));
-  return exact.length === 1 ? exact[0] : hits.length === 1 && security === null ? hits[0] : null;
+  const named = exact.length > 1 && nameResource !== null ? exact.filter(r => r.nameRsc === nameResource) : [];
+  return named.length === 1 ? named[0] : exact.length === 1 ? exact[0] : hits.length === 1 && security === null ? hits[0] : null;
 }
 
 const spotsByRoom = new WeakMap();

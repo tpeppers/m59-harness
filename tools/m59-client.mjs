@@ -36,7 +36,7 @@ import {
   parseRoomContents, parseCreate, parseRemove, parseMove, parseTurn, parseChange,
   parseObjectList, parseObjectContents, parsePlayers, parsePlayerAdd,
   parseChangeResource, parsePlayer, parseBuyList, parseStringMessage, parseSaid,
-  parseLook, parseLookPlayer, parseStat, parseStatGroup, parseSpells, parseSkills,
+  parseLook, parseLookPlayer, parseStat, parseStatGroup, parseSpells, parseSkills, parseSpellAdd, parseSkillAdd, parseAbilityRemove,
   parseGuildInfo, parseGuildAsk, parseGuildList, parseGuildHalls,
   parseOffer, parseOfferItems, parseInventoryAdd, encodeIdList, describeObject,
   parseUseList, parseObjectId, affordances, STAT_GROUP,
@@ -356,6 +356,7 @@ export class M59Client {
     this.spells = [];
     this.spellsAt = null;
     this.skills = [];
+    this.skillsAt = null;                // null: the list never came, so [] is not "knows none"
     this.trade = null;               // the open offer, if any
     // A trade is a tiny state machine whose dangerous edge is ACCEPT.  A monotonic
     // revision lets an RTS confirmation bind both sides of the table and refuse if a
@@ -705,6 +706,40 @@ export class M59Client {
       by: s.value - prev.ability,
       pushed: !bulk,     // true means the server volunteered it: a real advancement
     });
+  }
+
+  // LEARNED AND LOST WHILE LOGGED IN. The lists come once, at login; after that the server says what changed.
+  // user.kod sends BP_SPELL_ADD with the number group behind it, BP_SPELL_REMOVE alone, and for a skill
+  // either way only stat group 4, whole. The client of the game also knows 145 and 146, so both are read here.
+  setKnown(kind, list, change) {
+    const skill = kind === 'skill';
+    this[skill ? 'skills' : 'spells'] = list;
+    for (const gone of change.removed ?? []) this.abilities.delete(gone.id);
+    this.nameAbilities();
+    const name = o => this.rsc.get(o.nameRsc);
+    this.emit(skill ? 'skills' : 'spells', {
+      [skill ? 'skills' : 'spells']: list.map(o => skill ? { id: o.id, name: name(o) } : { id: o.id, name: name(o), targets: o.numTargets, school: o.school }),
+      ...(change.added?.length ? { added: change.added.map(name) } : {}), ...(change.removed?.length ? { removed: change.removed.map(name) } : {}) });
+  }
+  learnAbility(kind, o) {
+    const list = kind === 'skill' ? this.skills : this.spells;
+    this.setKnown(kind, [...list.filter(x => x.id !== o.id), o], { added: [o] });
+  }
+  loseAbility(kind, id) {
+    const list = kind === 'skill' ? this.skills : this.spells, removed = list.filter(x => x.id === id);
+    if (removed.length) this.setKnown(kind, list.filter(x => x.id !== id), { removed });
+    else this.abilities.delete(id);
+  }
+  // Groups 3 and 4 are always the whole list, so they correct ours. Only once ours has come: at login the
+  // numbers can be first. A spell seen here alone has no school and no target count, so the list is asked for.
+  matchKnown(kind, stats) {
+    const skill = kind === 'skill', list = skill ? this.skills : this.spells;
+    if ((skill ? this.skillsAt : this.spellsAt) === null) return;
+    const now = new Set(stats.map(s => s.id)), had = new Set(list.map(o => o.id));
+    const removed = list.filter(o => !now.has(o.id)), fresh = stats.filter(s => s.id != null && !had.has(s.id));
+    const added = skill ? fresh.map(s => ({ id: s.id, nameRsc: s.nameRsc, iconRsc: s.iconRsc, amount: 0, flags: 0 })) : [];
+    if (removed.length || added.length) this.setKnown(kind, [...list.filter(o => now.has(o.id)), ...added], { added, removed });
+    if (!skill && fresh.length) this.requestSpells();
   }
 
   // Put names to abilities learned before the list that explains them arrived.
@@ -2661,6 +2696,8 @@ export class M59Client {
         // otherwise never be marked as read and would be re-asked for ever.
         if (res.group === STAT_GROUP.SPELLS) this.abilitiesAt.spells = Date.now();
         if (res.group === STAT_GROUP.SKILLS) this.abilitiesAt.skills = Date.now();
+        if (res.group === STAT_GROUP.SPELLS) this.matchKnown('spell', res.stats);
+        if (res.group === STAT_GROUP.SKILLS) this.matchKnown('skill', res.stats);
         break;
       }
 
@@ -2681,8 +2718,26 @@ export class M59Client {
         const res = parseSkills(body);
         if (!this.check('SKILLS', res)) break;
         this.skills = res.skills;
+        this.skillsAt = Date.now();
         this.nameAbilities();
         this.emit('skills', { skills: res.skills.map(s => ({ id: s.id, name: this.rsc.get(s.nameRsc) })) });
+        break;
+      }
+
+      case BP.SPELL_ADD: {
+        const res = parseSpellAdd(body);
+        if (this.check('SPELL_ADD', res)) this.learnAbility('spell', res.spell);
+        break;
+      }
+      case BP.SKILL_ADD: {
+        const res = parseSkillAdd(body);
+        if (this.check('SKILL_ADD', res)) this.learnAbility('skill', res.skill);
+        break;
+      }
+      case BP.SPELL_REMOVE:
+      case BP.SKILL_REMOVE: {
+        const skill = op === BP.SKILL_REMOVE, res = parseAbilityRemove(body);
+        if (this.check(skill ? 'SKILL_REMOVE' : 'SPELL_REMOVE', res)) this.loseAbility(skill ? 'skill' : 'spell', res.id);
         break;
       }
 

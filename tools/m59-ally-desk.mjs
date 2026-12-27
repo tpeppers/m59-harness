@@ -11,7 +11,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { placesOf, safeSpotsOf } from './m59-ally-data.mjs';
+import { TWIN_ROOMS, placesOf, safeSpotsOf } from './m59-ally-data.mjs';
 import { plain } from './m59-plain-words.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 import { BrokerReader, createAllyOrders, dispatchAllyRequest, dispatchCommanderRequest } from './m59-rts-gateway.mjs';
@@ -223,6 +223,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     if (p.denied) { p.rows = []; return; }
     p.world = await reader.allyState(mates.length ? mates : p.agents);
     if (!p.world) refuse('this broker is too old to lead bots through');
+    p.ownRoom = Number(list(p.world.people).find(x => x.agent === p.agent)?.room?.num) || null;
     p.world.people = list(p.world.people).filter(x => x.agent !== p.agent);
     p.rows = allyRoster(p.world, orders, { agents: mates });
     p.problem = null; heardFrom(p);
@@ -377,10 +378,9 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
   // ---------------------------------------------------------------- from words to orders
   function roomOf(p) {
     const w = p.client.place; if (!w) return null;
-    for (const look of Object.values(p.world?.looks ?? {}))
-      if (look?.room_wire?.room_resource_id === w.resource && look.room_wire.room_security_u32 === w.security && look.room?.num) return Number(look.room.num);
-    const same = Object.values(theMap().rooms ?? {}).filter(r => r.roo?.security === w.security);
-    return same.length === 1 ? Number(same[0].num) : null;       // twins share a map file: say so rather than guess
+    const seen = roomOfCheap(p); if (seen !== null) return seen;
+    const same = Object.values(theMap().rooms ?? {}).filter(r => r.roo?.security === w.security).map(r => Number(r.num));
+    return same.length === 1 ? same[0] : same.includes(p.ownRoom) ? p.ownRoom : null;       // twins share a map file: say so rather than guess
   }
   const objects = (p, room) => { const seen = new Map();
     for (const l of Object.values(p.world?.looks ?? {})) if (Number(l?.room?.num) === room) for (const o of list(l.objects)) seen.set(o.id, o);
@@ -534,9 +534,10 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
       order: r.driver === 'person' ? orderText(r.order) || (r.activity ?? '') : p.held.has(r.agent) ? orderText(orders?.state(r.agent).order) || 'waiting for orders' : r.activity ?? '',
       alert: r.alerts.map(a => a.text).join(', '), spells: r.driver === 'bot' ? list(p.world?.spells?.[r.agent]).map(s => ({ name: s.name, targets: s.targets })) : [] }));
   }
-  // Without the map: only a room some bot stands in can hold a bot.
+  // Without the map: only a room some bot stands in can hold a bot. Hazar and Raza share their files, so
+  // there a bot's room is mine only when the broker says that I am in it.
   const roomOfCheap = p => { const w = p.client.place;
-    for (const l of Object.values(p.world?.looks ?? {})) if (l?.room_wire?.room_resource_id === w.resource && l.room_wire.room_security_u32 === w.security) return Number(l.room?.num); return null; };
+    for (const l of Object.values(p.world?.looks ?? {})) if (l?.room_wire?.room_resource_id === w.resource && l.room_wire.room_security_u32 === w.security && l.room?.num) { const num = Number(l.room.num); if (!TWIN_ROOMS.has(num) || num === p.ownRoom) return num; } return null; };
 
   return { see, view, order, tick, people, sheet, scriptsFor, setOwn, settle: async () => { for (const p of people.values()) { await p.reading; await p.giving; } }, close: async () => { clearInterval(timer); timer = null; for (const p of people.values()) await release(p); } };
 }

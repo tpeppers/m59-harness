@@ -28,7 +28,7 @@ export const guestAgent = (server, character) => 'p-' + createHash('sha256').upd
 
 export class OrderGuests {
   #guests = new Map(); #serial = 0;
-  /** roomBy(resource, security) -> { num, name, size:{cols,rows} } or null, from the broker's map. */
+  /** roomBy(resource, security, name resource or null) -> { num, name, size:{cols,rows} } or null, from the broker's map. */
   constructor({ now = Date.now, roomBy = () => null, taken = () => false } = {}) { this.now = now; this.roomBy = roomBy; this.taken = taken; }
 
   /** One report. Returns the agent id it is kept under. */
@@ -40,7 +40,7 @@ export class OrderGuests {
     if (this.taken(v.character)) refuse('that character is in the fleet roster; it is asked through its own client');
     for (const [k, g] of this.#guests) if (now - g.at > GUEST_GONE_MS) this.#guests.delete(k);
     if (!this.#guests.has(agent) && this.#guests.size >= MAX_GUESTS) refuse('too many players here');
-    const share = shareOf(v.share), room = this.roomBy(v.room_resource, v.room_security);
+    const share = shareOf(v.share), room = this.roomBy(v.room_resource, v.room_security, int(v.room_name_resource, 1) ? v.room_name_resource : null);
     const place = num(v.col) && num(v.row) ? { col: v.col, row: v.row } : null;
     const objects = list(v.objects).slice(0, MAX_OBJECTS).filter(o => int(o?.id, 1) && text(o?.name, 256)).map(o => ({ id: o.id, name: o.name,
       ...(num(o.col) && num(o.row) ? { col: o.col, row: o.row, x: o.col * 64, y: o.row * 64 } : {}),
