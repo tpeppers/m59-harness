@@ -49,7 +49,7 @@ const attach = process.env.M59_KEEPER_ATTACH ? JSON.parse(process.env.M59_KEEPER
 let last = null;
 const world = () => { try { last = JSON.parse(readFileSync(dir + '/' + agent + '.json', 'utf8')); } catch {} return last; };
 const event = (what, extra = {}) => appendFileSync(dir + '/events.jsonl', JSON.stringify({ at: Date.now(), what, agent, pid: process.pid, ...extra }) + '\\n');
-event('start', { attach });
+event('start', { attach }); process.on('exit', () => event('exit'));
 let sock = null, connected = false, inGame = false, revision = 1, seen = null, selfAt = null;
 const login = () => { if (world().person) event('BUMP'); else event('login'); connected = !world().person; inGame = true; revision++; look(); };
 const look = () => { const w = world(); if (!attach && w.person) connected = false;
@@ -436,10 +436,14 @@ test('a client on another computer: a lease, its relayed files, the same orders'
   await until(() => !existsSync(join(CTX, 'guide', 'in', `${FAR}.tsv`)), 3000, 'its file removed');
 });
 
+// Windows gives a dead keeper's number to the next process within minutes: a keeper that wrote its own exit is gone.
+const keepersUp = () => { const last = new Map(); for (const e of [...events('start'), ...events('exit')].sort((a, b) => a.at - b.at)) last.set(e.pid, e.what);
+  return [...last].filter(([pid, what]) => what === 'start' && alive(pid)).map(([pid]) => pid); };
+
 test('a cold start beside a watched person: still watched, still theirs', async () => {
   // With three characters: checking who owned each account before takes seconds apiece on a busy machine.
   await fetch(`http://127.0.0.1:${url.dash}/control/quiesce`, { method: 'POST' }); await until(() => ![...brokers].some(alive), 60_000, 'the first broker stopped');
-  assert.deepEqual([...new Set(events('start').map(e => e.pid))].filter(alive), [], 'and its keepers');
+  assert.deepEqual(keepersUp(), [], 'and its keepers');
   writeRoster(['a1', 'a2', 'a3']); await startBroker(); await until(async () => isLive((await read('a2').catch(() => null))?.looks.a2), 60_000, 'a small fleet');
   const c = S.c2 = enter('a2', { guide: true }); await claim(c); assert.equal((await watch(c)).ok, true);
   // Beside the owner, a friend. Whose speech counts must survive the crash, and the end of the watcher.
@@ -511,7 +515,7 @@ finally {
   await S.s?.stop?.();
   await fetch(`http://127.0.0.1:${url.dash}/control/quiesce`, { method: 'POST' }).catch(() => {});
   for (const pid of brokers) for (let i = 0; i < 300 && alive(pid); i++) await sleep(100);
-  const mine = new Set([...brokers, ...started.map(c => c.pid), ...events('start').map(e => e.pid)]);
+  const mine = new Set([...brokers, ...started.map(c => c.pid), ...keepersUp()]);
   const left = [...mine].filter(alive);
   if (left.length) { failed++; console.log(`  FAIL ${left.length} process(es) did not stop by themselves: ${JSON.stringify(left.map(pid => brokers.has(pid) ? 'broker' : events('start').find(e => e.pid === pid)?.agent ?? 'client'))}`); }
   // Only what still answers as ours: a number may already belong to somebody else.
