@@ -72,6 +72,7 @@ into one, for order details, refusals, alerts and the desk; the raw text goes to
 A new code reads "it could not be done" until a line is added there.
 
 Each row also has `order.progress` for a journey (`crossed`, `left`, `destination_name`) and `paused_work`, the script set aside.
+`led_by` names whoever holds a live lease, in whichever game; an order given through another gateway is not known here, so `activity` then reads "led by <name>".
 
 ## What else the gateway answers
 

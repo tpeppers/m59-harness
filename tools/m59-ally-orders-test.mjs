@@ -393,6 +393,10 @@ test('roster: who, where, how, and what is wrong', async () => {
   const w = setup(); w.bot('b', 5, 5, 1, { hp: 20 }); w.bot('c', 5, 5, 1, { hidden: true }); w.bots.a.stuck = true;
   w.give(['a'], { kind: 'hold', room: 1, col: 40, row: 40 }); await w.run(60, () => w.state('a').order.state === 'stuck');
   const world = w.read(['a', 'b', 'c']); world.control.b.blocked_reason = 'agent is being played by a local Meridian client';
+  // Led in another game: its orders are not known here, its leader is.
+  const other = structuredClone(world), led = owner => { other.control.c = { lease_state: 'active', owner }; const r = allyRoster(other, w.orders)[2]; return [r.led_by, r.activity]; };
+  assert.deepEqual([led('Ann'), led('cnc:t4'), led('mcs')], [['Ann', 'led by Ann'], ['C&C', 'led by C&C'], ['somebody else', 'led by somebody else']]);
+  other.control.c = { lease_state: 'available', owner: null }; assert.equal(allyRoster(other, w.orders)[2].led_by, null);
   const [a, b, c] = allyRoster(world, w.orders);
   assert.deepEqual([a.driver, a.health, a.mana, a.vigor, a.at], ['bot', { value: 100, max: 100 }, { value: 5, max: 10 }, { value: 80, max: null }, { col: 10, row: 10 }]);
   assert.deepEqual([a.alerts[0].kind, b.driver, b.alerts[0].kind, c.driver, c.alerts[0].kind], ['stuck', 'person', 'hurt', 'offline', 'lost']);

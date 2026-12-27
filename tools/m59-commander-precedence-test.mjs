@@ -100,7 +100,7 @@ check('survival is never claimable by a commander', !keeper().claimFaculties({ f
   const set = /const LED_ACTIONS = new Set\(\[([\s\S]*?)\]\)/.exec(k)[1];
   check('survival, rescue and the commander\'s own steps are not gated', !/'(?:escape_underworld|combat|combat_order|rts_\w+|commander_\w+)'/.test(set));
   check('the broker gates its one door', /const led = ledRefusal\(name, args\);\s+if \(led\) throw/.test(b));
-  check('the sentence matches', LED_WORDS.test(ledBy('Ann')) && LED_WORDS.test(ledBy()));
+  check('the sentence matches', LED_WORDS.test(ledBy('Ann')) && LED_WORDS.test(ledBy()) && /by C&C;/.test(ledBy('cnc:t4')));
 }
 { // COME WHEN CALLED: a journey's rest hears the cancel. Two of the three did not, and sat for up to 90 and 240 s.
   const { restUntil } = await import('./m59-skills.mjs');

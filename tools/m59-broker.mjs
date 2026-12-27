@@ -10679,8 +10679,11 @@ const TOOLS = [
             s.need();
             exactRosterAuthority(s, { ...row, ...endpoint });
             requireControlEndpoint(s, endpoint.host, endpoint.port);
+            // Before "busy": its job is the other leader's, and who that is is the answer.
+            const held = commanderLeases.activeForAgent(row.agent);
+            if (held) throw new Error(ledBy(held.clientOwner));
             const mine = commanderKeeper(row.agent);
-            if (a.interrupt_own_trip === true && mine instanceof KeeperProxy && !commanderLeases.activeForAgent(row.agent)) {
+            if (a.interrupt_own_trip === true && mine instanceof KeeperProxy) {
               const off = await callOffOwnTrip({ state: () => mine._state, inert: () => mine.inert,
                 heldBy: () => mine.facultyOwner('work'), scriptsPause: a.pause_scripts === true,
                 refresh: () => mine.refreshSnapshot(),
@@ -10690,8 +10693,6 @@ const TOOLS = [
               byScript = off.script === true;
             }
             if (!byScript && s.job && !s.job.done) throw new Error(`agent is busy: ${s.job.label}`);
-            const held = commanderLeases.activeForAgent(row.agent);
-            if (held) throw new Error(`agent is already held by lease ${held.leaseId}`);
             const p = commanderKeeper(row.agent);
             if (!p) throw new Error('agent has no keeper to preserve survival/telemetry and fail back to');
             if (p instanceof KeeperProxy) await p.refreshSnapshot();
@@ -11111,7 +11112,7 @@ const TOOLS = [
     description:
       'Start one typed RTS context action as a background session job and return immediately. ' +
       'The allowlist covers posture, recovery, exact positioning, cached loadout/food, exact safe ' +
-      'inventory operations, safety-on, loot, and conservative spell casting. Room, object, shared ' +
+      'inventory operations, safety on or off, loot, and conservative spell casting. Room, object, shared ' +
       'fail-closed safe-spell policy, keeper, local caller, and exact server authority are all ' +
       'rechecked here, at the ' +
       'last process boundary before Meridian packets. Use cancel_action with the returned token.',

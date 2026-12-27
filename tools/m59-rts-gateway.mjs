@@ -2106,7 +2106,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
             commerce: ['status', 'catalog', 'prepare', 'commit'],
             commerce_kinds: [...COMMERCE_KINDS],
             confirmation_required: ['commerce.commit'],
-            deliberately_absent: ['drop', 'safety_off', 'cross-room-travel'],
+            deliberately_absent: ['drop', 'cross-room-travel'],
           },
           command_endpoints: {
             orders: '/v1/orders',

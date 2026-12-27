@@ -311,7 +311,7 @@ console.log('\nFleetScript leases the keeper that is driving (read as text)');
   ok('the lease scan overlays a proven spectate keeper on the band', /overlaySpectateKeepers\(found, \{ fleet \}\)/.test(ports));
   const hold = fsrc.slice(fsrc.indexOf('export async function holdKeeper('));
   ok('every beat notices the driver changing and re-points the lease',
-     /driverMoved\(\)\.then\(async moved => \{\s*if \(moved && await refresh\(\)\)/.test(hold) &&
+     /driverMoved\(\)\.then\(async moved => \{\s*if \((?:!done && )?moved && await refresh\(\)\)/.test(hold) &&
      hold.indexOf('driverMoved().then') < hold.indexOf("ask('commander_heartbeat'"));
 }
 

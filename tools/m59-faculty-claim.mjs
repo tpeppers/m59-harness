@@ -24,7 +24,9 @@ export function commanderClaimRefusal({ claim, faculty, by, now = Date.now() } =
   if (!DIRECTIONAL.has(faculty) || !claim || !(claim.until > now) || !isCommander(claim.owner) || claim.owner === by) return null;
   return { faculty, code: 'commander', by: claim.owner, expires_in_ms: claim.until - now, why: ledBy(claim.why) };
 }
-export const ledBy = who => `this character is being led by ${who || 'a person'}; try again when they let go`;
+/** A lease's owner as a player reads it: C&C signs with the bot's own agent name, some programs with none. */
+export const leaderWord = owner => /^cnc:/i.test(owner ?? '') ? 'C&C' : !owner || /^(mcs|strategy-ui)$/i.test(owner) ? null : String(owner);
+export const ledBy = who => `this character is being led by ${leaderWord(who) || 'a person'}; try again when they let go`;
 export const LED_WORDS = /is being led by .*; try again when they let go/;
 
 /**

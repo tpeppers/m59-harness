@@ -716,10 +716,10 @@ try {
   assert.deepEqual(contractBody.action_catalogue.context, [
     'stand', 'rest_here', 'recover_here', 'grab_nearby', 'take', 'cast',
     'approach', 'face', 'equip_best', 'wear_best', 'eat_best', 'prepare',
-    'item_use', 'item_unuse', 'item_eat', 'safety_on',
+    'item_use', 'item_unuse', 'item_eat', 'safety_on', 'safety_off',
   ]);
   assert.deepEqual(contractBody.action_catalogue.deliberately_absent,
-    ['drop', 'safety_off', 'cross-room-travel']);
+    ['drop', 'cross-room-travel']);
   assert.deepEqual(contractBody.action_catalogue.commander,
     ['acquire', 'heartbeat', 'release', 'status']);
   assert.deepEqual(contractBody.action_catalogue.commerce,

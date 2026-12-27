@@ -22,6 +22,7 @@
 // Pure of sockets and timers: `io` supplies the reads and calls, the caller ticks it.
 import { randomBytes } from 'node:crypto';
 import { exitTakenFrom } from './m59-follow.mjs';
+import { leaderWord } from './m59-faculty-claim.mjs';
 import { plain } from './m59-plain-words.mjs';
 
 export const ALLY_ORDERS_SCHEMA = 'm59-ally-orders/1';
@@ -784,6 +785,8 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
   const rows = agents.map(agent => {
     const look = world.looks?.[agent], row = list(world.fleet?.fleet).find(r => r?.agent === agent) ?? {};
     const control = world.control?.[agent] ?? {};
+    // Every game has its own gateway: an order given in another one is not known here, but who leads is.
+    const led_by = control.lease_state === 'active' ? leaderWord(control.owner) ?? 'somebody else' : null;
     const seen = !!look && !look.error && !!look.room?.num;
     const person = people.has(agent) || asked.has(agent) || /played by a local/i.test(control.blocked_reason ?? '');
     const p = asked.get(agent) ?? null, at = p?.seen_at ?? world.seen_at?.[agent] ?? null, age = Number.isFinite(at) ? Math.max(0, now - at) : null;
@@ -802,7 +805,7 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
       room: seen ? { num: look.room.num, name: look.room.name ?? null } : null, at: seen ? sq(look.you) : null,
       object_id: seen ? look.you?.object_id ?? null : null,
       health, mana: part(v.mana), vigor: part(v.vigor),
-      activity: typeof row.activity === 'string' ? plain(row.activity, 'busy').slice(0, 120) : null,
+      led_by, activity: led_by && !o.order ? `led by ${led_by}` : typeof row.activity === 'string' ? plain(row.activity, 'busy').slice(0, 120) : null,
       command: control.lease_state ?? 'blocked', ...(control.blocked_reason ? { cannot_command: plain(control.blocked_reason, 'they cannot be led just now') } : {}),
       seen_at: at, age_ms: age, askable: p?.askable === true, shared: person ? p?.shared ?? { pack: false, vault: false, abilities: false, vitals: false } : null,
       paused_work: world.paused_work?.[agent] ?? null,

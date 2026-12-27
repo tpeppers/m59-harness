@@ -158,7 +158,7 @@ try {
   assert.deepEqual(contextIntent.inputSchema.properties.action.enum,
     ['stand', 'rest_here', 'recover_here', 'grab_nearby', 'take', 'cast',
       'approach', 'face', 'equip_best', 'wear_best', 'eat_best', 'prepare',
-      'item_use', 'item_unuse', 'item_eat', 'safety_on']);
+      'item_use', 'item_unuse', 'item_eat', 'safety_on', 'safety_off']);
   assert.deepEqual(cancelAction.inputSchema.required,
     ['agent', 'control_token', 'lease_token', 'server_host', 'server_port']);
   assert.match(cancelAction.description, /inside the pacer immediately before each mutating packet/,
@@ -277,8 +277,8 @@ try {
     'broker independently refuses known broken or cursed exact item use');
   assert.match(contextSource, /larderOf\(c\).*item_eat refused/s,
     'exact item eating is restricted to known food');
-  assert.match(contextSource, /c[.]safety[(]true[)]/,
-    'RTS exposes only the protective safety-on direction');
+  assert.match(contextSource, /return setSafetyOn[(]action === 'safety_on'[)]/,
+    'safety is switched both ways by the exact order, under the same guard');
   assert.match(contextSource, /\[RTS_MUTATION_GUARD\]: guard/g,
     'context jobs pass their full live authority guard into mutating tool paths');
   assert.match(contextSource, /beforeMutation, beforeCleanup, shouldCancel: cancelled/,
