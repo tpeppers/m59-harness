@@ -92,4 +92,18 @@ check('survival is never claimable by a commander', !keeper().claimFaculties({ f
   check('the broker gates its one door', /const led = ledRefusal\(name, args\);\s+if \(led\) throw/.test(b));
   check('the sentence matches', LED_WORDS.test(ledBy('Ann')) && LED_WORDS.test(ledBy()));
 }
+{ // COME WHEN CALLED: a journey's rest hears the cancel. Two of the three did not, and sat for up to 90 and 240 s.
+  const { restUntil } = await import('./m59-skills.mjs');
+  let off = false, stood = 0; const sent = [];
+  const c = { evSeq: 0, events: [], stats() {}, waitFor: async () => ({}), vitals: () => ({ health: { value: 10, max: 50 }, vigor: { value: 20, max: 200 } }),
+    rest() { sent.push('rest'); }, stand() { stood++; }, ailments: () => [] };
+  const s = { need: () => c, client: c, pacer: { submit: async (_k, fn) => fn() } };
+  setTimeout(() => { off = true; }, 500);
+  const from = Date.now(); await restUntil(s, { health: 1, maxSeconds: 240, shouldCancel: () => off });
+  const took = Date.now() - from;
+  check('a called-off rest ends within about a second, on its feet', took < 1600 && sent.length === 1 && stood === 1, `${took} ms`);
+  const travel = readFileSync(fileURLToPath(new URL('./autopilot/travel.mjs', import.meta.url)), 'utf8');
+  const rests = travel.split('skills.restUntil(').slice(1).map(x => x.slice(0, 2600));
+  check('every rest on a journey can be called off', rests.length === 3 && rests.every(x => /shouldCancel: \(\) => .*movementWasCancelled/.test(x)));
+}
 console.log(`${passed} passed`);

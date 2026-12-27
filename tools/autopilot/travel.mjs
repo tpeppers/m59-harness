@@ -509,6 +509,7 @@ export class TravelPart {
     // well, and the harness already counts that separately for exactly this reason. What must not
     // happen is the stop DIVERTING the journey: the pause belongs to the hop boundary, the
     // objective is kept, and the crossing afterwards resumes the same line it was walking.
+    const holdGeneration = this.s.movementGeneration;
     const rest = await skills.restUntil(this.s, {
       health: this.policy.travelHoldTo ?? 1,
       // VIGOR COMES ALONG IF IT IS CLOSE — AND IS THE WHOLE REASON TO STOP IF IT IS GONE.
@@ -528,7 +529,9 @@ export class TravelPart {
              : (vigorPct(this.s.client?.vitals?.()) ?? 0) >= REST_VIGOR_WORTH_WAITING
                ? REST_VIGOR_CAP : 0,
       maxSeconds: Math.round(Math.min(90_000, budget - this.travelHeldMs) / 1000),
-      shouldCancel: this.oceanRangedRecoveryEnabled() ? () => !this.currentRecoveryWall() : null,
+      // A cancelled journey does not sit out its rest: a called bot came 40 to 90 s late (live, 2026-12-27).
+      shouldCancel: () => !!this.s.movementWasCancelled?.(holdGeneration) ||
+        this.oceanRangedRecoveryEnabled() && !this.currentRecoveryWall(),
     }).catch(e => ({ error: e.message }));
     const heldMs = Date.now() - t0;
     this.recordTravelShelterStop('hop_wall', { heldMs });
@@ -719,6 +722,7 @@ export class TravelPart {
     if (near?.length) return { rested: false, why: `${near.length} in reach — not a moment to sit` };
 
     this.doing = 'recovering';
+    const startGeneration = this.s.movementGeneration;
     this.note('resting before setting out', {
       health: `${hp.value}/${hp.max}`, vigor: v?.vigor?.value ?? null,
       want: Math.round(target * 100) + '%',
@@ -734,6 +738,8 @@ export class TravelPart {
     const rest = await skills.restUntil(this.s, {
       health: target, vigor: wantVigor,
       maxSeconds: Math.round((this.policy.travelStartBudgetMs ?? 240_000) / 1000),
+      // Up to four minutes on a stool, and it did not hear a cancel: the bot could not be called away.
+      shouldCancel: () => !!this.s.movementWasCancelled?.(startGeneration),
     }).catch(e => ({ error: e.message }));
     const after = this.s.client?.vitals?.();
     this.note('set out after resting', {
