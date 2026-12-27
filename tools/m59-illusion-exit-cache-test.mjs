@@ -48,6 +48,9 @@ try {
   const cave = map.rooms[2500], there = { ...self, row: 13, col: 15, x: 15 * 64 + 32, y: 13 * 64 + 32 };
   const before = new World({ selfId: there.id, self: there, rsc: new Map(), roomNameRsc: cave.nameRsc, roomRsc: cave.roomRsc, room: { id: 2500, flags: 0, objects: new Map([[there.id, there]]) } }, map);
   ok('a journey that would meet the wall a room on is told before it sets out', before.route(101).sealed === true && before.route(27).found, JSON.stringify(before.route(101).reason));
+  const nook = { ...self, row: 28, col: 18, x: 18 * 64 + 32, y: 28 * 64 + 32 };        // one square, no door at all: not the wall's doing
+  const boxed = new World({ ...client, self: nook, room: { ...client.room, objects: new Map([[1, nook]]) } }, map).route(587);
+  ok('a body in a collision pocket is not told it stands behind the wall', boxed.found === false && !boxed.sealed, JSON.stringify(boxed.reason));
   ok('the east half still leaves by the south', shutWorld.route(584).found && !shutWorld.route(584).sealed);
 
   console.log('\nopen, SAME square, same fine position, cache warm');

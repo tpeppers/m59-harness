@@ -2052,10 +2052,11 @@ export class World {
     // really goes on from the other half; a body on a safe wall in the right half has another trouble.
     if (!r.found && SPELL_WALLS.has(Number(room.num))) {
       let from = null; try { from = this.origin(); } catch { /* nobody can say which half */ }
-      const across = from ? [...new Set(exitsOf(room).map(e => Number(e.to)).filter(Number.isFinite))]
-        .filter(to => confirmedOneWay(this.map, room.num, from, to)) : [];
+      const doors = [...new Set(exitsOf(room).map(e => Number(e.to)).filter(Number.isFinite))];
+      const across = from ? doors.filter(to => confirmedOneWay(this.map, room.num, from, to)) : [];
       const onward = n => { const p = findPath(this.map, n, Number(toRoomNum)); return p.found && !p.hops.some(h => Number(h.to) === Number(room.num)); };
-      if (across.some(n => n === Number(toRoomNum) || onward(n)))
+      // Cut off from every door is a collision pocket, on either side: the pocket escape is the cure for that.
+      if (across.length < doors.length && across.some(n => n === Number(toRoomNum) || onward(n)))
         return { ...r, sealed: true, reason: `${SPELL_WALLS.get(Number(room.num)).why}; ${r.reason}` };      // first: readers cut long reasons
     }
     // The same wall on the way, some rooms on: no square of this room is any better when the bare map says no too.
