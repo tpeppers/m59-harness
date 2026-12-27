@@ -160,6 +160,14 @@ test('take all: two bots share the floor, and a stuck item is given up', async (
   assert.equal(w.state('a').recent[0].count + w.state('b').recent[0].count, 4);
 });
 
+test('take all: a bot whose mates got everything is done, not failed', async () => {
+  const w = setup(); w.bot('b', 40, 10); w.thing(1, 'herb', 11, 10, { can: ['get'] });
+  w.give(['a', 'b'], { kind: 'take_all', name: 'herb' });
+  await w.run(60, () => !w.state('a').order && !w.state('b').order);
+  const ends = ['a', 'b'].map(x => w.state(x).recent[0]); assert.deepEqual(ends.map(x => x.state), ['done', 'done'], JSON.stringify(ends));
+  assert.ok(ends.some(x => x.detail === 'the others got them all'));
+});
+
 test('take: a walk turned back once is tried again, and a hopeless one ends with its reason', async () => {
   const w = setup(); w.thing(1, 'mace', 14, 10, { can: ['get'] });
   // What the keeper's row says when its pick-up job ends empty-handed.
