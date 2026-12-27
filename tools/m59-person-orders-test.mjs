@@ -148,6 +148,23 @@ test('declined, cancelled, and cancelled by agent', async () => {
   assert.deepEqual(await w.book.cancel({ id: 'nobody' }), { cancelled: 0 });
 });
 
+test('a cancel right behind a submit waits for it, by id and by agent', async () => {
+  for (const by of ['id', 'agent']) {
+    const w = world(); w.write(); const o = w.order('move', MOVE), asked = w.book.submit(o, {});
+    const [view, gone] = await Promise.all([asked, w.book.cancel(by === 'id' ? { id: o.id } : { agent: 't1' })]);
+    assert.equal(view.id, o.id); assert.deepEqual(gone, { cancelled: 1 }); w.is(o.id, 'cancelled');
+    await w.run(3500); assert.equal(w.screen()?.orders.length ?? 0, 0);
+  }
+  const w = world(); assert.deepEqual(await w.book.cancel({ id: 'nobody' }), { cancelled: 0 });
+});
+
+test('an old click is refused, also one that waited its turn; a repeated request is still answered', async () => {
+  const w = world(), old = w.order('move', MOVE); await w.run(11_000);
+  await assert.rejects(w.book.submit(old, {}), { code: 'changed' }); assert.equal(w.book.state(old.id), null);
+  const fine = w.order('move', MOVE); await w.run(9_000); w.write(); await w.book.submit(fine, {});
+  await w.run(5_000); assert.equal((await w.book.submit(fine, {})).id, fine.id);
+});
+
 test('not shown in 30 s fails; out of time expires; each action has its own time', async () => {
   let w = world(), v = await w.submit('move', MOVE);
   await w.run(29500); w.is(v.id, 'asked'); await w.run(500); w.is(v.id, 'failed', 'not-shown');

@@ -341,6 +341,15 @@ test('orders reach the person who is playing, and only them', async () => {
   assert.deepEqual(events('action'), [], 'and no keeper was told to do anything');
 });
 
+test('order_agents: who may be asked, without touching anybody\'s picture', async () => {
+  flags({ observation: 'on', orders: true, order_agents: ['a2'] });
+  const off = await until(async () => { const r = await call('submit', await click('a1', 'move', { col: 30, row: 12 })); return r.body.code === 'off' && r; }, 7000, 'a1 is not asked');
+  assert.equal(off.status, 409); assert.ok(isLive((await read('a1')).looks.a1), 'and its picture stays live');
+  flags({ observation: 'on', orders: true });
+  await until(async () => { const r = await call('submit', await click('a1', 'move', { col: 30, row: 12 })); return r.status === 200; }, 7000, 'asked again');
+  assert.deepEqual((await call('cancel', { agent: 'a1' })).body, { cancelled: 1 });
+});
+
 test('a live handover while a person plays: the row stays, the order ends', async () => {
   const c = S.c, before = (await health()).pid, token = readFileSync(TOKEN_FILE, 'utf8').trim(), keeper = proxy.attached.get('a1').hello, sock = proxy.attached.get('a1').sock;
   const order = await click('a1', 'hold', { col: 10, row: 10, seconds: 60 }); assert.equal((await call('submit', order)).status, 200);

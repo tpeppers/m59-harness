@@ -21601,6 +21601,9 @@ function cleanRtsReadAgent(value) {
 // `trial`: only the characters in `agents`. No file: all off. A broken file changes nothing and is
 // logged. `self_forward: false` ignores the watcher's position, so the person's client file is used.
 // Orders need the observation, so `orders` does nothing while that is off.
+// `order_agents`, when present, is who may be ASKED; the live picture stays as `observation` says. So
+// orders can be tried on one character without taking the picture of the others away. Absent: as before,
+// everybody the observation covers.
 const POSSESSION_FILE = join(PLAN_DESK_DIR, `possession-${FLEET || 'default'}.json`);
 const POSSESSION_OFF = Object.freeze({ observation: 'off', agents: Object.freeze([]), self_forward: true, orders: false });
 const POSSESSION_FLAGS_MS = 5000;
@@ -21610,11 +21613,13 @@ let possessionNow = POSSESSION_OFF, possessionReadAt = 0, possessionTrouble = nu
 
 function parsePossessionFlags(text) {
   const v = JSON.parse(text.replace(/^\uFEFF/, ''));       // PowerShell writes a mark at the front
-  const { observation = 'off', agents = [], self_forward = true, orders = false } = v;
+  const { observation = 'off', agents = [], self_forward = true, orders = false, order_agents = null } = v;
   if (Array.isArray(v) || !['off', 'trial', 'on'].includes(observation)) throw Error('observation must be off, trial or on');
   if (!Array.isArray(agents) || agents.some(a => typeof a !== 'string')) throw Error('agents must be a list of names');
+  if (order_agents !== null && (!Array.isArray(order_agents) || order_agents.some(a => typeof a !== 'string'))) throw Error('order_agents must be a list of names');
   if (typeof self_forward !== 'boolean' || typeof orders !== 'boolean') throw Error('self_forward and orders must be true or false');
-  return Object.freeze({ observation, agents: Object.freeze([...agents]), self_forward, orders });
+  return Object.freeze({ observation, agents: Object.freeze([...agents]), self_forward, orders,
+    ...(order_agents ? { order_agents: Object.freeze([...order_agents]) } : {}) });
 }
 
 function possessionFlags() {
@@ -21749,7 +21754,9 @@ function writeOrdersToken() {
 // Applied by the broker that OWNS the fleet, never by a warm successor or a retired one.
 function applyPossession() {
   const f = possessionFlags(), wanted = f.orders && f.observation !== 'off';
-  personOrders.setEnabled(wanted && writeOrdersToken(), f.observation === 'on' ? null : f.agents);
+  const seen = f.observation === 'on' ? null : f.agents;
+  personOrders.setEnabled(wanted && writeOrdersToken(),
+    f.order_agents ? f.order_agents.filter(a => !seen || seen.includes(a)) : seen);
 }
 
 function startPossession() {

@@ -25,6 +25,8 @@ const ADMIT_FRESH_MS = 3000, SILENT_MS = 15_000, LINGER_MS = 3000;
 const LIMIT_MS = { move: 180_000, attack: 180_000, regroup: 180_000, exit: 300_000, route: 45 * 60_000, cast: 60_000 };
 const NOT_SHOWN_MS = 30_000, COMMANDER_GONE_MS = 60_000, COMMANDER_GRACE_MS = 30_000;
 const UPDATE_MS = 10_000, UPDATE_SQUARES = 5, RATE = 4, SOUND_MS = 5000;
+// A click older than this is refused: the commander gave up on it, or a stall held it back.
+export const CLICK_FRESH_MS = 10_000;
 const GONE_MS = 2000, STALL_MS = 5000, TAP_AGAIN_MS = 1500, DEATH_MS = 10_000, ROOM_KNOWN_MS = 3000;
 const CONTENTS_GRACE_MS = { attack: 15_000, cast: 3000 };
 const KEPT_ENDED = 200, KEPT_ENDED_MS = 10 * 60_000;
@@ -108,7 +110,7 @@ const playersHere = look => others(look).some(isPlayer);
 // ---------------------------------------------------------------- the book
 export class PersonOrders {
   #timer = null; #busy = null; #open = false; #enabled = false; #only = null; #ready = false; #now; #logged = new Map();
-  #slots = new Map(); #byId = new Map(); #asked = 0;
+  #slots = new Map(); #byId = new Map(); #asking = new Map(); #asked = 0;
 
   // dir: the client context folder (it holds guide/ and native/).
   // facts(agent) -> { holder, claimPid, account, character, server, look, health_pct, lease } or null
@@ -156,9 +158,14 @@ export class PersonOrders {
     if (order.action !== 'cast') safety = NO_SAFETY;
     else if (typeof safety?.harmful !== 'boolean' || typeof safety?.area !== 'boolean') refuse('no-safety', 'a cast needs its safety');
     const slot = this.#slot(b.agent);
-    // One at a time for each person, in the order they were clicked.
-    const mine = slot.lane.then(() => this.#admit(slot, order, safety));
-    slot.lane = mine.catch(() => {});
+    // One at a time for each person, in the order they were clicked. The age is asked when its turn
+    // comes, so a click that waited out a stall is as old as it is. C&C and the broker share a clock.
+    const mine = slot.lane.then(() => {
+      if (Math.abs(this.#now() - order.clicked_at) > CLICK_FRESH_MS) refuse('changed', 'that click is too old; click again');
+      return this.#admit(slot, order, safety);
+    });
+    this.#asking.set(order.id, slot);
+    slot.lane = mine.catch(() => {}).finally(() => { if (this.#asking.get(order.id) === slot) this.#asking.delete(order.id); });
     return mine;
   }
 
@@ -170,6 +177,16 @@ export class PersonOrders {
 
   async cancel({ id = null, agent = null } = {}) {
     this.#heard();
+    // BEHIND THE CLICK IT CANCELS. A submit reads files before its order exists, and a cancel that did
+    // not wait found nothing to cancel: the order then appeared after the commander had given up on it.
+    const slot = id !== null ? this.#slots.get(this.#byId.get(id)?.agent) ?? this.#asking.get(id) : this.#slots.get(agent);
+    if (!slot) return { cancelled: 0 };
+    const mine = slot.lane.then(() => this.#cancelNow(id, agent));
+    slot.lane = mine.catch(() => {});
+    return mine;
+  }
+
+  async #cancelNow(id, agent) {
     const o = id !== null ? this.#byId.get(id) : this.#slots.get(agent)?.order;
     // An id whose click was taken over by a newer one no longer speaks for the order.
     if (!o || o.done || (id !== null && o.id !== id)) return { cancelled: 0 };

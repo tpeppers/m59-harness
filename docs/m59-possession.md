@@ -45,6 +45,7 @@ A person on another computer: [`m59-friend-play.md`](m59-friend-play.md).
 | `observation: "trial"` | only the characters in `agents`, for orders as well |
 | `observation: "on"` | everybody; `agents` is ignored |
 | `orders: true` | orders to people. Needs the observation |
+| `order_agents: [...]` | who may be asked, when that is fewer than the observation covers. Absent: everybody it covers |
 | `self_forward: false` | do not use the copied moves, use the client's file |
 | a broken file | the last good values stay, and the broker log says so |
 

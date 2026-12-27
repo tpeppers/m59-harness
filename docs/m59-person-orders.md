@@ -105,6 +105,9 @@ header is refused.
 | 404 `unknown` | no such order (ended orders are kept for 10 minutes) or no such call |
 | 400, 405, 413, 415 `bad-request`; 401, 403 `forbidden` | the request itself is wrong |
 
+A click more than 10 s old when its turn comes is refused as `changed` (C&C and the broker share one clock).
+A cancel waits behind the submit it cancels, so an order cannot appear after its commander gave up on it.
+
 Sending the same order id again returns the order. It does not make a second one.
 
 In `/people`, `idle_s` is the seconds since the person last touched anything, `null` when not known. C&C adds
