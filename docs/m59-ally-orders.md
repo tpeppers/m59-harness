@@ -36,7 +36,7 @@ The same locks as `/v1/orders`: loopback, bearer, no browser `Origin`, exact key
 | `assist` | `leader`, optional `target_id`,`target_name` | never; follows, and fights what `/v1/ally/focus` names |
 | `attack` | `room`,`target_id`,`name` | when that creature is gone |
 | `attack_all` | `name` | when none of that name was seen for 5 s |
-| `take` | `room`,`target_id` | when it left the floor |
+| `take` | `room`,`target_id` | when it left the floor; three tries, then the reason (too heavy, cannot get to it) |
 | `take_all` | `name` | when none is left; several bots share the floor |
 | `cast` | `room`,`spell`, optional `target_id` | after the cast |
 | `rest` | - | never; stays sitting |

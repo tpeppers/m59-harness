@@ -161,6 +161,9 @@ export function rtsJobReport(job, now = Date.now()) {
         ? { failed: 'server outcome could not be verified; no success was claimed' }
       : job.result && job.result.arrived === false
         ? { failed: job.result.reason ?? job.result.note ?? 'did not arrive, and gave no reason' }
+      // Nothing in the pack is not a success, and the server's own words say why (too heavy, not yours).
+      : job.kind === 'context:take' && !job.result?.taken?.length
+        ? { failed: job.result?.refused?.[0]?.why ?? job.result?.reason ?? 'nothing was picked up' }
       : { ok: true }),
     ...commerceResult,
   };

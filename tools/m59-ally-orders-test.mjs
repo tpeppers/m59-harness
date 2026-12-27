@@ -37,7 +37,7 @@ class World {
         objects: [...this.objects, ...Object.values(this.bots).filter(x => x !== b).map(x => ({ id: x.id, name: x.name, col: x.col, row: x.row, room: x.room, is_player: true, can: [] }))]
           .filter(o => o.room === b.room).map(({ life, room, ...o }) => ({ ...o })) };
     }
-    return { looks, control, health: { pid: this.pid }, agents, fleet: { fleet: [...this.fleet, ...Object.values(this.bots).map(b => ({ agent: b.agent, character: b.name, room_num: b.room, ...(b.job ? { busy: b.job.kind } : {}), ...(b.failed ? { failed: b.failed } : {}) }))] } };
+    return { looks, control, health: { pid: this.pid }, agents, fleet: { fleet: [...this.fleet, ...Object.values(this.bots).map(b => ({ agent: b.agent, character: b.name, room_num: b.room, ...(b.job ? { busy: b.job.kind } : {}), ...(b.failed ? { failed: b.failed } : {}), ...(b.did ? { last_action: b.did } : {}) }))] } };
   }
   call(tool, a) {
     this.calls.push([tool, a]);
@@ -158,6 +158,19 @@ test('take all: two bots share the floor, and a stuck item is given up', async (
   await w.run(200, () => !w.state('a').order && !w.state('b').order);
   assert.deepEqual(w.objects.map(o => o.id), [9, 10]);
   assert.equal(w.state('a').recent[0].count + w.state('b').recent[0].count, 4);
+});
+
+test('take: a walk turned back once is tried again, and a hopeless one ends with its reason', async () => {
+  const w = setup(); w.thing(1, 'mace', 14, 10, { can: ['get'] });
+  // What the keeper's row says when its pick-up job ends empty-handed.
+  const turnBack = (times, why) => { const over = w.over.bind(w), step = w.step.bind(w); let left = times;
+    w.step = () => { const b = w.bots.a; if (b.job?.kind === 'take' && left > 0 && w.t - b.job.a.at0 > 500) { left--; const id = b.job.a.target; over(b); b.failed = why; b.did = `take ${id} in room ${b.room}`; } else if (b.job) { b.job.a.at0 ??= w.t; b.failed = null; } step(); }; };
+  turnBack(1, 'movement_deviation'); w.give(['a'], { kind: 'take', room: w.bots.a.room, target_id: 1 });
+  await w.run(40, () => !w.state('a').order);
+  assert.equal(w.state('a').recent[0].state, 'done', w.state('a').recent[0].detail); assert.equal(w.sent('take').length, 2);
+  w.thing(2, 'mace', 18, 10, { can: ['get'] }); turnBack(9, 'the mace is too heavy'); w.give(['a'], { kind: 'take', room: w.bots.a.room, target_id: 2 });
+  await w.run(60, () => !w.state('a').order);
+  assert.equal(w.state('a').recent[0].state, 'failed'); assert.match(w.state('a').recent[0].detail, /too heavy/); assert.equal(w.sent('take').length, 5);
 });
 
 test('follow: comes, keeps up, stands apart, and never on the leader', async () => {
