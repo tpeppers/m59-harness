@@ -452,9 +452,10 @@ when the window isn't focused or is minimized.
 | file | side | what |
 |---|---|---|
 | `Meridian59/module/merintr/planpane.c` | client | the tab, its forms (pickers, nested scripts), the typed commands, the local veto |
-| `Meridian59/module/merintr/planpane_test.cpp` | client | offline: protocol 1 and 2, rows, forms, ack, lock and its expiry |
+| `Meridian59/module/merintr/planpane_test.cpp` | client | offline: protocol 1, 2 and 3, allies, rows, forms, ack, lock and its expiry |
 | `tools/m59-plan-desk.mjs` | harness | the desk: file protocol, provider registry, at-most-once execution |
 | `tools/plans/{control,courier,fleetscripts}.mjs` | harness | the providers |
+| `tools/plans/allies.mjs`, `tools/m59-ally-desk.mjs` | harness | leading bots from the client: [`m59-ally-client.md`](m59-ally-client.md) |
 | `tools/m59-plan-kinds.mjs` | harness | what each FleetScript param becomes as a picker |
 | `tools/fleetscripts/buy.mjs`, `chain.mjs` | harness | the general buy errand and script chaining |
 | `tools/m59-proxy-gate.mjs` | harness | the gate rules (allowlist, lease) |
