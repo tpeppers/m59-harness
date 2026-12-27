@@ -41,6 +41,14 @@ try {
   ok('exits() from the stand square do not offer 2500', !tos(shutWorld.exits()).includes(2500),
      JSON.stringify(tos(shutWorld.exits())));
   ok('and route(2500) fails', shutWorld.route(2500).found === false);
+  ok('it is told as final, with the wall named', shutWorld.route(2500).sealed === true && /Dispel Illusions/.test(shutWorld.route(2500).reason));
+  const west = { ...self, row: 13, col: 11, x: 756, y: 877 };          // the pocket a journey circled in for 7 minutes
+  const pocket = new World({ ...client, self: west, room: { ...client.room, objects: new Map([[1, west]]) } }, map);
+  ok('and so is the way out of the west pocket', pocket.route(584).found === false && pocket.route(584).sealed === true, JSON.stringify(pocket.route(584).reason));
+  const cave = map.rooms[2500], there = { ...self, row: 13, col: 15, x: 15 * 64 + 32, y: 13 * 64 + 32 };
+  const before = new World({ selfId: there.id, self: there, rsc: new Map(), roomNameRsc: cave.nameRsc, roomRsc: cave.roomRsc, room: { id: 2500, flags: 0, objects: new Map([[there.id, there]]) } }, map);
+  ok('a journey that would meet the wall a room on is told before it sets out', before.route(101).sealed === true && before.route(27).found, JSON.stringify(before.route(101).reason));
+  ok('the east half still leaves by the south', shutWorld.route(584).found && !shutWorld.route(584).sealed);
 
   console.log('\nopen, SAME square, same fine position, cache warm');
   const applied = applyDoorState(map, 27, OPEN);

@@ -1594,6 +1594,8 @@ async function faceForSwing(session, c, target) {
   return !!c.self;
 }
 
+// The server's own line and nobody's chat: a speaker's name stands before what a player says.
+const safetyLine = text => { const m = /^(?:~.|[\s#])*your safety is now\s+(?:~.)*\s*(on|off)\b/i.exec(String(text ?? '')); return m ? m[1].toLowerCase() === 'on' : null; };
 class Session {
   constructor(name, { communicationStateFile = null, neverAttackOrdered = null } = {}) {
     this.name = name;
@@ -1786,6 +1788,25 @@ class Session {
         pacer.endAutoTrance('no trance started');
     }, this.tranceConfirmMs ?? TRANCE_CONFIRM_MS);
     t.unref?.();
+  }
+
+  // MERIDIAN'S SAFETY, AS THE SERVER LAST SAID IT. Our own flags carry it from the login; a change is
+  // told in words ("### Your safety is now OFF"). Null: nobody can say.
+  noteSafetyLine(ev, client = this.client) {
+    const on = safetyLine(ev?.text);
+    if (on !== null) this.safetySaid = { client, on };
+  }
+  safetyOn() {
+    const c = this.client;
+    if (this.safetySaid && this.safetySaid.client === c) return this.safetySaid.on;
+    return Number.isInteger(c?.self?.flags) ? !!(c.self.flags & OF.SAFETY) : null;
+  }
+  /** Set it, and wait for the server to say so. */
+  async setSafety(on, guard = null) {
+    const c = this.need(), since = c.evSeq;
+    await this.pacer.submit('safety', () => { guard?.('safety'); return c.safety(on === true); });
+    const { events } = await c.waitFor({ since, kinds: ['message'], timeoutMs: 3000, match: e => safetyLine(e.text) !== null });
+    return { requested: on === true, safety: this.safetyOn(), confirmed: events.length > 0 && this.safetyOn() === (on === true), server_said: events.map(e => String(e.text)) };
   }
 
   noteTranceLine(ev) {
@@ -2790,7 +2811,7 @@ class Session {
         try { this.sightings.event(ev, c); } catch { /* bookkeeping never costs an event */ }
       }
       if (ev.kind === 'ability') this.noteAdvancement(ev);
-      if (ev.kind === 'message' && ev.text) { this.noteBanker(ev); this.noteCombatLine(ev); this.noteLoyalty(ev); this.noteEnchantLapse(ev); this.noteUncursed(ev); this.noteReagentRefusal(ev); this.noteTranceLine(ev); }
+      if (ev.kind === 'message' && ev.text) { this.noteBanker(ev); this.noteCombatLine(ev); this.noteLoyalty(ev); this.noteEnchantLapse(ev); this.noteUncursed(ev); this.noteReagentRefusal(ev); this.noteTranceLine(ev); this.noteSafetyLine(ev, c); }
       // CHANGING ROOM BREAKS A TRANCE (player.kod:1457), so an automatic hold has nothing left to protect.
       if (ev.kind === 'room-entered') {
         this.pacer?.endAutoTrance?.('changed room');
@@ -6244,6 +6265,10 @@ class Session {
     // loop below reports one stable terminal result instead of walking the same boundary
     // again. Nothing here is persisted beyond this journey.
     const exhaustedHops = new Map();
+    // Hops walked to where the plan wanted, by `from>to`. The planner may answer a spent door with "out
+    // to the neighbour and in again", or a landing that cannot go on with "back the way you came", and it
+    // answers so every time: 2500 <-> 27 and 2501 <-> 2502 were walked until maxHops (lab, 2026-12-27).
+    const walkedHops = new Map(); let plannedHop = null;
     const bridgeCrossings = new Map();   // room -> out-and-back bridges crossed this journey
     let retriedDirectBodyBlock = false;
     // ONE DOOR PER JOURNEY. A room that needs its door opened needs it once; a second attempt
@@ -6670,6 +6695,8 @@ class Session {
         }
         const exhausted = exhaustedRouteResult(here);
         if (exhausted) return exhausted;
+        // Behind a wall only a spell opens (SPELL_WALLS) there is no pocket to walk out of: say so now.
+        if (route.sealed) return arrivedIfHere({ arrived: false, log, reason: route.reason });
         // SAFE-WALL POCKET ESCAPE, FOR THE FIRST HOP. A character parked on a safe wall is
         // standing in one of the 17,402 collision pockets the router cannot plan out of to its
         // own room's exits — a safe wall IS the coarse grid and the BSP disagreeing (see the
@@ -6736,6 +6763,18 @@ class Session {
       // caller can act on.
       const nextHopKey = `${here.num}>${nextHop.to}`;
       if (exhaustedHops.has(nextHopKey)) return exhaustedRouteResult(here, nextHopKey);
+      if (plannedHop && Number(here.num) === plannedHop.to) walkedHops.set(plannedHop.key, (walkedHops.get(plannedHop.key) ?? 0) + 1);
+      plannedHop = null;
+      // There and back twice settles it for this journey. Only hops that landed where they were aimed are
+      // counted, so a body that drifts over a neighbour's boundary bars nothing (see above).
+      if (walkedHops.get(nextHopKey) >= 2 && walkedHops.get(`${nextHop.to}>${here.num}`) >= 2) {
+        const why = `walked to ${nextHop.to_name ?? `room ${nextHop.to}`} and straight back twice; there is no way on from there`;
+        exhaustedHops.set(nextHopKey, { from: here.num, to: Number(nextHop.to), to_name: nextHop.to_name, reason: why,
+          outcome: 'there_and_back', attempts: 2, refusals: [], skipped: [] });
+        log.push({ there_and_back: nextHopKey, reason: why });
+        continue;
+      }
+      plannedHop = { key: nextHopKey, to: Number(nextHop.to) };
 
       // A HOP WITH A CHECKED PROCEDURE OF ITS OWN (m59-crossing-overrides.mjs). An `entry` crosses
       // the boundary itself; an `outlet` stages the body where the ordinary exit walk below works.

@@ -1115,6 +1115,9 @@ export const NO_THROUGH_ROAD = new Map([
         'doors that open for members (guildh7.kod); 537 > 706 > 535 lands back in 537'],
 ]);
 
+// ONE ROOM IN TWO HALVES, until a spell joins them for half a minute. `alone` is the neighbour on the small side.
+export const SPELL_WALLS = new Map([[27, { alone: 2500, why: 'an illusion wall closes room 27 between its west door and the rest; Dispel Illusions opens it for 30 seconds' }]]);
+
 // ROOMS THAT KILL BY A RULE, NOT BY A FIGHT — AND THE BLOCK ON THEM IS NOT NEGOTIABLE.
 //
 // `AVOID_IN_TRANSIT` is a PREFERENCE: findPath tries to route around its listed rooms and,
@@ -1745,7 +1748,8 @@ function _findPathImpl(map, fromNum, toNum,
           return { found: false, hops: [], one_way_drops: [...barred],
                    reason: `no route from ${fromNum} to ${toNum} that does not climb a one-way ` +
                            `drop (${[...barred].join(', ')}); a way up would be a declared jump ` +
-                           'in substrate/m59-falljumps.json' };
+                           'in substrate/m59-falljumps.json' +
+                           [...SPELL_WALLS].filter(([n]) => [...barred].some(b => b.split('>')[1] === String(n))).map(([, w]) => `; ${w.why}`).join('') };
         }
         // Fewest refusals first (see _fewerRelaxations); the drop check below then runs on the
         // route actually chosen, so a confirmed drop is barred whichever pass found it.

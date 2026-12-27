@@ -18,7 +18,7 @@
 //   - the pit complex is avoided in transit, so 2500 / 2509 -> 2111 goes by the Hollows.
 import { loadMap, movementMapFile, findPath, AVOID_IN_TRANSIT } from './m59-map.mjs';
 import { World, confirmedOneWay } from './m59-world.mjs';
-import { attachStepMasks, activeRoutes } from './m59-routes.mjs';
+import { attachStepMasks, activeRoutes, applyDoorState } from './m59-routes.mjs';
 
 let failed = 0;
 const ok = (cond, what) => { console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${what}`); if (!cond) failed++; };
@@ -45,6 +45,18 @@ ok(!!confirmedOneWay(map, 2510, ins(2510, 2504), 2506),
    '2510 entered from 2504 cannot walk to its door to the lair either');
 ok(confirmedOneWay(map, 2509, ins(2509, 2506), 2500) === null,
    'the other way down the same ledge is walkable, so it is not refused');
+
+console.log('\nconfirmedOneWay: the illusion wall of the Icky Cave, asked of the floor as it stands');
+const open27 = new Map([1, 2, 3, 4, 5].map(id => [id, { height: 24 }]));
+ok(/Dispel Illusions/.test(confirmedOneWay(map, 27, ins(27, 2500), 587)) && /Dispel/.test(confirmedOneWay(map, 27, ins(27, 587), 2500)), 'shut, neither side of 27 walks to the other');
+ok(/Dispel/.test(confirmedOneWay(map, 27, { row: 13, col: 11 }, 5)), 'and a body in the pocket does not walk to the lake');
+ok(confirmedOneWay(map, 27, ins(27, 587), 5) === null && confirmedOneWay(map, 27, ins(27, 5), 587) === null, 'the doors on one side of it still join');
+applyDoorState(map, 27, open27);
+ok(confirmedOneWay(map, 27, ins(27, 2500), 587) === null, 'dispelled, it is no wall');
+applyDoorState(map, 27, new Map());
+const caves = findPath(map, 2500, 101, live);
+ok(!caves.found || !crosses(caves, 27, 587), `2500 -> 101 is not planned through the shut wall (${caves.found ? rooms(caves).join(' ') : caves.reason})`);
+ok(findPath(map, 27, 584, { ...live, availableFirstHops: new Set([587, 5]) }).found, 'from the east side of 27 the way out is planned as before');
 
 console.log('\nconfirmedOneWay: what it must NOT call one-way');
 ok(confirmedOneWay(map, 2502, ins(2502, 2501), 2503) === null,

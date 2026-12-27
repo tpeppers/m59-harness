@@ -167,8 +167,8 @@ ok('and it is a whole method', travelSrc.trim().endsWith('}'));
 // real regex, not a stub, because what it matches IS the behaviour under test.
 const BARRED_ON_ENTRY = /guardian angel holds you back/i;
 let wallCandidate = null;
-const travel = new Function('orderExits', 'BARRED_ON_ENTRY', 'readHealth', 'nearestSafeSpot',
-  `return ({ ${travelSrc} }).travel`)((c) => c, BARRED_ON_ENTRY, readHealth, () => wallCandidate);
+const travel = new Function('orderExits', 'BARRED_ON_ENTRY', 'readHealth', 'nearestSafeSpot', 'doorsLandingNear',
+  `return ({ ${travelSrc} }).travel`)((c) => c, BARRED_ON_ENTRY, readHealth, () => wallCandidate, () => null);
 
 
 // ---------------------------------------------------------------------------
@@ -568,6 +568,21 @@ for (const strict of [false, true]) {
   const result = await travel.call(s, 101);
   ok(`opening a shut door retries the exhausted exit (${strict ? 'strict' : 'relaxed'} route)`,
     result.arrived === true && presses === 1 && failures === 1);
+}
+{
+  // OUT TO THE NEIGHBOUR AND IN AGAIN. With 2>3 spent the planner offers 2>1>2>3, and offered it on every
+  // return: 2500 <-> 27 about thirty times, lab 2026-12-27. Twice there and back is the end of it.
+  const s = fakeSession({ rooms: [1, 2, 3, 4], detour: 1 }); s.at = 1;
+  let crossings = 0;
+  s.world.exits = () => [1, 2, 3, 4].map(to => ({ to, kind: 'edge', stand_on: { col: 1, row: 1 } }));
+  s.leaveViaAny = async candidates => {
+    const to = Number(candidates[0].to);
+    if (to === 3) return { left: false, outcome: 'exit_candidates_exhausted', attempts: 1, tried: [], skipped: [], reason: 'refused' };
+    crossings++; s.at = to - 1; return { left: true, used_exit: { stand_on: { col: 1, row: 1 } } };
+  };
+  const r = await travel.call(s, 4, {});
+  ok('out to the neighbour and back is walked twice and not for ever', r.arrived === false && crossings === 4, JSON.stringify({ crossings, reason: r.reason }));
+  ok('and the journey says which doorway it gave up', r.blocked_hops?.includes('2>1') && (r.log ?? []).some(e => e.there_and_back === '2>1'), JSON.stringify(r.blocked_hops));
 }
 {
   // Every attempt on the 2 -> 3 doorway reports the walk never got there.

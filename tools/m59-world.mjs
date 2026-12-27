@@ -25,7 +25,7 @@
 import { sharedRoomGeometry, roomHasDeclaredFallJump, protocolToClient } from './m59-roo.mjs';
 import { finePath, fineReachableSquares, pointOfSquare, boundsAround, CLIENT_PER_SQUARE } from './m59-finepath.mjs';
 import { exitsOf, findPath, inferredExits, codeExits, edgeExitsOf, edgeCandidatesOf, LEAVE,
-         AVOID_IN_TRANSIT, selectedEdgeAt, routingRevision } from './m59-map.mjs';
+         AVOID_IN_TRANSIT, SPELL_WALLS, selectedEdgeAt, routingRevision } from './m59-map.mjs';
 import { inRegion, describeWhen } from './m59-codeexits.mjs';
 import { affordances, OF, isTeleporter, KOD_FINENESS } from './m59-parse.mjs';
 import { isTerminalMovementReason } from './m59-movement.mjs';
@@ -370,12 +370,27 @@ function fineSealed(geo, num, st, door, budget) {
   return true;
 }
 
+// A WALL THE KOD PUTS THERE, AND A SPELL TAKES AWAY. Room 27's stairs are hidden (cave2.kod: sectors 1-5 stand
+// raised, and drop for 30 s after Dispel Illusions), so its west door to 2500 and the rest of the room do not
+// join. That is the server's fact, not a doubt of the model, yet a moving floor answered null below, the
+// permissive pass planned through it, and a journey from the orc caves walked round the pocket at r13c9..r23c10
+// for minutes (ally orders, 2026-12-27). Asked of the floor as it stands NOW: open, it is no wall. (SPELL_WALLS, m59-map.mjs.)
+
 export function confirmedOneWay(map, roomNum, from, goingTo, { budget = null } = {}) {
   const num = Number(roomNum), dest = Number(goingTo);
   const room = map?.rooms?.[num] ?? map?.rooms?.[String(num)];
   const starts = [].concat(from ?? []).map(q => ({ row: Number(q?.row), col: Number(q?.col) }))
     .filter(q => Number.isFinite(q.row) && Number.isFinite(q.col));
   if (!room || !starts.length || !Number.isFinite(dest)) return null;
+  const wall = SPELL_WALLS.get(num)?.why;
+  if (wall) {
+    const door = (activeRoutes()?.rooms?.[num]?.anchors ?? []).filter(a => Number(a.to) === dest);
+    const shut = door.length > 0 && starts.every(st => {
+      const reach = reachableFrom(map, num, st.row, st.col);
+      return reach && !door.some(a => reach.has(`${Number(a.row)},${Number(a.col)}`));
+    });
+    return shut ? wall : null;
+  }
   if (roomHasDeclaredFallJump(num) || sameRoomDoors(room).length || isMutableGeometry(num)
       || roomHasCeilingDoors(num) || doorStates()[num] != null) return null;
   // A trigger is a region, not a door; codeExitTransit already answers for it.
@@ -2032,7 +2047,22 @@ export class World {
                          crossCost: this.crossCost(),
                          allowHazardDestination: !!allowHazard,
                          availableFirstHops });
-    if (!r.found) return oneWayFirstHops.length ? { ...r, one_way_first_hops: oneWayFirstHops } : r;
+    // Standing in one half of a room that a wall of the kod closes: say that, not "the graph".
+    // `sealed` tells the traveller that no other square of this half will do better. Said only when the way
+    // really goes on from the other half; a body on a safe wall in the right half has another trouble.
+    if (!r.found && SPELL_WALLS.has(Number(room.num))) {
+      let from = null; try { from = this.origin(); } catch { /* nobody can say which half */ }
+      const across = from ? [...new Set(exitsOf(room).map(e => Number(e.to)).filter(Number.isFinite))]
+        .filter(to => confirmedOneWay(this.map, room.num, from, to)) : [];
+      const onward = n => { const p = findPath(this.map, n, Number(toRoomNum)); return p.found && !p.hops.some(h => Number(h.to) === Number(room.num)); };
+      if (across.some(n => n === Number(toRoomNum) || onward(n)))
+        return { ...r, sealed: true, reason: `${SPELL_WALLS.get(Number(room.num)).why}; ${r.reason}` };      // first: readers cut long reasons
+    }
+    // The same wall on the way, some rooms on: no square of this room is any better when the bare map says no too.
+    const wall = r.found ? null : [...SPELL_WALLS.values()].find(w => String(r.reason).includes(w.why));
+    if (wall && !findPath(this.map, room.num, toRoomNum, { transitOk: this.transitOk(), transitRefused: this.transitRefused(), allowHazardDestination: true }).found)
+      return { ...r, sealed: true, reason: `${wall.why}; ${r.reason}` };
+    if (!r.found) return oneWayFirstHops.length ? { ...r, one_way_first_hops: oneWayFirstHops, reason: `${r.reason}; ${oneWayFirstHops.map(h => h.why).join('; ')}` } : r;
     return {
       found: true,
       hops: r.hops.map(h => ({
