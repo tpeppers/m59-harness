@@ -30,13 +30,13 @@
 // THE FILES (under --dir, the same M59_CLIENT_CONTEXT_DIR the DUM pane uses; separate
 // names, because the DUM parser rejects any line it does not know):
 //   plan/in/<pid>.tsv    client -> desk, rewritten every second
-//     M59PLANREQ <1|2> <at> <pid> <server%> <account%> <character%> <player_id> <visible 0|1>
+//     M59PLANREQ <1|2|3> <at> <pid> <server%> <account%> <character%> <player_id> <visible 0|1>
 //     I <id> <name%> <amount>              inventory, as the client holds it
 //     W <id> <name%>                       other players in the client's room (names only the client can resolve)
 //     R <seq> <entry id> <args%>           requests not yet acknowledged (args: k=v&k=v)
 //     END
 //   plan/out/<pid>.tsv   desk -> client, in the protocol the client's request named
-//     M59PLAN <1|2> <at> <pid> <ack> <control: none|keeper|other> <status%>
+//     M59PLAN <1|2|3> <at> <pid> <ack> <control: none|keeper|other> <status%>
 //     E <id> <group%> <icon%> <title%> <flags: r running, d disabled, c settings> <describe%>
 //     A <entry> <arg> <type> <title%> <default%>                [2: + <help%>]
 //     O <entry> <arg> <value%> <label%>                         [2: + <when%>]
@@ -53,6 +53,20 @@
 // and sixteen arguments a row instead of six. A protocol-1 client (every client built before it)
 // is still answered in protocol 1: those types go to it as plain text, and it gets six arguments.
 // Its parser rejects the whole reply on any row it does not know, so nothing new is sent to it.
+//
+// PROTOCOL 3 (leading bots, 2026-12-26) is protocol 2 with the rows below and no cap of 256 entries.
+// A desk from before it does not answer a "3", and the client then asks in 2.
+//   client -> desk
+//     P <room resource> <room security> <col> <row>      where the person stands
+//     T <id> <name%>                                     their own target
+//     G <group%> <name%,name%...>                        their saved name groups
+//   desk -> client
+//     B <agent> <name%> <driver: bot|person|offline> <room%> <here 0|1> <led 0|1> <object id>
+//       <health> <max> <mana> <max> <vigor> <max> <order%> <alert%>      one ally; "-" is not known
+//     X <agent> <spell%> <targets>                       a spell that ally knows
+//     U <entry> <arg> <entry> <arg>                      the first one has the options of the second,
+//                                                        sent earlier (1.8 MB a reply without this)
+//     S <seq> <ok 0|1> <text%>                           how an order went on, told after its answer
 //
 // A request is executed AT MOST ONCE: its sequence must exceed every sequence already
 // acknowledged for that client pid, and the ack is written before the next tick reads.
@@ -81,14 +95,15 @@ export function parsePlanRequest(text, now = Date.now()) {
   const rows = text.trimEnd().split('\n').map(l => l.split('\t'));
   const h = rows.shift();
   if (rows.pop()?.join('\t') !== 'END') return null;
-  if (h.length !== 9 || h[0] !== 'M59PLANREQ' || !['1', '2'].includes(h[1])) return null;
+  if (h.length !== 9 || h[0] !== 'M59PLANREQ' || !['1', '2', '3'].includes(h[1])) return null;
   const at = num(h[2]);
   if (!(at <= now + 1000 && now - at <= FRESH_MS)) return null;
   const r = { version: Number(h[1]), at, pid: num(h[3]), server: dec(h[4])?.toLowerCase(), account: dec(h[5])?.toLowerCase(),
-              character: dec(h[6]), player_id: num(h[7]), visible: h[8] === '1', inventory: [], room: [], requests: [], capabilities: {} };
+              character: dec(h[6]), player_id: num(h[7]), visible: h[8] === '1', inventory: [], room: [], requests: [], capabilities: {},
+              place: null, target: null, groups: [] };
   if (!(r.pid > 0) || !r.account || r.character == null) return null;
   for (const f of rows) {
-    if (f[0] === 'C' && f.length === 3 && r.version === 2 && f[1] === 'logs' && f[2] === '1') {
+    if (f[0] === 'C' && f.length === 3 && r.version >= 2 && f[1] === 'logs' && f[2] === '1') {
       r.capabilities.logs = true;
     } else if (f[0] === 'I' && f.length === 4) {
       const name = dec(f[2]); if (name == null || r.inventory.length >= 512) return null;
@@ -96,6 +111,17 @@ export function parsePlanRequest(text, now = Date.now()) {
     } else if (f[0] === 'W' && f.length === 3) {
       const name = dec(f[2]); if (name == null || r.room.length >= 128) return null;
       r.room.push({ id: num(f[1]), name });
+    } else if (f[0] === 'P' && f.length === 5 && r.version >= 3) {
+      const [resource, security, col, row] = f.slice(1).map(num);
+      if (![resource, security, col, row].every(Number.isFinite)) return null;
+      r.place = { resource, security, col, row };
+    } else if (f[0] === 'T' && f.length === 3 && r.version >= 3) {
+      const name = dec(f[2]); if (!name || !(num(f[1]) > 0)) return null;
+      r.target = { id: num(f[1]), name };
+    } else if (f[0] === 'G' && f.length === 3 && r.version >= 3) {
+      const name = dec(f[1]), members = f[2].split(',').map(dec).filter(Boolean);
+      if (!name || r.groups.length >= 64) return null;
+      r.groups.push({ name, members });
     } else if (f[0] === 'R' && f.length === 4) {
       const seq = num(f[1]), args = dec(f[3]);
       if (!(seq > 0) || !idOk(f[2]) || args == null || r.requests.length >= 16) return null;
@@ -126,7 +152,7 @@ export function whenHolds(when, args) {
 }
 
 // ------------------------------------------------------------------ the desk's file
-export const MAX_ARGS = 6, MAX_ARGS_V2 = 16, MAX_OPTIONS = 600, MAX_OPTIONS_V2 = 4000;
+export const MAX_ARGS = 6, MAX_ARGS_V2 = 16, MAX_OPTIONS = 600, MAX_OPTIONS_V2 = 4000, MAX_ENTRIES_V3 = 4096;
 const V1_TYPES = ['choice', 'count', 'text', 'boolean'];
 export const ARG_TYPES = [...V1_TYPES, 'agents', 'number', 'combo', 'task'];
 
@@ -141,10 +167,12 @@ export function downgradeArg(a) {
   return { ...a, type: 'text', title: `${a.title ?? a.id}${hint}`, options: [], bounds: [] };
 }
 
-export function renderPlanView({ version = 1, pid, ack, control = 'none', status = '', entries = [], messages = [], logs = [] }, now = Date.now()) {
-  const v2 = version >= 2;
-  const L = [['M59PLAN', v2 ? 2 : 1, now, pid, ack, control, enc(status)].join('\t')];
-  for (const e of entries.slice(0, 256)) {
+export function renderPlanView({ version = 1, pid, ack, control = 'none', status = '', entries = [], messages = [], logs = [],
+  allies = [], notices = [] }, now = Date.now()) {
+  const v2 = version >= 2, v3 = version >= 3;
+  const L = [['M59PLAN', v3 ? 3 : v2 ? 2 : 1, now, pid, ack, control, enc(status)].join('\t')];
+  const listed = new Map();      // an option list -> where it was first sent
+  for (const e of entries.slice(0, v3 ? MAX_ENTRIES_V3 : 256)) {
     if (!idOk(e.id)) continue;
     const flags = (e.running ? 'r' : '') + (e.disabled ? 'd' : '') + (e.configure ? 'c' : '');
     L.push(['E', e.id, enc(e.group ?? ''), enc(e.icon ?? ''), enc(e.title), flags || '-', enc(e.describe ?? '')].join('\t'));
@@ -156,8 +184,11 @@ export function renderPlanView({ version = 1, pid, ack, control = 'none', status
       .map(a => v2 ? a : downgradeArg(a));
     for (const a of args.slice(0, v2 ? MAX_ARGS_V2 : MAX_ARGS)) {
       L.push(['A', e.id, a.id, a.type, enc(a.title ?? a.id), enc(a.default ?? ''), ...(v2 ? [enc(a.help ?? '')] : [])].join('\t'));
-      for (const o of (a.options ?? []).slice(0, v2 ? MAX_OPTIONS_V2 : MAX_OPTIONS))
-        L.push(['O', e.id, a.id, enc(o.value), enc(o.label ?? o.value), ...(v2 ? [enc(o.when ?? '')] : [])].join('\t'));
+      const options = (a.options ?? []).slice(0, v2 ? MAX_OPTIONS_V2 : MAX_OPTIONS)
+        .map(o => [enc(o.value), enc(o.label ?? o.value), ...(v2 ? [enc(o.when ?? '')] : [])].join('\t'));
+      const same = v3 && options.length > 1 ? options.join('\n') : null;
+      if (same && listed.has(same)) L.push(['U', e.id, a.id, ...listed.get(same)].join('\t'));
+      else { if (same) listed.set(same, [e.id, a.id]); for (const o of options) L.push(['O', e.id, a.id, o].join('\t')); }
       if (v2 && a.type === 'number') for (const b of (a.bounds ?? []).slice(0, 64)) {
         if (!Number.isFinite(b.min) || !Number.isFinite(b.max) || b.max < b.min) continue;
         L.push(['N', e.id, a.id, Math.trunc(b.min), Math.trunc(b.max), enc(b.when ?? '')].join('\t'));
@@ -173,6 +204,14 @@ export function renderPlanView({ version = 1, pid, ack, control = 'none', status
       lines.push(line); bytes += line.length;
     }
     L.push(...lines.reverse());
+  }
+  if (v3) {
+    const n = v => Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : '-', pair = v => [n(v?.value), n(v?.max)];
+    for (const a of allies.slice(0, 64)) {
+      L.push(['B', a.agent, enc(a.name), a.driver, enc(a.room), a.here ? 1 : 0, a.led ? 1 : 0, n(a.object_id), ...pair(a.health), ...pair(a.mana), ...pair(a.vigor), enc(a.order), enc(a.alert)].join('\t'));
+      for (const s of a.spells.slice(0, 128)) L.push(['X', a.agent, enc(s.name), n(s.targets)].join('\t'));
+    }
+    for (const s of notices.slice(-12)) L.push(['S', s.seq, s.ok ? 1 : 0, enc(s.text)].join('\t'));
   }
   L.push('END');
   return L.join('\n') + '\n';
@@ -432,7 +471,8 @@ export async function createDesk({ fleet, dir, substrate, providerDirs, log = co
       const status = me ? `${me.agent} (${req.character}) on fleet ${fleet || '(unnamed)'}${kills}` :
         `account ${req.account} is not in fleet ${fleet || '(unnamed)'}'s roster — fleet plans need a fleet character`;
       writeAtomic(join(dir, 'plan', 'out', f), renderPlanView({ version: req.version, pid: req.pid, ack: st.ack, control, status,
-        entries: after.entries, messages: st.messages, logs: req.capabilities.logs ? st.logs ?? [] : [] }, Date.now()));
+        entries: after.entries, messages: st.messages, logs: req.capabilities.logs ? st.logs ?? [] : [],
+        allies: st.allies, notices: st.notices }, Date.now()));
       state.set(req.pid, st); served++;
     }
     // WHO IS AT A KEYBOARD, AND WITH WHOM. The broker has no room for a piloted character (its

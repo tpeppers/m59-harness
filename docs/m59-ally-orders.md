@@ -9,6 +9,7 @@ one sentence into those steps, one at a time, and keeps a state a game client ca
 | `tools/m59-ally-orders.mjs` | the orders, their states and the roster. No sockets, no timers |
 | `tools/m59-rts-gateway.mjs` | `POST /v1/ally/orders`, `POST /v1/ally/focus`, `GET /v1/allies` |
 | `tools/m59-tactical-job.mjs` | `travel`: a journey to another room under the commander's lease |
+| `tools/m59-ally-desk.mjs` | the same orders for a person in the game client: [`m59-ally-client.md`](m59-ally-client.md) |
 
 **It has no authority of its own.** Every step is an ordinary broker call with the lease the client
 acquired (`/v1/commander/acquire`, and heartbeat it). The broker and the bot's keeper recheck it before
@@ -36,7 +37,7 @@ The same locks as `/v1/orders`: loopback, bearer, no browser `Origin`, exact key
 | `assist` | `leader`, optional `target_id`,`target_name` | never; follows, and fights what `/v1/ally/focus` names |
 | `attack` | `room`,`target_id`,`name` | when that creature is gone |
 | `attack_all` | `name` | when none of that name was seen for 5 s |
-| `take` | `room`,`target_id` | when it left the floor |
+| `take` | `room`,`target_id` | when it left the floor; three tries, then the reason (too heavy, cannot get to it) |
 | `take_all` | `name` | when none is left; several bots share the floor |
 | `cast` | `room`,`spell`, optional `target_id` | after the cast |
 | `rest` | - | never; stays sitting |
