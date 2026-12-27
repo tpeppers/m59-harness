@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { withPacketScope, bindPacketScope } from './m59-packet-scope.mjs';
 import { startTacticalJob, tacticalJobStatus, selectTacticalExit, checkTacticalBinding,
   tacticalExitDescriptor } from './m59-tactical-job.mjs';
-import { OF } from './m59-parse.mjs';
+import { OF, blocksMovement } from './m59-parse.mjs';
 
 let held = true, sent = [];
 let queued;
@@ -150,4 +150,27 @@ assert.throws(() => selectTacticalExit([exit, exit], target, 7), /ambiguous/);
 assert.throws(() => selectTacticalExit([exit], { ...target, col: 61 }, 7), /changed/);
 assert.throws(() => selectTacticalExit([exit], target, 7, [7]), /confinement/);
 assert.equal(selectTacticalExit([exit], target, 8), exit, 'same-room go uses position confirmation');
+// Scenery on the nearest square beside the target: never aimed at, and a side that turns out blocked is left for another.
+for (const [refuse, state, error] of [[['8,7'], 'completed'], [['8,7', '7,8', '9,7', '7,9', '8,9'], 'failed', /object_blocked/], [null, 'failed', /cancelled by its commander/]]) {
+  sent = [];
+  const { s, c, args } = fixture(), walks = [];
+  Object.assign(c.self, { col: 4, row: 4 });
+  Object.assign(c.room.objects.get(202), { col: 8, row: 8 });
+  c.room.objects.set(300, { id: 300, flags: 1, col: 7, row: 7 });          // a fountain: MOVEON_NO, nothing to fight
+  assert.equal(blocksMovement(1), true);
+  s.world.approachSquare = () => ({ col: 7, row: 7 });
+  s.world.geometry = { walkable: () => true, path: (r, k, row, col, { avoid }) => {
+    assert(avoid.has('7,7')); return { found: true, steps: Array(Math.max(Math.abs(row - r), Math.abs(col - k)) + (col > 7 ? 1 : 0)) }; } };
+  s.walkTo = async (col, row, { avoidSquares }) => {
+    walks.push(`${row},${col}`); assert.deepEqual([...avoidSquares], ['7,7']);
+    if (!refuse) return { arrived: false, reason: 'cancelled by its commander' };
+    if (refuse.includes(`${row},${col}`)) return { arrived: false, reason: 'object_blocked' };
+    Object.assign(c.self, { col, row }); return { arrived: true };
+  };
+  startTacticalJob(s, { policy: {} }, args, () => {});
+  await s.job.promise;
+  assert(!walks.includes('7,7'), 'the fountain is no place to stand'); assert.equal(new Set(walks).size, walks.length, 'no side twice');
+  if (state === 'completed') { assert.equal(s.job.error, undefined); assert.equal(walks.length, 2); assert(sent.includes(202)); }
+  else { assert.match(s.job.error, error); assert(!sent.includes(202)); assert(walks.length <= 4); if (!refuse) assert.equal(walks.length, 1); }
+}
 console.log('PASS tactical jobs: exact selected exit, PvE attack, queue guards, health/cancel/identity races and correlated status');

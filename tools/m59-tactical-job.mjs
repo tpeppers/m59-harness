@@ -3,12 +3,41 @@
 // mover packets retain that guard through Pacer, including door stand/go helpers.
 import { withPacketScope } from './m59-packet-scope.mjs';
 import { setIntentTarget } from './m59-intent-observations.mjs';
-import { OF } from './m59-parse.mjs';
+import { OF, blocksMovement } from './m59-parse.mjs';
 import { rtsJobReport } from './m59-rts-safety.mjs';
 import { attackRefusal } from './m59-plain-words.mjs';
 
 const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 const requireThat = (test, message) => { if (!test) throw new Error(`tactical: ${message}`); };
+
+// Something stood there, as against an order that was cancelled or refused.
+const IN_THE_WAY = /blocked|ran out of steps|no progress|in the way/i;
+const APPROACHES = 4;
+
+/** The square beside a target to walk to next: none that was tried or that something stands on. The room's
+ *  own answer comes first; it knows walls and not bodies, so it can name the very square of a fountain. */
+export function nextApproach(session, target, tried) {
+  const c = session.client, world = session.world, geo = world.geometry, me = c.self;
+  const bodies = new Set(), scenery = new Set();
+  for (const o of c.room.objects.values()) {
+    if (o.id === c.selfId || o.id === target.id || !blocksMovement(o.flags ?? 0)) continue;
+    bodies.add(`${o.row},${o.col}`);
+    if (!(o.flags & (OF.PLAYER | OF.ATTACKABLE))) scenery.add(`${o.row},${o.col}`);
+  }
+  scenery.delete(`${me.row},${me.col}`);
+  const free = s => s && Number.isFinite(s.col) && Number.isFinite(s.row) && !tried.has(`${s.row},${s.col}`) && !bodies.has(`${s.row},${s.col}`);
+  const first = world.approachSquare(target.col, target.row);
+  if (!geo?.path) return first && !tried.size ? { spot: first, avoid: scenery } : null;
+  if (free(first)) return { spot: first, avoid: scenery };
+  let best = null;
+  for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+    const spot = { row: target.row + dr, col: target.col + dc };
+    if ((!dr && !dc) || !free(spot) || !geo.walkable(spot.row, spot.col)) continue;
+    const p = geo.path(me.row, me.col, spot.row, spot.col, { clearance: 0, avoid: scenery });
+    if (p.found && (!best || p.steps.length < best.steps)) best = { spot, avoid: scenery, steps: p.steps.length };
+  }
+  return best;
+}
 
 export function tacticalExitDescriptor(exit) {
   return { kind: text(exit.kind, 40), destination_room: exit.to,
@@ -203,16 +232,20 @@ export function startTacticalJob(session, keeper, args, authority) {
           const no = swings ? (c.eventsSince?.(since) ?? []).filter(e => e.kind === 'message').map(e => attackRefusal(e.text)).find(Boolean) : null;
           if (no) throw new Error(no);
           let object = currentTarget();
-          const me = c.self;
-          if (Math.hypot(object.col - me.col, object.row - me.row) > 2) {
-            const spot = session.world.approachSquare(object.col, object.row);
-            requireThat(spot && Number.isFinite(spot.col) && Number.isFinite(spot.row),
-              'no validated approach to this target');
-            const walked = await session.walkTo(spot.col, spot.row, {
+          const tried = new Set();
+          let refusal = null;
+          while (Math.hypot(object.col - c.self.col, object.row - c.self.row) > 2) {
+            const next = tried.size < APPROACHES ? nextApproach(session, object, tried) : null;
+            requireThat(next, refusal ?? 'no validated approach to this target');
+            tried.add(`${next.spot.row},${next.spot.col}`);
+            const walked = await session.walkTo(next.spot.col, next.spot.row, {
               maxSteps: 120, hardCap: 400, movementGeneration: generation,
-              controlToken: args.control_token });
-            requireThat(walked?.arrived === true, walked?.reason ?? 'attack approach did not arrive');
+              controlToken: args.control_token, ...(next.avoid.size ? { avoidSquares: next.avoid } : {}) });
             object = currentTarget();
+            if (walked?.arrived === true) break;
+            refusal = walked?.reason ?? 'attack approach did not arrive';
+            // Only what stood in the way is worth another side of the target.
+            requireThat(IN_THE_WAY.test(refusal), refusal);
           }
           await session.faceToward(object);
           await session.pacer.submit('attack', () => c.attack(target.object_id), 1050);
