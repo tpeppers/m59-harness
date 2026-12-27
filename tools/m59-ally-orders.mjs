@@ -42,11 +42,18 @@ const CIRCLING_MS = 12_000;      // moving, but no nearer the spot for this long
 const CLAIM_MS = 6_000;          // renewed every tick while a bot is still fetching the item
 const CLOSE_ENOUGH = 3;          // squares: near enough when the spot itself cannot be reached
 const STEP_TRIES = 3;
+const JOB_SHOWS_MS = 2_000;      // a new job is in the bot's row by then; before, the row may show the last one
 /** Why a walk ended short: the walk's own word for it, when it has one a person can use. */
 const walkReason = row => {
   const why = !row.busy && typeof row.failed === 'string' ? row.failed.trim() : '';
   // The walker's own codes (movement_deviation, geometry_blocked) all mean one thing to a person.
   return !why ? 'something is in the way' : /^[a-z_]+$/.test(why) ? 'the ground there turns them back' : `could not get through: ${why.slice(0, 120)}`;
+};
+/** Why an item stayed on the floor: the server's words when it has some. */
+const takeReason = failed => {
+  const why = typeof failed === 'string' ? failed.trim() : '';
+  if (!why) return null;
+  return /^[a-z_]+$/.test(why) || /geometry|approach|get there/.test(why) ? 'they cannot get to it' : `could not pick it up: ${why.slice(0, 120)}`;
 };
 export const LOW_HEALTH = 0.35;
 
@@ -524,8 +531,11 @@ export class AllyOrders {
     const lying = s.others.find(o => o.id === id);
     if (rec.step?.what === 'take') {
       if (!lying) { rec.step = null; return 'got'; }
-      if (this.now() - Math.max(rec.step.at, rec.moved_at ?? 0) < STALL_MS) return null;
-      if (await this.stopStep(b, rec)) { rec.refusal = 'could not pick it up'; return 'failed'; }
+      // The job's own end, once this step's job is the one the row speaks of. Else: standing still too long.
+      const why = this.now() - rec.step.at > JOB_SHOWS_MS && !s.row.busy && same(s.row.last_action, `take ${id} in room ${s.room}`)
+        ? takeReason(s.row.failed) : null;
+      if (!why && this.now() - Math.max(rec.step.at, rec.moved_at ?? 0) < STALL_MS) return null;
+      if (await this.stopStep(b, rec)) { rec.refusal = why ?? 'could not pick it up'; return 'failed'; }
     }
     if (rec.step) { await this.stopStep(b, rec); return null; }
     if (!lying) return 'failed';
@@ -541,13 +551,18 @@ export class AllyOrders {
     const r = await this.fetchItem(b, rec, s, o.target_id);
     // "Gone from the floor" is what can be seen here. Somebody else may have been quicker.
     if (r === 'got') return this.finish(b, 'done', 'picked up, or somebody was quicker');
-    if (r === 'failed') this.finish(b, 'failed', rec.refusal ?? 'could not pick it up');
+    // A walk turned back once often gets there from where it stopped.
+    if (r === 'failed') {
+      rec.misses = (rec.misses ?? 0) + 1;
+      if (rec.misses >= STEP_TRIES) this.finish(b, 'failed', rec.refusal ?? 'could not pick it up');
+    }
   }
   async do_take_all(b, rec, s) {
     const o = rec.order, t = this.now();
     rec.home ??= s.room;
     if (s.room !== rec.home) return this.finish(b, 'failed', 'they left the room');
     const claimed = this.claimed(rec);
+    if (claimed.size && s.others.some(x => claimed.has(x.id) && same(x.name, o.name))) rec.shared = true;
     const lying = s.others.filter(x => list(x.can).includes('get') && sq(x) && same(x.name, o.name) &&
         !claimed.has(x.id) && (rec.skip.get(x.id) ?? 0) < 2)
       .sort((a, c) => apart(s.me, sq(a)) - apart(s.me, sq(c)) || a.id - c.id);
@@ -565,6 +580,7 @@ export class AllyOrders {
     rec.none ??= t;
     if (t - rec.none < NONE_LEFT_MS) { this.set(rec, 'doing', 'looking for more'); return; }
     if (rec.count) return this.finish(b, 'done', `${rec.count} fetched, none left`);
+    if (rec.shared && !rec.skip.size) return this.finish(b, 'done', 'the others got them all');
     this.finish(b, 'failed', rec.skip.size ? rec.refusal ?? 'could not pick any up' : `there is no ${o.name} on the floor`);
   }
   /** Items other bots are walking to, or picked up a moment ago. */
