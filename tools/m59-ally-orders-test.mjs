@@ -16,6 +16,7 @@ class World {
     this.orders = new AllyOrders({
       fleet: 'lab', server: { host: '127.0.0.1', port: 5959 },
       read: async agents => { if (this.deaf) throw new Error('timeout'); return this.read(agents); },
+      everybody: async () => { this.asked = (this.asked ?? 0) + 1; if (this.deaf) throw new Error('timeout'); return this.read(Object.keys(this.bots)); },
       call: async (tool, args) => this.call(tool, args),
       walkable: (room, c, r) => c <= 60 && r <= 60 && !this.wall(c, r),
       exits: room => ({ exits: this.exits[room] ?? [], rows: 60, cols: 60 }),
@@ -38,7 +39,7 @@ class World {
         objects: [...this.objects, ...Object.values(this.bots).filter(x => x !== b).map(x => ({ id: x.id, name: x.name, col: x.col, row: x.row, room: x.room, is_player: true, can: [] }))]
           .filter(o => o.room === b.room).map(({ life, room, ...o }) => ({ ...o })) };
     }
-    return { looks, control, health: { pid: this.pid }, agents, fleet: { fleet: [...this.fleet, ...Object.values(this.bots).map(b => ({ agent: b.agent, character: b.name, room_num: b.room, ...(b.job ? { busy: b.job.kind } : {}), ...(b.failed ? { failed: b.failed } : {}), ...(b.did ? { last_action: b.did } : {}) }))] } };
+    return { looks, control, health: { pid: this.pid }, agents, fleet: { fleet: [...this.fleet, ...Object.values(this.bots).filter(b => agents.includes(b.agent)).map(b => ({ agent: b.agent, character: b.name, room_num: b.room, ...(b.job ? { busy: b.job.kind } : {}), ...(b.failed ? { failed: b.failed } : {}), ...(b.did ? { last_action: b.did } : {}) }))] } };
   }
   call(tool, a) {
     this.calls.push([tool, a]);
@@ -236,6 +237,14 @@ test('follow through a door: an ally\'s room is known, a stranger took the neare
   const u = setup(); const q = u.thing(50, 'Person', 30, 30, { is_player: true, can: [] }); u.exits[1] = [{ to: 9, row: 50, col: 50 }];
   u.give(['a'], { kind: 'follow', leader: 'Person' }); await u.run(40); u.objects = u.objects.filter(o => o !== q); await u.run(10);
   assert.equal(u.bots.a.room, 1); assert.deepEqual([u.state('a').order.state, u.state('a').order.detail], ['stuck', 'lost sight of you']);
+});
+
+test('follow: a leader with no order here, already gone when they are told', async () => {
+  const w = setup(); w.bot('b', 10, 12); w.bot('you', 12, 10, 4); w.give(['a', 'b'], { kind: 'follow', leader: 'Bot-you' });
+  await w.run(20, () => w.bots.a.room === 4 && w.bots.b.room === 4); assert.deepEqual([w.bots.a.room, w.bots.b.room], [4, 4]);
+  const n = w.asked; await w.run(5); assert.equal(w.asked, n, 'nobody asks while they see him');
+  const v = setup(); v.give(['a'], { kind: 'follow', leader: 'Nobody' }); await v.run(9);
+  assert.equal(v.state('a').order.detail, 'cannot see Nobody'); assert.ok(v.asked <= 7, `${v.asked} reads in nine seconds`);
 });
 
 test('assist: follows, fights what you name, and comes back', async () => {

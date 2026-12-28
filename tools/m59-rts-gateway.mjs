@@ -1489,6 +1489,7 @@ export function createAllyOrders(reader, { sceneStore = null, map = null, now = 
   return new AllyOrders({
     fleet: reader.expectedFleet, server: reader.controlServer,
     read: agents => reader.controlState(agents, { requireIdleKeeper: false, people: true }),
+    everybody: () => reader.allyState([]),
     progress: (here, name, to, crossed) => journeyProgress(map, { here, name, to, crossed }),
     call: (tool, args) => reader.order(tool, args),
     walkable: (room, col, row) => {

@@ -38,6 +38,7 @@ const BUSY_MS = 12_000;          // how long to wait for the body to come free
 const NONE_LEFT_MS = 5_000;      // "all of those" is done when none was seen for this long
 const LOST_SIGHT_MS = 1_500;
 const FOLLOW_NEAR = 2;
+const WHERE_MS = 1_500;          // how old the answer to "where is he" may be
 const LOST_WAY_MS = 3_000;       // a follower no nearer for this long takes the leader's own way instead
 const NO_WAY = /illusion wall|one-way drop/i;    // the harness is sure of these; "no route" alone may be a room it has not made out yet
 const REAIM_MS = 700;            // a follower's walk is aimed again at most this often
@@ -145,6 +146,10 @@ export function trailSquare(trail, me) {
   return apart(to, me) > 0 && to !== trail.at(-1) ? { col: to.col, row: to.row } : null;
 }
 
+/** The room of a character by name, bot or person, or null. */
+const roomOf = (world, name) => Number(list(world?.fleet?.fleet).find(r => same(r?.character, name))?.room_num) ||
+  Number(list(world?.people).find(p => same(p?.character, name))?.room?.num) || null;
+
 export class AllyOrders {
   /**
    * io.read(agents)          -> the broker's aggregate read (looks, fleet, control, spells, health)
@@ -153,6 +158,7 @@ export class AllyOrders {
    * io.walkable(room,col,row)-> boolean; unknown rooms answer true and the broker decides
    * io.exits(room)           -> {exits, rows, cols} from the static map, for "which door did he take"
    * io.hazard(room)          -> a reason never to go there, or null
+   * io.everybody()           -> the same read without naming anybody: where a leader is who has no order here (optional)
    * io.progress(here, name, to, crossed) -> how far a traveller is, for the client's line (optional)
    */
   constructor(io, { now = Date.now, log = () => {} } = {}) {
@@ -530,8 +536,7 @@ export class AllyOrders {
       return;
     }
     // Out of sight. A fleet character's room is known; anybody else took the nearest door.
-    const known = list(world.fleet?.fleet).find(r => same(r?.character, o.leader));
-    const room = Number(known?.room_num) || Number(list(world.people).find(p => same(p?.character, o.leader))?.room?.num) || null;
+    const room = roomOf(world, o.leader) ?? await this.askWhere(o.leader);
     if (room && room !== s.room) { rec.lost = null; return void await this.chase(b, rec, s, world, room); }
     if (rec.step?.what === 'travel') return void await this.chase(b, rec, s, world, rec.step.target.destination_room);
     if (!rec.lead) { this.set(rec, 'stuck', `cannot see ${o.leader}`); return; }
@@ -542,6 +547,18 @@ export class AllyOrders {
     }
     if (rec.lost?.to && rec.lost.to === s.room) rec.lead = { ...rec.lead, room: s.room, at: t };
     this.set(rec, 'stuck', 'lost sight of you');
+  }
+  /**
+   * THE READ OF A TICK NAMES ONLY WHO HAS AN ORDER HERE, and a leader often has none: his own came to its end, or
+   * another game leads him. So a follower who cannot see him asks for everybody, at most once in WHERE_MS for all of
+   * them together. Apart from the tick's read on purpose: a leader who is offline must not stop anybody's orders.
+   */
+  async askWhere(name) {
+    if (!this.io.everybody) return null;
+    const t = this.now();
+    if (!this.everybody || t - this.everybody.at >= WHERE_MS)
+      this.everybody = { at: t, world: this.io.everybody().catch(() => null) };
+    return roomOf(await this.everybody.world, name);
   }
   async chase(b, rec, s, world, room) {
     if (rec.tries >= STEP_TRIES) { this.set(rec, 'stuck', rec.refusal ?? 'cannot follow you there'); if (this.now() - rec.changed_at > 20_000) rec.tries = 0; return; }
