@@ -184,9 +184,34 @@ export class PassTravellingPart {
     // ordinary ladder: being unarmed is WHY the fight is going badly. A character that
     // shattered its weapon two rooms ago is walking the rest of the road unable to answer
     // anything that finds it, and no amount of continuing helps that.
-    if (this.travelAllows('arm') && !this.armed())
-      return takeBack('unarmed', 'the weapon is gone, and walking on with an empty hand is ' +
-                                 'how the next room becomes the last one');
+    //
+    // AT MOST ONCE PER DESTINATION, AND NOT AT ALL WHEN ARMING IS ALREADY REFUSED HERE.
+    // The take-back exists so the ordinary ladder can re-arm. When that ladder has said it
+    // cannot (armingRefusedHere: no room for the weapon, or the cast is declined), or it
+    // has had one take-back of this same journey and the hand is still empty, turning back
+    // again buys nothing and stops the journey for ever. Measured: Gonzo (t18, a touch-zap
+    // trainee carrying no weapon, `arm: true` left on his roster by a weapon restock) had
+    // every town trip to 113 since 18:51Z and three buy walks to 104 turned back at full
+    // health, 149/149, each followed by play_dead taking the wall the take-back asked for.
+    // A town trip is how a full pack gets the room a weapon needs.
+    if (this.armed()) this.armTakebackTo = null;
+    else if (this.travelAllows('arm')) {
+      const refused = this.armingRefusedHere?.() ?? null;
+      const again = held.to != null && this.armTakebackTo === held.to;
+      if (!refused && !again) {
+        this.armTakebackTo = held.to ?? null;
+        return takeBack('unarmed', 'the weapon is gone, and walking on with an empty hand is ' +
+                                   'how the next room becomes the last one');
+      }
+      if (Date.now() - (this._armWalkOnNoteAt ?? 0) > 60_000) {
+        this._armWalkOnNoteAt = Date.now();
+        this.note('unarmed with the arm guard on — walking on rather than turning back for ever', {
+          to: held.to ?? null, refused: refused?.code ?? null,
+          why: refused ? `arming is refused here (${refused.code}): ${refused.why ?? ''}`.trim()
+                       : 'this journey was already taken back once to re-arm and the hand is still empty',
+          doctrine: 'a take-back that cannot end in a weapon is a stall, not a safeguard' });
+      }
+    }
 
     // What is close enough to be swinging at us. Same test as passFleeAndRest's `near`,
     // and PLAYERS ARE DELIBERATELY EXCLUDED for the same reason: every character is

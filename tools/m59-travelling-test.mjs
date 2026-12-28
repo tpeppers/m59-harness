@@ -698,6 +698,68 @@ console.log('\nthe triggers — none of them ask whether the body is moving');
      (await run(keeper({ health: 36, max: 37, adjacent: 0, armed: false, guard: { arm: true },
                           pulses: ring({ from: 36, perSample: 0 }) }))).took);
 
+  // ---- ARM ON, BUT ARMING IS REFUSED HERE: GONZO, 2026-12-28. A touch-zap trainee with no
+  // weapon, `arm: true` on his roster, a pack 23 bulk short of a weapon's room. Every town
+  // trip and every buy walk was turned back at 149/149, the resume then held for ever by a
+  // ladder that could not arm him. The take-back exists to TRY to re-arm; once that has been
+  // refused, or tried once for this destination, it must let the journey run.
+  const refusedBody = (code) => {
+    const k = keeper({ health: 149, max: 149, adjacent: 0, armed: false, guard: { arm: true },
+                       pulses: ring({ from: 149, perSample: 0 }) });
+    k.inert.to = 104;
+    k.refusals = new Map([[code, { code, blocking: true, why: 'unarmed — 23 bulk short' }]]);
+    return k;
+  };
+  for (const code of ['UNARMED_NO_ROOM', 'UNARMED_CANNOT_CAST']) {
+    const k = refusedBody(code);
+    const r = await run(k);
+    ok(`arm on and ${code}: the journey is NOT taken back`, !r.took && !r.tookBack,
+       JSON.stringify(k.notes.map(n => n.what)));
+    ok(`arm on and ${code}: it says why it walks on`,
+       k.notes.some(n => /walking on rather than turning back/.test(n.what ?? '') && n.detail?.refused === code));
+    ok(`arm on and ${code}: the journey still holds the character`, !!k.travelling);
+  }
+  {
+    // A WAIT IS NOT A REFUSAL: mana comes back, so arm-first may still turn back for it.
+    const k = refusedBody('UNARMED_NO_DONOR');
+    ok('arm on and UNARMED_NO_DONOR (a wait for mana): still taken back', (await run(k)).took);
+  }
+  {
+    // ONCE PER DESTINATION. The first take-back is the try; the resume of the same journey
+    // with the hand still empty walks on, and a NEW destination gets its own try.
+    const k = keeper({ health: 149, max: 149, adjacent: 0, armed: false, guard: { arm: true },
+                       pulses: ring({ from: 149, perSample: 0 }) });
+    k.inert.to = 104;
+    const first = await run(k);
+    ok('arm on, no refusal yet: the first take-back for 104 happens', first.took && first.tookBack);
+    k.notes.length = 0;
+    k.inert = { why: 'travelling to 104 (resumed)', at: Date.now(), maxMs: 900_000,
+                travelling: true, to: 104, guard: k.travelGuard({ arm: true }) };
+    const second = await run(k);
+    ok('and the resumed journey to 104, still unarmed, is NOT taken back again',
+       !second.took && !second.tookBack, JSON.stringify(k.notes.map(n => n.what)));
+    k.notes.length = 0;
+    k.inert = { why: 'travelling to 113', at: Date.now(), maxMs: 900_000,
+                travelling: true, to: 113, guard: k.travelGuard({ arm: true }) };
+    ok('a different destination gets its own one try', (await run(k)).took);
+    k.armed = () => true;
+    k.inert = { why: 'travelling to 113', at: Date.now(), maxMs: 900_000,
+                travelling: true, to: 113, guard: k.travelGuard({ arm: true }) };
+    await run(k);
+    ok('and holding a weapon again forgets the try', k.armTakebackTo == null);
+  }
+  {
+    // THE OTHER HALF OF THE DEADLOCK: passArm must let the SUSPENDED arm-first journey resume
+    // once arming is refused, and must keep the refusal so the road rung stays quiet.
+    const k = refusedBody('UNARMED_NO_ROOM');
+    k.suspendedJourney = { to: 104, guard: k.travelGuard({ arm: true }), attempts: 1 };
+    k.inert = null;
+    k.mode = 'farm';
+    const verdict = await k.passArm({ s: k.s, c: k.s.client, room: k.s.world.room });
+    ok('passArm hands a suspended arm-first journey on when arming is refused', verdict === CONTINUE);
+    ok('and keeps the refusal for the road rung to read', k.refusals.has('UNARMED_NO_ROOM'));
+  }
+
   // ---- NOTHING WRONG. The journey keeps the character, and this must not read as a stall
   // to the supervisor, which restarts keepers that report no progress.
   const fine = keeper({ health: 36, max: 37, adjacent: 0, guard: {},

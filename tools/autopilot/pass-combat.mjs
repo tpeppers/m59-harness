@@ -68,6 +68,20 @@ export class PassCombatPart {
     return (now / rate) * 1000;
   }
 
+  // CAN THE ORDINARY LADDER ARM THIS BODY WHERE IT STANDS? Null when it may; otherwise the
+  // refusal that says it cannot. Only the two refusals that are NOT a wait count
+  // (unarmedBlocker: "pack space does not regenerate and a policy refusal does not pass") --
+  // UNARMED_NO_DONOR is mana or vigor coming back, and waiting for it ends on its own.
+  // The road's arm rung and passArm's suspended-journey gate both read this, so that an
+  // arm-first journey turns back at most to TRY, never for ever.
+  armingRefusedHere() {
+    for (const code of ['UNARMED_CANNOT_CAST', 'UNARMED_NO_ROOM']) {
+      const r = this.refusals?.get?.(code);
+      if (r && r.blocking !== false) return r;
+    }
+    return null;
+  }
+
   // ── passArm: extracted from pass() ────────────────────────────────
   async passArm(ctx) {
     const { s, c, room } = ctx;
@@ -91,6 +105,14 @@ export class PassCombatPart {
         this.doneWaiting?.();
       return CONTINUE;
     }
+    // AN ARM-FIRST ROAD THAT CANNOT BE ARMED HERE STILL RESUMES. With `travel_guard.arm: true`
+    // the exemption above is off on purpose, and the ladder below tries to arm first. When it
+    // has already said it cannot (armingRefusedHere), trying again every pass holds the
+    // suspended journey for ever -- Gonzo 2026-12-28, 149/149 in 593, a buy walk to 104 held
+    // 13 minutes by "unarmed -- 67 bulk free, needs 70" x207 while the fleetscript that owned
+    // the economy (the only thing that could make room) waited on that same walk. The
+    // refusal is KEPT, not cleared: it is what tells the road's arm rung not to turn back again.
+    if (this.suspendedJourney && this.armingRefusedHere()) return CONTINUE;
     const practice = this.trainingStyleFor();
     if (practice === 'unarmed' && this.mode === 'farm' &&
         room?.num === this.policy.assignedRoom) {

@@ -246,6 +246,11 @@ objective is never abandoned.
 | `safe_spot` | **on** | the whole replacement behaviour, on both clocks |
 | `arm` | **off** | the only one a **monster** can trigger, and it cancels at full health |
 
+`arm: true` turns a journey back **to try** to re-arm, at most once per destination, and never
+while the keeper already refuses arming there (`UNARMED_NO_ROOM`, `UNARMED_CANNOT_CAST`); the
+suspended journey then resumes unarmed. Without that bound a body that cannot be armed was turned
+back for ever at full health (Gonzo, 2026-12-28: every town trip and buy walk for eight hours).
+
 The rule a new faculty has to answer: **can this fire because of a monster? Then it does not
 default on.**
 
