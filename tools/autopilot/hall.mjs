@@ -15,6 +15,7 @@ import { isVaultmanName, vaultsSaid } from '../m59-vaults.mjs';
 import { guildPassage, hallPost, SURVEYED_HALLS, chestSectionOf } from '../m59-guild-passage.mjs';
 import { SAID_NOTE, hallPassword, inFoyer, foyerFor } from '../m59-hallsecret.mjs';
 import { GuildRegistry } from '../m59-guild-registry.mjs';
+import { depotFor } from '../m59-hall-depot.mjs';
 import { guildPlan } from '../m59-guildwants.mjs';
 import { usesOceanCourier } from '../m59-farm-town.mjs';
 import { norm } from '../m59-loadout.mjs';
@@ -80,12 +81,29 @@ export class HallPart {
   // in the roster no character weighs its plan against the other hall's chests or the other guild's
   // rent. `plan` is null for a guild with no hall (and no plan), which every caller already reads as
   // "no guild wants" rather than "want nothing".
-  guildStores() {
+  // THE HALL THIS CHARACTER'S STORES LIVE IN: its own guild's (guildHall), unless the local depot
+  // order (substrate/hall-depot.json, m59-hall-depot.mjs) names a depot with `keeper: true` whose
+  // owner admits this guild -- then the depot. Operator 2026-12-28: The Wryn's Keep (704) is the
+  // fleet's reagent depot, and the Rowlfs of War own no hall at all, so without this their keepers
+  // could neither draw nor deposit anywhere. guildHall() itself is untouched: the chalice still lands
+  // in the OWN hall (Rescue, rescue.kod:125), and hallHere still judges the room the body stands in.
+  stockHall() {
     const mine = this.guildHall();
+    let d;
+    try { d = depotFor({ guild: mine.guild, rank: mine.rank, registry: new GuildRegistry() }); }
+    catch (e) { d = { hall: null, why: `depot policy unreadable: ${e?.message ?? e}` }; }
+    if (d.hall == null) return d.why ? { ...mine, depot_why: d.why } : mine;
+    return { ...mine, own_hall: mine.hall, hall: d.hall, hall_source: d.source, depot: true, depot_owner: d.owner, why: null };
+  }
+
+  guildStores() {
+    const mine = this.stockHall();
     const store = new StorageCache();
     if (mine.hall == null) return { ...mine, store, plan: null, chests: [], rent: null };
     // A single-guild roster whose guild has not been read yet still has the one rent reading there is.
-    const rent = mine.guild ? store.readRent(mine.guild)
+    // A DEPOT'S RENT IS ITS OWNER'S: the hall that is paid for is the one the stores sit in.
+    const rent = mine.depot ? store.readRent(mine.depot_owner)
+      : mine.guild ? store.readRent(mine.guild)
       : (mine.hall_source === 'registry' ? null : store.readRent());
     return { ...mine, store, plan: guildPlan(mine.hall), chests: store.allChests({ room: mine.hall }), rent };
   }
@@ -400,7 +418,7 @@ export class HallPart {
     if (!need.length) return { took: [], saved: 0 };
     // OUR GUILD'S HALL, AND ONLY ITS CHESTS. With two guilds in the roster the other hall's readings
     // are somebody else's stock, and planning a draw against them walks to the wrong building.
-    const mine = this.guildHall();
+    const mine = this.stockHall();
     if (mine.hall == null) { this.note('cannot use the stockpile', { why: mine.why }); return { took: [], saved: 0, why: mine.why }; }
     const store = new StorageCache();
     const chests = store.allChests({ room: mine.hall });
@@ -413,8 +431,11 @@ export class HallPart {
     // rank >= SIR and refuses apprentices by name, so a character that has just been inducted
     // would walk to Barloque and be turned away with no message at all. Check before walking.
     // Compared by NAME: a guild's object id is a handle, and the hall's owner is recorded by name.
+    // A DEPOT is an ally's hall: its owner is the hall guild, and stockHall only chose it after the
+    // registry said that owner admits us -- so the ally is passed as such rather than as ourselves.
     const door = canEnterHall({ guildId: mine.guild ?? null, rank: mine.rank ?? null,
-                                hallGuildId: mine.guild ?? null });
+                                hallGuildId: (mine.depot ? mine.depot_owner : mine.guild) ?? null,
+                                allyGuildIds: mine.depot && mine.guild ? [mine.guild] : [] });
     if (!door.ok) { this.note('cannot use the stockpile', { why: door.why }); return { took: [], saved: 0, why: `cannot use the stockpile: ${door.why}` }; }
 
     // A `const before = snapshot();` STOOD HERE from 5a487a5 (2026-09-17) until 2026-09-25, copied

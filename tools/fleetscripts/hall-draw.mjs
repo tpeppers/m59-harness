@@ -21,9 +21,11 @@
 // wants come to roughly 1,550 weight and 1,900 bulk — inside one pack, not inside a full one.
 import { walk, verify } from '../m59-fleetscript.mjs';
 import { chaliceRide } from './ghost-outfit.mjs';
-import { withdrawWithRecovery } from '../m59-hall-access.mjs';
+import { withdrawWithRecovery, defaultHall } from '../m59-hall-access.mjs';
 
-const HALL = 714;
+// WHICH HALL: `hall=` when the run names one, else the local depot order (substrate/hall-depot.json,
+// m59-hall-depot.mjs; operator 2026-12-28: The Wryn's Keep, 704), else 714 as it always was.
+const hallOf = p => Number(p.hall) || defaultHall();
 const DEFAULT_WANTS = JSON.stringify([
   { item: 'shilling', amount: 60000 },
   { item: 'orc tooth', amount: 40 },
@@ -36,7 +38,7 @@ export const script = {
   describe: 'Ride (or walk) to the guild hall, take named items out of the chests, walk home.',
   recipe: {
     effect: 'The agent comes home carrying what the chests gave, and says exactly what that was.',
-    run: 'hall-draw agents=<one> holder=<chalice holder> home=2',
+    run: 'hall-draw agents=<one> holder=<chalice holder> home=2 [hall=704]',
     needs: ['guild rank SIR or better — the hall door refuses in silence',
             'a keeper that has the hall_withdraw op (deployed with it, and restarted since)'],
     cost: { time: 'ride ~30 s or road 5-10 min, hall 1-3 min, road home 5-10 min',
@@ -45,6 +47,7 @@ export const script = {
   params: {
     agents: { type: 'agents', required: true, describe: 'the quartermaster (one)' },
     holder: { type: 'string', default: '', describe: 'who carries the Chalice of the Rain, standing with the agent' },
+    hall: { type: 'number', default: 0, describe: 'the hall room; 0 = the depot (substrate/hall-depot.json), else 714' },
     home: { type: 'number', default: 2, describe: 'where to bring it' },
     wants: { type: 'string', default: DEFAULT_WANTS, describe: 'JSON [{item, amount}]' },
     minHealth: { type: 'number', default: 0.8 },
@@ -54,6 +57,7 @@ export const script = {
     const agent = p.agent ?? agentArg;
     const wants = JSON.parse(String(p.wants || DEFAULT_WANTS));
     const out = {};
+    const HALL = hallOf(p);
     return [
       verify(async () => {
         if (!p.holder) { out.ride = 'no holder named: walking'; return true; }

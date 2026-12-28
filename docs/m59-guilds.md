@@ -90,9 +90,21 @@ What changes for the keeper:
     WESTDOOR worked; six sayings on r38c16 got no sector-14 packet within the wait. A refusal now
     names which storage floors moved since the saying ("no sector of the run moved at all" means the
     door did not take the word, or its counter is stuck past 6), a run that has started is waited for
-    to its deadline rather than 7.5 s, and a retry waits the 23 s cycle.
+    to its deadline rather than 7.5 s, and a retry waits the 23 s cycle. **That walk predates the
+    recorded 704 password:** the prod secrets sidecar was last written 2026-12-13 14:34 PST, after
+    the 2026-12-12 evening attempt, so the next live try is the first with the operator's word.
   - its owner is our guild or an ally.
   - the character's rank is at least sir (`hallHere()`).
+- **A depot hall overrides the own hall for stores, by local order.** `substrate/hall-depot.json`
+  (gitignored; shape `substrate/hall-depot.example.json`; `node tools/m59-hall-depot.mjs` shows what
+  it decides for each guild) names one surveyed hall as the fleet's depot. Every errand that names no
+  hall (`hallDrawSteps`, `hall-draw`, `depot-stock`, `depot-deposit`) defaults to it; with
+  `"keeper": true` a keeper's own stores (`stockHall()` → `guildStores()`, `withdrawFromStockpile`,
+  guild-want deposits) use it too, but only when the registry says the depot's OWNER admits that
+  guild (itself or one of the owner's allies, rank ≥ SIR: `CanEnter`, `ghall.kod:1039`; chests:
+  `ReqTakeFromGuildChest`, `ghall.kod:1386`). The plan read is the depot's
+  (`substrate/guild-plans/<room>.json`) and the rent its owner's. `guildHall()` is unchanged: the
+  chalice still lands in the rider's own hall. No file: everything as before.
 - **Hall passwords are kept per hall room.** The door checks the *owner's* password
   (`ghall.kod:965`), so in an ally's hall the ally's word opens it. Record one with
   `node tools/m59-hallsecret.mjs set --fleet <f> --room <n> --password <w>`.

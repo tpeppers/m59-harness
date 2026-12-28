@@ -1,0 +1,6 @@
+{
+  "_what": "The SHAPE of substrate/hall-depot.json, which is gitignored (tools/m59-hall-depot.mjs). Names the guild hall that is the fleet's reagent depot. Absent: errands default to 714 and every keeper uses its own guild's hall, as before.",
+  "hall": 704,
+  "keeper": true,
+  "guilds": null
+}

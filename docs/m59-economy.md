@@ -847,6 +847,36 @@ count; no item in this world is named that way. The pure half is `tools/m59-hall
 `node tools/m59-hall-deposit-test.mjs` pins the parse, the sizing and the bytes on the wire. Coins are the open
 question: a whole-purse `deposit: ['shilling']` was measured moving none (above), and a counted one has not been tried live.
 
+### The depot hall: draw up to a target, put in above a floor (`depot-stock`, `depot-deposit`)
+
+Operator, 2026-12-28: The Wryn's Keep (704, Hallibearton) is the fleet's reagent depot — drillers
+draw what they practise, farmers put their surplus in. Which hall that is lives in
+`substrate/hall-depot.json` (`{ "hall": 704, "keeper": true, "guilds": null }`, gitignored, shape
+beside it; `node tools/m59-hall-depot.mjs` prints what each guild ends up using and why). Absent, every
+errand defaults to 714 and every keeper to its own hall. The door is the server's: members of the
+owner's guild and of the guilds THE OWNER lists as allies, rank ≥ SIR (`ghall.kod:1039`, `:1386`) —
+on prod Hallibearton lists the Second Swines, the Rowlfs of War and Rizzo's Revenge, so the whole
+fleet qualifies, and the Rowlfs, who own no hall, get one.
+
+```bash
+node tools/m59-fleet-repl.mjs   # then:
+dry depot-stock agents=t3 stock=elderberry:100,herb:120        # draws keep - have of each, walks only if short
+dry depot-deposit agents=t9 surplus=elderberry:40,herb:40       # puts have - keep of each as one counted put
+```
+
+Both read the pack once at the start, walk to the depot only when there is something to move, go
+through `withdrawWithRecovery` / `depositWithRecovery` (`m59-hall-access.mjs`), and walk back to where
+the body started (or `home=`) even after a refusal. A deposit floor is counted the way a deposit
+entry matches — a substring — so `mushroom:20` keeps 20 mushrooms of all kinds; name the exact item to
+keep the others out. The arithmetic is `stockWants` / `surplusDeposit` in `m59-hall-depot.mjs`;
+`node tools/m59-hall-depot-test.mjs` pins it, the policy rules and the keeper's `stockHall()`.
+
+**Before 704 works for anyone, two live facts are still owed:** a chest reading (nobody has ever read
+704's chests, so `withdrawFromStockpile` plans nothing from it — "no chest has ever been opened"), and
+a storage door that answers the recorded password (the one live walk, 2026-12-12, predates it).
+`hall_withdraw {agent, wants: []}` by a member standing in 704 does both: the passage, then a
+read-and-record of every chest.
+
 ## Per-creature loot: `loot_only`
 
 `loot_only: {"spider": ["purple mushroom"]}` — after killing a listed creature the keeper takes

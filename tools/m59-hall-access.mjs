@@ -23,8 +23,12 @@
 //                                             draw. Compose your own walk home after it.
 import { walk, verify, rideChalice } from './m59-fleetscript.mjs';
 import { countDepositMatches } from './m59-hall-deposit.mjs';
+import { depotHall } from './m59-hall-depot.mjs';
 
+// The hall every older script meant. Kept as the export it always was; a caller that names no hall
+// gets `defaultHall()` instead, which is the local depot order (substrate/hall-depot.json) or this.
 export const HALL = 714;
+export const defaultHall = (opts = {}) => depotHall({ fallback: HALL, ...opts });
 // A refusal of the PASSAGE, not of the chests: worth one more try from wherever the body now stands.
 export const PASSAGE_REFUSAL = /guild door \d+ trigger not reached|guild door \d+ could not be crossed|outside the known passage|not in the hall/i;
 // THE DOOR REFUSED EVERY PRESS ("unable to go anywhere"), 2026-11-13. Twice in half an hour at door 59: the
@@ -172,11 +176,14 @@ export async function depositWithRecovery(call, agent, deposit, { retries = 1, p
 }
 
 /** The standard approach and draw, as fleetscript steps. */
-// `hall` is the hall to walk to when no ride landed us: 714 by default (the one every older script
-// meant); 713 or 703 for the Rowlfs' or Rizzo's Revenge's hall.
-export function hallDrawSteps({ wants, holder = null, why = 'the guild chests', onResult = null, hall = HALL } = {}) {
+// `hall` is the hall to walk to when no ride landed us: the local depot (m59-hall-depot.mjs) by default,
+// 714 when none is named (the one every older script meant); 713, 703 or 704 by name.
+// The chalice lands in the RIDER'S OWN guild hall (Rescue, rescue.kod:125), so the ride is judged by
+// whether it put the body in `hall`; a ride that lands elsewhere is refused (it is optional) and the
+// walk goes on from wherever it did land.
+export function hallDrawSteps({ wants, holder = null, why = 'the guild chests', onResult = null, hall = defaultHall() } = {}) {
   return [
-    ...(holder ? [{ ...rideChalice({ why }), optional: true }] : []),
+    ...(holder ? [{ ...rideChalice({ why, expect: hall }), optional: true }] : []),
     walk(hall, { why: `${why} (on foot if no ride landed us; a no-op if one did)` }),
     verify(async ({ agent, call }) => {
       const r = await withdrawWithRecovery(call, agent, wants);
