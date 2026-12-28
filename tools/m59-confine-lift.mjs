@@ -43,11 +43,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SUBSTRATE = join(HERE, '..', 'substrate');
 
-/** What the lift pushes: the operator's own hand-written lift, 2026-12-28, verbatim. */
-export const LIFT_ORDERS = Object.freeze({ mode: 'survive', confine_rooms: [], hunt: [] });
-
 const unwrap = s => s?.autopilot_status ?? s ?? null;
-const none = v => v == null || (Array.isArray(v) && v.length === 0);
 const rooms = v => (Array.isArray(v) ? v.map(Number).filter(Number.isFinite) : []);
 
 /** The EFFECTIVE confinement the keeper's travel() enforces, or null when there is none. */
@@ -102,59 +98,83 @@ export function keepConfinement(status, to, { agent = null, saves = [] } = {}) {
   return null;
 }
 
-/**
- * THE ORDERS TO PUT BACK, read from the ORDERS view (never the effective policy: writing a strategy's overlay
- * back as orders is THE LEAK, m59-strategy-engine.mjs). `orders` is `ordersFromStatus(status)`.
- */
-export function ordersBefore(status, orders) {
+// ------------------------------------------------------------------ what is saved, pushed and read back
+//
+// THE EFFECTIVE POLICY, NEVER THE ORDERS VIEW. The first version (d635f2c6) saved `policy_orders` /
+// `ordersFromStatus`, and on prod 2026-12-28 that view was STALE: Gonzo's save said touch-zap-fungus, confine [103],
+// hunt "spider", station 103 while the keeper was running confine [563,...,113], hunt ["fungus beast","ant"],
+// station 563; Animal's said cv-skeleton-statler with fungus hunts and town trips on while he ran skeletons in
+// 38/39 with town trips off. Old partial `autopilot start`s leave fields in the order copy that nothing effective
+// shows, and a restore from it would have put 103/spider over Gonzo's real orders. So:
+//
+//   * what is SAVED and what the restore must READ BACK is the effective policy -- what the fleet row shows;
+//   * under a farm strategy the file's keys are not orders, so they are never pushed as orders (THE LEAK,
+//     m59-strategy-engine.mjs). The lift unassigns the file FIRST, alone; what the keeper then runs for those keys
+//     IS the order copy, observed rather than read from a view -- `underlying` -- and only if the walk is still
+//     confined does a second push clear confine_rooms/hunt. The restore puts `underlying` back with the file, and
+//     the file lays its own keys over it again.
+//   * a lift save carries what the keeper looked like right AFTER the lift (`lifted`); a kept save is put back by a
+//     later run only while the keeper still looks exactly like that. Anything else has moved on, and is set aside.
+
+/** The fields the fleet row shows, as the keeper runs them, in `autopilot start` names. */
+export function effectiveOf(status) {
   const st = unwrap(status);
-  const o = orders ?? st?.policy ?? {};
-  const saved = {
+  const p = st?.policy ?? {};
+  const out = {
     mode: st?.mode ?? null,
-    farm_strategy: typeof o.farmStrategy === 'string' && o.farmStrategy.trim() ? o.farmStrategy.trim() : null,
-    confine_rooms: rooms(o.confineRooms),
-    hunt: o.hunt == null ? [] : o.hunt,
-    assigned_room: o.assignedRoom == null ? null : Number(o.assignedRoom),
+    farm_strategy: typeof p.farmStrategy === 'string' && p.farmStrategy.trim() ? p.farmStrategy.trim() : null,
+    assigned_room: p.assignedRoom == null ? null : Number(p.assignedRoom),
+    confine_rooms: rooms(p.confineRooms),
+    hunt: p.hunt == null ? [] : p.hunt,
   };
-  if (typeof o.townTrips === 'boolean') saved.town_trips = o.townTrips;
-  return saved;
+  if (typeof p.townTrips === 'boolean') out.town_trips = p.townTrips;
+  return out;
 }
 
-/** The `autopilot start` arguments that lift the confinement. The strategy is unassigned only when there is one. */
-export function liftArgs(saved) {
-  return { ...LIFT_ORDERS, ...(saved?.farm_strategy ? { farm_strategy: null } : {}) };
+/** The first push: the strategy alone when there is one (its keys are not orders), else the operator's lift. */
+export function liftFirstArgs(effective) {
+  return effective?.farm_strategy ? { mode: 'survive', farm_strategy: null }
+                                   : { mode: 'survive', confine_rooms: [], hunt: [] };
 }
+/** The second push, only when the order copy under an unassigned strategy still confines the walk. */
+export const LIFT_SECOND = Object.freeze({ confine_rooms: [], hunt: [] });
 
 /**
- * The `autopilot start` arguments that put the saved orders back. `requires_unmet` is accepted because this is
- * the assignment the character already had, not a new decision: if the body no longer meets the file's
- * requirements the keeper's own gate escalates it (desk, then fallback) exactly as it would have without the
- * errand, instead of the character being left in survive mode by a refused restore.
+ * What puts the keeper back. Without a strategy, the effective policy IS the orders. With one, the file and the mode,
+ * over `underlying` -- the order copy as observed once the file was off -- for the keys a second push may have cleared.
+ * `requires_unmet` is accepted because it is the assignment the character already had (the keeper's own gate escalates).
  */
-export function restoreArgs(saved) {
-  const out = { mode: saved.mode, confine_rooms: saved.confine_rooms ?? [], hunt: saved.hunt ?? [],
-                assigned_room: saved.assigned_room ?? null };
-  if (saved.farm_strategy) Object.assign(out, { farm_strategy: saved.farm_strategy, accept: ['requires_unmet'] });
-  if (typeof saved.town_trips === 'boolean') out.town_trips = saved.town_trips;
-  return out;
-}
-
-const same = (a, b) => (none(a) && none(b)) || JSON.stringify(a) === JSON.stringify(b);
-
-/** What did not read back after a restore, as [{ key, wanted, got }] -- empty when every saved order is in place. */
-export function restoreMisses(saved, status, orders) {
-  const now = ordersBefore(status, orders);
-  const out = [];
-  for (const k of ['mode', 'farm_strategy', 'confine_rooms', 'assigned_room', 'town_trips']) {
-    if (!Object.hasOwn(saved, k)) continue;
-    const want = k === 'confine_rooms' ? rooms(saved[k]) : saved[k];
-    if (!same(want, now[k])) out.push({ key: k, wanted: saved[k], got: now[k] ?? null });
+export function restoreArgs(effective, underlying = null) {
+  const e = effective, u = underlying ?? e;
+  const out = { mode: e.mode, confine_rooms: u.confine_rooms ?? [], hunt: u.hunt ?? [] };
+  if (e.farm_strategy) Object.assign(out, { farm_strategy: e.farm_strategy, accept: ['requires_unmet'] });
+  else {
+    out.assigned_room = e.assigned_room ?? null;
+    if (typeof e.town_trips === 'boolean') out.town_trips = e.town_trips;
   }
-  // `hunt` normalises (one name becomes a string), so it is compared as a set of names.
-  const names = v => [].concat(v ?? []).map(String).sort();
-  if (!same(names(saved.hunt), names(now.hunt))) out.push({ key: 'hunt', wanted: saved.hunt, got: now.hunt });
   return out;
 }
+
+const names = v => [].concat(v ?? []).map(String).sort();
+const roomSet = v => [...new Set(rooms(v))].sort((x, y) => x - y);
+const KEYS = ['mode', 'farm_strategy', 'assigned_room', 'confine_rooms', 'hunt', 'town_trips'];
+const norm = (k, v) => k === 'hunt' ? names(v) : k === 'confine_rooms' ? roomSet(v) : (v ?? null);
+
+/** Where the keeper's effective policy differs from `want` (an effectiveOf snapshot), as [{ key, wanted, got }]. */
+export function effectiveMisses(want, status) {
+  if (!want) return [{ key: '*', wanted: 'a snapshot', got: null }];
+  const now = effectiveOf(status);
+  const out = [];
+  for (const k of KEYS) {
+    if (!Object.hasOwn(want, k)) continue;
+    if (JSON.stringify(norm(k, want[k])) !== JSON.stringify(norm(k, now[k]))) out.push({ key: k, wanted: want[k], got: now[k] ?? null });
+  }
+  return out;
+}
+
+/** A save the current code wrote, with everything an orphan restore checks. Older saves are never restored. */
+export const LIFT_VERSION = 2;
+export const liftRestorable = row => row?.version === LIFT_VERSION && !!row.effective && !!row.lifted;
 
 // ------------------------------------------------------------------ the file a killed run leaves
 
@@ -173,6 +193,11 @@ export function writeLift(fleet, agent, row) {
   renameSync(tmp, f);
 }
 export function dropLift(fleet, agent) { try { unlinkSync(liftPath(fleet, agent)); } catch {} }
+/** Move a save that must not be restored out of the way, kept for a person to read. Returns the new path. */
+export function setAsideLift(fleet, agent, why = 'stale') {
+  const f = liftPath(fleet, agent), to = f.replace(/\.json$/, `.${why}-${Date.now()}.json`);
+  try { renameSync(f, to); return to; } catch { return null; }
+}
 
 const pidAlive = pid => {
   if (!Number.isInteger(Number(pid)) || Number(pid) <= 0) return false;

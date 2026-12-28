@@ -180,8 +180,9 @@ import { createIncidentLog } from './m59-movement-incidents.mjs';
 import { epochId } from './m59-epoch.mjs';
 import { createRunTelemetry, scriptDomains } from './m59-activity-telemetry.mjs';
 import { STALE_ID_REASON } from './m59-idgen.mjs';
-import { confinementOf, confinedAway, keepConfinement, ordersBefore, liftArgs, restoreArgs, restoreMisses,
-         readLift, writeLift, dropLift, liftOrphaned, readPostureSaves } from './m59-confine-lift.mjs';
+import { confinementOf, confinedAway, keepConfinement, effectiveOf, liftFirstArgs, LIFT_SECOND, restoreArgs,
+         effectiveMisses, LIFT_VERSION, liftRestorable, readLift, writeLift, dropLift, setAsideLift, liftOrphaned,
+         readPostureSaves } from './m59-confine-lift.mjs';
 export { attackPlayer, killPlayer, ambushPlayer } from './m59-combat-orders.mjs';
 export { combatOrder } from './m59-combat-order.mjs';
 
@@ -2470,91 +2471,128 @@ const SURVIVAL_PAUSE_MS = Number(process.env.M59_SURVIVAL_PAUSE_MS ?? 30 * 60_00
 
 // ---------------------------------------------------------------- guarantee `confineLift`
 //
-// The lift and its restore. m59-confine-lift.mjs decides what may be lifted and what has to read back; this half
-// talks to the broker. ONE LIFT PER CHARACTER PER RUN: the orders saved are the ones the character had before the
-// first walk that needed it, and a later walk out of a confinement that came back (a keeper handoff re-imposing
-// the roster) lifts again without overwriting that save. Written to disk BEFORE anything is pushed, so a killed
-// run leaves the orders to go back to rather than a farmer stuck in survive mode (`restoreOrphanLift`).
+// The lift and its restore. m59-confine-lift.mjs decides what may be lifted, what is saved and what has to read
+// back; this half talks to the broker. ONE LIFT PER CHARACTER PER RUN. What is saved is the EFFECTIVE policy the
+// keeper was running (the fleet row's fields), never the orders view, which was stale on prod (Gonzo, 2026-12-28:
+// a save of confine [103] / hunt "spider" over a keeper running [563,...] / fungus beasts). Written to disk before
+// anything is pushed, with what the keeper looked like right after the lift, so a killed run's save is put back
+// only while the keeper still looks exactly that way (`restoreOrphanLift`).
+//
+// NESTED LIFTS. A supervisor that lifted first (farm-practice: survive, strategy off) leaves a keeper that is either
+// no longer confined away -- then nothing here runs -- or confined only by its order copy; then THAT state is what
+// is saved and put back, and the outer lifter's own restore runs after ours. Last in, first out.
 const LIFT_CALL_MS = 60_000;
+const LIFT_VERIFY_TRIES = Number(process.env.M59_LIFT_VERIFY_TRIES ?? 6);
+const LIFT_VERIFY_GAP_MS = Number(process.env.M59_LIFT_VERIFY_GAP_MS ?? 5_000);
 const ACTIVE_LIFTS = new Map();   // agent -> runId, for the lifts a run in THIS process still holds
 
 async function autopilotStatus(agent) {
   return call('autopilot', { agent, action: 'status' }, 30_000).catch(() => null);
 }
-async function ordersView(status) {
-  const st = status?.autopilot_status ?? status;
-  try { const { ordersFromStatus } = await import('./m59-strategy-engine.mjs'); return ordersFromStatus(st) ?? st?.policy ?? {}; }
-  catch { return st?.policy_orders ?? st?.policy ?? {}; }
-}
+const pushOrders = (agent, args, why) => call('autopilot', { agent, action: 'start', ...args, why }, LIFT_CALL_MS)
+  .then(r => (r?.started === false ? { error: r.reason ?? 'refused' } : r))
+  .catch(e => ({ error: e?.message ?? String(e) }));
 
 async function liftConfinement(ctx, agent, to, status, { stepKeeps = false } = {}) {
   if (ctx.confineLiftWaived) return { ok: false, why: `the \`confineLift\` guarantee is waived by this script (${ctx.confineLiftWaived})` };
   if (stepKeeps) return { ok: false, why: 'this walk says keepConfinement: true' };
   const keep = keepConfinement(status, to, { agent, saves: readPostureSaves(ctx.fleet) });
   if (keep) return { ok: false, why: keep };
+  if (ctx.liftFailed?.has(agent)) return { ok: false, why: 'an earlier lift in this run did not take' };
   const was = confinementOf(status);
+  const why = `fleetscript ${ctx.name}: confinement lifted for the walk to ${to}`;
+  // ALREADY LIFTED BY THIS RUN, and something (a keeper handoff re-imposing the roster) confined it again: the
+  // saved state stays the one from before the first lift; only the lift is pushed again.
   let lift = ctx.lifts.get(agent);
-  if (!lift) {
-    const saved = ordersBefore(status, await ordersView(status));
-    lift = { agent, fleet: ctx.fleet ?? null, script: ctx.name ?? null, run: ctx.runId ?? null, pid: process.pid,
-             at: new Date().toISOString(), to, confined: was, orders: saved };
+  const fresh = !lift;
+  if (fresh) {
+    const effective = effectiveOf(status);
+    lift = { version: LIFT_VERSION, agent, fleet: ctx.fleet ?? null, script: ctx.name ?? null, run: ctx.runId ?? null,
+             pid: process.pid, at: new Date().toISOString(), to, confined: was, effective, underlying: null, lifted: null,
+             restore: restoreArgs(effective) };
     try { writeLift(ctx.fleet, agent, lift); }
     catch (e) { return { ok: false, why: `the orders to put back could not be saved (${e.message}), so nothing was lifted` }; }
     ctx.lifts.set(agent, lift);
     ACTIVE_LIFTS.set(agent, ctx.runId);
   }
-  const r = await call('autopilot', { agent, action: 'start', ...liftArgs(lift.orders),
-    why: `fleetscript ${ctx.name}: confinement lifted for the walk to ${to}` }, LIFT_CALL_MS)
-    .catch(e => ({ error: e?.message ?? String(e) }));
-  const now = await autopilotStatus(agent);
-  if (now && !confinedAway(now, to)) {
-    ctx.log(agent, `confined to ${was.join('/')}, which does not hold ${to}: LIFTED for the errand ` +
-                   `(${JSON.stringify(liftArgs(lift.orders))}); orders saved to put back when the run ends: ` +
-                   JSON.stringify(lift.orders));
+  const first = liftFirstArgs(lift.effective);
+  let r = await pushOrders(agent, fresh ? first : { ...first, ...LIFT_SECOND }, why);
+  let now = await autopilotStatus(agent);
+  if (fresh && lift.effective.farm_strategy && now) {
+    // THE FILE IS OFF: what the keeper now runs for its keys is the order copy, seen rather than read from a view.
+    lift.underlying = effectiveOf(now);
+    lift.restore = restoreArgs(lift.effective, lift.underlying);
+    if (!r?.error && confinedAway(now, to)) {
+      r = await pushOrders(agent, LIFT_SECOND, why);
+      now = await autopilotStatus(agent);
+    }
+  }
+  if (now && !r?.error && !confinedAway(now, to)) {
+    lift.lifted = effectiveOf(now);
+    try { writeLift(ctx.fleet, agent, lift); } catch {}
+    ctx.log(agent, `confined to ${was.join('/')}, which does not hold ${to}: LIFTED for the errand; ` +
+                   `the keeper was running ${JSON.stringify(lift.effective)}, put back with ${JSON.stringify(lift.restore)}`);
     try { recordEvent(agent, 'confine_lift', { what: 'lifted', script: ctx.name, run: ctx.runId, to, confined: was,
-                                               orders: lift.orders }); } catch {}
+                                               effective: lift.effective, restore: lift.restore }); } catch {}
     return { ok: true, status: now };
   }
   // A LIFT THAT DID NOT TAKE IS PUT STRAIGHT BACK, so a refused walk never leaves a half-lifted farmer behind.
   const still = confinementOf(now);
-  const why = `the lift did not take (${r?.error ?? r?.reason ?? (now ? `still confined to ${still?.join('/')}` : 'status unreadable')})`;
-  await restoreConfinement(ctx, agent, { why: 'the lift did not take' });
-  return { ok: false, why };
+  const whyNot = `the lift did not take (${r?.error ?? (now ? `still confined to ${still?.join('/')}` : 'status unreadable')})`;
+  // Read back after the release, like every restore -- and no second lift in this run: until the keeper owns movement
+  // again its effective policy is not the one to save.
+  if (fresh) {
+    await restoreConfinement(ctx, agent, { why: 'the lift did not take' });
+    (ctx.liftFailed ??= new Set()).add(agent);
+  }
+  return { ok: false, why: whyNot };
 }
 
+// THE PUSH, before the faculties go back (so the keeper never gets the body in the errand's posture). The READ-BACK is
+// `verifyRestored`, after the release: a strategy lays its movement keys back only once the keeper owns movement again.
 async function restoreConfinement(ctx, agent, { why = 'the run is over' } = {}) {
   const lift = ctx.lifts?.get(agent);
   if (!lift) return null;
   ctx.lifts.delete(agent);
   if (ACTIVE_LIFTS.get(agent) === ctx.runId) ACTIVE_LIFTS.delete(agent);
-  return putOrdersBack(agent, lift, { log: (...a) => ctx.log(agent, ...a), why: `fleetscript ${ctx.name}: ${why}`,
-                                      fleet: ctx.fleet, script: ctx.name, run: ctx.runId });
+  const r = await pushOrders(agent, lift.restore, `fleetscript ${ctx.name}: ${why}; orders put back`);
+  (ctx.restoring ??= new Map()).set(agent, { lift, error: r?.error ?? null });
+  return r;
 }
 
-async function putOrdersBack(agent, lift, { log, why, fleet, script = null, run = null }) {
-  const args = restoreArgs(lift.orders);
-  const r = await call('autopilot', { agent, action: 'start', ...args, why: `${why}; orders put back` }, LIFT_CALL_MS)
-    .catch(e => ({ error: e?.message ?? String(e) }));
-  const now = await autopilotStatus(agent);
-  const misses = now ? restoreMisses(lift.orders, now, await ordersView(now)) : null;
-  const okBack = !r?.error && r?.started !== false && Array.isArray(misses) && !misses.length;
-  try { recordEvent(agent, 'confine_lift', { what: okBack ? 'restored' : 'restore_failed', script, run, orders: lift.orders,
-                                             misses, error: r?.error ?? r?.reason ?? null }); } catch {}
+async function verifyRestored(ctx, agent) {
+  const pending = ctx.restoring?.get(agent);
+  if (!pending) return null;
+  ctx.restoring.delete(agent);
+  const { lift, error } = pending;
+  let misses = null;
+  for (let i = 0; i < Math.max(1, LIFT_VERIFY_TRIES); i++) {
+    if (i) await sleep(LIFT_VERIFY_GAP_MS);
+    const now = await autopilotStatus(agent);
+    misses = now ? effectiveMisses(lift.effective, now) : null;
+    if (Array.isArray(misses) && !misses.length) break;
+  }
+  const okBack = !error && Array.isArray(misses) && !misses.length;
+  try { recordEvent(agent, 'confine_lift', { what: okBack ? 'restored' : 'restore_failed', script: ctx.name, run: ctx.runId,
+                                             effective: lift.effective, misses, error }); } catch {}
   if (okBack) {
-    dropLift(fleet, agent);
-    log(`orders put back after the confinement lift, and read back: ${JSON.stringify(lift.orders)}`);
+    dropLift(ctx.fleet, agent);
+    ctx.log(agent, `orders put back after the confinement lift, and read back: ${JSON.stringify(lift.effective)}`);
     return { ok: true };
   }
-  // KEPT ON DISK, SAID OUT LOUD. The next run on this body restores it (restoreOrphanLift); until then a person
-  // has the exact orders in front of them.
-  log(`WARNING: the orders saved before the confinement lift did NOT read back ` +
-      `(${r?.error ?? r?.reason ?? (misses ? misses.map(m => `${m.key} wanted ${JSON.stringify(m.wanted)} got ${JSON.stringify(m.got)}`).join('; ') : 'status unreadable')}). ` +
-      `Put them back by hand: autopilot start ${JSON.stringify(args)} -- the save stays in substrate/fleetscript-lifts`);
-  return { ok: false, misses, error: r?.error ?? null };
+  // KEPT ON DISK, SAID OUT LOUD. A later run restores it only while the keeper still looks exactly as it did after
+  // the lift (restoreOrphanLift); otherwise it is set aside for a person, never pushed blind.
+  ctx.log(agent, `WARNING: after the confinement lift the keeper did NOT read back as it was ` +
+      `(${error ?? (misses ? misses.map(m => `${m.key} wanted ${JSON.stringify(m.wanted)} got ${JSON.stringify(m.got)}`).join('; ') : 'status unreadable')}). ` +
+      `It was running ${JSON.stringify(lift.effective)}; the push was autopilot start ${JSON.stringify(lift.restore)} ` +
+      `-- the save stays in substrate/fleetscript-lifts`);
+  return { ok: false, misses, error };
 }
 
-// A LIFT A KILLED RUN LEFT BEHIND IS PUT BACK BEFORE THIS RUN PLANS ANYTHING. Without it a run killed mid-errand
-// (a force-kill, a broker restart taking the runner) leaves the farmer in survive mode with no strategy for good.
+// A LIFT A KILLED RUN LEFT BEHIND -- put back before this run plans anything, but ONLY while the keeper is still in
+// exactly the state that lift left it in. A keeper that has moved on (another driver, an operator, a restore that
+// half-landed) is not overwritten from an old file; nor is a save from an older version of this guarantee, which
+// recorded the stale orders view (t1/t7/t10 on prod, 2026-12-28). Those are set aside with a sentence.
 async function restoreOrphanLift(ctx, agent) {
   const row = readLift(ctx.fleet, agent);
   if (!row) return null;
@@ -2562,9 +2600,26 @@ async function restoreOrphanLift(ctx, agent) {
     ctx.log(agent, `a confinement lift by ${row.script ?? '?'} (pid ${row.pid}) is still live; leaving its save alone`);
     return null;
   }
-  ctx.log(agent, `a confinement lift left by ${row.script ?? '?'} (pid ${row.pid}, ${row.at}) was never put back -- restoring it first`);
-  return putOrdersBack(agent, row, { log: (...a) => ctx.log(agent, ...a), why: `fleetscript ${ctx.name}: an earlier run's lift`,
-                                     fleet: ctx.fleet, script: ctx.name, run: ctx.runId });
+  const whose = `${row.script ?? '?'} (pid ${row.pid}, ${row.at})`;
+  if (!liftRestorable(row)) {
+    const to = setAsideLift(ctx.fleet, agent, 'old-format');
+    ctx.log(agent, `a confinement lift left by ${whose} is from an older save format that recorded the orders view, ` +
+                   `not what the keeper ran -- NOT restored; set aside at ${to ?? '(could not move it)'}`);
+    return { ok: false, set_aside: to };
+  }
+  const now = await autopilotStatus(agent);
+  const moved = now ? effectiveMisses(row.lifted, now) : null;
+  if (!Array.isArray(moved) || moved.length) {
+    const to = setAsideLift(ctx.fleet, agent, 'moved-on');
+    ctx.log(agent, `a confinement lift left by ${whose} was never put back, but the keeper no longer looks as that lift ` +
+                   `left it (${moved ? moved.map(m => `${m.key} ${JSON.stringify(m.got)}`).join('; ') : 'status unreadable'}) -- ` +
+                   `NOT restored over whatever set it since; set aside at ${to ?? '(could not move it)'}`);
+    return { ok: false, set_aside: to };
+  }
+  ctx.log(agent, `a confinement lift left by ${whose} was never put back, and the keeper is still as it left it -- restoring it first`);
+  ctx.lifts.set(agent, row);
+  await restoreConfinement(ctx, agent, { why: "an earlier run's lift" });
+  return verifyRestored(ctx, agent);
 }
 
 // The walk, with the errand's own-walk marker cleared however it ends (see holdKeeper's take-back).
@@ -6007,6 +6062,8 @@ They are driven by tools/m59-menagerie.mjs and ` +
   // The lifts go back BEFORE the free: a farmer handed back in the errand's survive posture is the failure
   // `confineLift` exists to prevent, and a Ctrl-C is the commonest way a run ends early.
   const restoreAllLifts = () => Promise.race([
+    // The push only: a read-back would wait on a strategy that cannot lay its keys back while the body is still held.
+    // The save stays, and the next run on the body sets it aside once it sees the keeper has moved on from the lift.
     Promise.all([...ctx.lifts.keys()].map(a => restoreConfinement(ctx, a, { why: 'the run was interrupted' }).catch(() => {}))),
     sleep(LIFT_CALL_MS)]);
   const onSignal = () => { restoreAllLifts().catch(() => {}).then(freeAll).finally(() => process.exit(130)); };
@@ -6434,6 +6491,8 @@ They are driven by tools/m59-menagerie.mjs and ` +
       // Faculties second: give the character its own legs back before anything else is
       // allowed to notice it is free.
       await hold.release().catch(() => {});
+      // AND THE READ-BACK OF THOSE ORDERS, now that the keeper owns movement again and a strategy can lay its keys back.
+      await verifyRestored(ctx, agent).catch(e => ctx.log(agent, `could not read the orders back: ${e.message}`));
       // A RENEWAL ALREADY ON THE WIRE LANDS AFTER THE FREE unless we wait for it: clearInterval
       // stops the next beat, not the one in flight, and on a busy broker that one re-marked the
       // character for a whole lease after the errand ended — Pepe's travels were refused

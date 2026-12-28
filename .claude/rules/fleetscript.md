@@ -119,14 +119,17 @@ it. `tools/fleetscripts/disciple-quest.mjs` is the worked example.
 **AND A WALK OUT OF A FARMER'S CONFINEMENT LIFTS IT AND PUTS IT BACK (`confineLift`, 2026-12-28).** A
 keeper confined by its farm strategy or station refuses every journey elsewhere, so an errand used to die on
 its first walk with "clear confine_rooms for this errand (and restore it after)". Now the compiled walk saves
-the orders (mode, strategy, hunt, station, confinement, town trips), lifts them the operator's way (`survive`,
-`farm_strategy: null`, `confine_rooms: []`, `hunt: []` -- confine_rooms alone does nothing under a strategy),
-and runOne's `finally` puts them back and reads them back, before the faculties are released; Ctrl-C does the
-same, and a killed run's save in `substrate/fleetscript-lifts/` is restored by the next run on that body. A
-lockdown is NOT lifted: the no-combat lock, a posture that owns the confinement, a movement region or banned
-destination (`keepConfinement` in `tools/m59-confine-lift.mjs`). Opt out with `waives: ['confineLift']`, or
-`walk(to, { keepConfinement: true })` for one walk. A script that lifts on its own (hall-sell-mundane,
-m59-errand-posture) does so before its first walk, so the two never overlap.
+the EFFECTIVE policy the keeper runs (mode, strategy, station, confinement, hunt, town trips -- the fleet row's
+fields; never `policy_orders`, which was stale on prod and would have restored Gonzo to confine [103] / hunt
+"spider"), unassigns the strategy alone first (its keys are not orders), clears `confine_rooms`/`hunt` only if
+the order copy still confines the walk, and runOne's `finally` pushes the orders back before the faculties are
+released and reads the effective policy back after. A save in `substrate/fleetscript-lifts/` left by a killed
+run is restored by the next run on that body only while the keeper still looks as the lift left it; otherwise,
+and for saves of the first version (no `version: 2`), it is set aside, never pushed. A lockdown is NOT lifted:
+the no-combat lock, a posture that owns the confinement, a movement region or banned destination
+(`keepConfinement` in `tools/m59-confine-lift.mjs`). Opt out with `waives: ['confineLift']`, or
+`walk(to, { keepConfinement: true })` for one walk. A supervisor that lifted first (farm-practice) nests: what
+this run finds is what it puts back, and the outer restore runs after.
 
 **Two of those are the ones a hand-written script always misses.**
 
