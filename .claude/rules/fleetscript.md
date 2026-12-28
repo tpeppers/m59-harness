@@ -116,6 +116,18 @@ pass `{ candidates: [...] }` naming every room it could choose, because `Number(
 `NaN` and the trap check would otherwise wave it through while looking as though it had checked
 it. `tools/fleetscripts/disciple-quest.mjs` is the worked example.
 
+**AND A WALK OUT OF A FARMER'S CONFINEMENT LIFTS IT AND PUTS IT BACK (`confineLift`, 2026-12-28).** A
+keeper confined by its farm strategy or station refuses every journey elsewhere, so an errand used to die on
+its first walk with "clear confine_rooms for this errand (and restore it after)". Now the compiled walk saves
+the orders (mode, strategy, hunt, station, confinement, town trips), lifts them the operator's way (`survive`,
+`farm_strategy: null`, `confine_rooms: []`, `hunt: []` -- confine_rooms alone does nothing under a strategy),
+and runOne's `finally` puts them back and reads them back, before the faculties are released; Ctrl-C does the
+same, and a killed run's save in `substrate/fleetscript-lifts/` is restored by the next run on that body. A
+lockdown is NOT lifted: the no-combat lock, a posture that owns the confinement, a movement region or banned
+destination (`keepConfinement` in `tools/m59-confine-lift.mjs`). Opt out with `waives: ['confineLift']`, or
+`walk(to, { keepConfinement: true })` for one walk. A script that lifts on its own (hall-sell-mundane,
+m59-errand-posture) does so before its first walk, so the two never overlap.
+
 **Two of those are the ones a hand-written script always misses.**
 
 - **`busy` does not stop the keeper, and it does not stop a bot.** `busy` is broker-side.

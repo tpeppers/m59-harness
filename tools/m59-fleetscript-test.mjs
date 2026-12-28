@@ -32,6 +32,12 @@ process.env.M59_KEEPER_BAND_REGISTRY = join(BAND_DIR, 'keeper-bands.json');
 // A TEN-SECOND HEARTBEAT IS UNTESTABLE AND THE BUG IT CARRIED WAS A LAPSED LEASE. Set before
 // the module is imported, because the interval is read at load.
 process.env.M59_KEEPER_BEAT_MS = '400';
+// GUARANTEE `confineLift` writes the orders it will put back, and reads the posture saves of the fleet. Neither may
+// be the checkout's real substrate: a scratch directory each, set before the module is imported.
+const LIFT_DIR = mkdtempSync(join(tmpdir(), 'm59-lift-'));
+process.env.M59_CONFINE_LIFT_DIR = LIFT_DIR;
+const POSTURE_SAVES = mkdtempSync(join(tmpdir(), 'm59-posture-saves-'));
+process.env.M59_POSTURE_SAVES = POSTURE_SAVES;
 const KEEPER_PORT = 19900;
 
 const { stateFileFor } = await import('./m59-fleetpath.mjs');
@@ -1358,10 +1364,12 @@ console.log('a walk CANCELLED BY ANOTHER ISSUER says who did it (2026-10-04, buy
   ok('and the cancel is logged as it happens', logs.some(l => /CANCELLED BY ANOTHER ISSUER: walk to 714/.test(l)));
 }
 
-console.log('a walk out of the confinement is refused before it starts (2026-10-19, Bunsen 45 -> 113)');
+console.log('a walk out of a confinement that will not lift is refused before it starts (2026-10-19, Bunsen 45 -> 113)');
 {
   // Background travel answers `started: true` and the keeper's confinement refusal is never
-  // read, so the step polled a motionless body for its whole budget, three times over.
+  // read, so the step polled a motionless body for its whole budget, three times over. Since
+  // `confineLift` (2026-12-28) a routine confinement is lifted first; one that does not lift
+  // (here a keeper that ignores the push) is still refused, before any travel.
   const sent = fakeBroker({
     rooms: { a1: 45 }, unreachable: new Set([113]),
     autopilotStatus: { mode: 'farm', policy: { assignedRoom: 45, confineRooms: [45] } },
@@ -1372,7 +1380,12 @@ console.log('a walk out of the confinement is refused before it starts (2026-10-
   });
   ok('the walk fails, naming the confinement', r.results.a1.ok === false
      && /confined to 45 and refuses every journey to 113/.test(r.results.a1.why ?? ''), JSON.stringify(r.results.a1));
+  ok('and says the lift did not take', /not lifted for the errand: the lift did not take/.test(r.results.a1.why ?? ''),
+     r.results.a1.why);
   ok('and never sends a travel', !sent.some(c => c.name === 'travel'));
+  ok('and the attempted lift is put straight back (no half-lifted farmer)',
+     sent.filter(c => c.name === 'autopilot' && c.action === 'start').at(-1)?.mode === 'farm',
+     JSON.stringify(sent.filter(c => c.name === 'autopilot' && c.action === 'start')));
   const sent2 = fakeBroker({
     rooms: { a1: 45 }, autopilotStatus: { mode: 'farm', policy: { confineRooms: [45, 113] } },
   });
@@ -1381,6 +1394,160 @@ console.log('a walk out of the confinement is refused before it starts (2026-10-
     pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(113)],
   });
   ok('a destination inside the confinement still walks', sent2.some(c => c.name === 'travel'), JSON.stringify(r2.results.a1));
+  ok('and nothing is lifted for it', !sent2.some(c => c.name === 'autopilot' && c.action === 'start'));
+}
+
+// A KEEPER WITH A FARM STRATEGY, AS THE BROKER AND KEEPER BEHAVE. The orders are replayed from every
+// `autopilot start` the run sent; while a strategy is assigned its file lays its own confinement and station
+// OVER the orders (a pushed confine_rooms goes underneath and changes nothing effective), and unassigning it
+// gives the orders back. `policy_orders` is the orders view the keeper publishes.
+function strategyKeeper({ orders, file = { confineRooms: [563, 583, 113], assignedRoom: 563 }, extra = {}, ignoreRestore = false }) {
+  return ({ sent }) => {
+    let mode = orders.mode;
+    const o = { ...orders.policy };
+    let starts = sent.filter(c => c.name === 'autopilot' && c.action === 'start');
+    if (ignoreRestore) starts = starts.slice(0, 1);
+    for (const a of starts) {
+      if (a.mode !== undefined) mode = a.mode;
+      if (a.farm_strategy !== undefined) o.farmStrategy = a.farm_strategy || null;
+      if (a.confine_rooms !== undefined) o.confineRooms = a.confine_rooms?.length ? a.confine_rooms : null;
+      if (a.hunt !== undefined) { const h = [].concat(a.hunt ?? []); o.hunt = !h.length ? null : h.length === 1 ? h[0] : h; }
+      if (a.assigned_room !== undefined) o.assignedRoom = a.assigned_room;
+      if (a.town_trips !== undefined) o.townTrips = a.town_trips;
+    }
+    const policy = { ...o, ...(o.farmStrategy ? file : {}), ...extra };
+    return { mode, policy, policy_orders: o };
+  };
+}
+const ANIMAL = { mode: 'farm', policy: { farmStrategy: 'touch-zap-fungus', confineRooms: null, hunt: 'fungus beast',
+                                         assignedRoom: 39, townTrips: false } };
+const starts = sent => sent.filter(c => c.name === 'autopilot' && c.action === 'start');
+
+console.log("a walk out of a FARM STRATEGY's confinement lifts it for the errand and puts the exact orders back (2026-12-28, Animal -> 704)");
+{
+  const sent = fakeBroker({ rooms: { a1: 563 }, autopilotStatus: strategyKeeper({ orders: ANIMAL }) });
+  const logs = [];
+  const r = await fleetScript({
+    name: 'depot-deposit', fleet: 'testfleet', agents: ['a1'], onLog: (...x) => logs.push(x.join(' ')),
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704), { ...walk(563), always: true }],
+  });
+  ok('the errand completes', r.results.a1.ok === true, JSON.stringify(r.results.a1));
+  ok('and the walk to 704 was sent', sent.some(c => c.name === 'travel' && c.to === 704));
+  const st = starts(sent);
+  const liftAt = sent.indexOf(st[0]), walkAt = sent.findIndex(c => c.name === 'travel' && c.to === 704);
+  ok('the lift goes out BEFORE the walk', liftAt >= 0 && liftAt < walkAt, `${liftAt} vs ${walkAt}`);
+  ok("the lift is the operator's own: survive, strategy unassigned, confine_rooms and hunt cleared",
+     st[0]?.mode === 'survive' && st[0]?.farm_strategy === null && Array.isArray(st[0]?.confine_rooms)
+       && !st[0].confine_rooms.length && Array.isArray(st[0]?.hunt) && !st[0].hunt.length, JSON.stringify(st[0]));
+  ok('exactly one lift and one restore for the run, though two walks ran', st.length === 2, JSON.stringify(st));
+  const back = st[1] ?? {};
+  ok('the restore puts back the EXACT orders (mode, strategy, hunt, station, confinement, town trips)',
+     back.mode === 'farm' && back.farm_strategy === 'touch-zap-fungus' && back.hunt === 'fungus beast'
+       && back.assigned_room === 39 && Array.isArray(back.confine_rooms) && !back.confine_rooms.length
+       && back.town_trips === false, JSON.stringify(back));
+  ok('the restore re-assigns the strategy it already had even if its requirements now read unmet',
+     [].concat(back.accept ?? []).includes('requires_unmet'), JSON.stringify(back));
+  const restoreAt = sent.indexOf(back), releaseAt = sent.findIndex(c => c.name === 'autopilot' && c.action === 'free');
+  ok('the restore goes out after the last walk and before the body is freed',
+     restoreAt > sent.findIndex(c => c.name === 'travel' && c.to === 563) && restoreAt < releaseAt, `${restoreAt} vs free ${releaseAt}`);
+  ok('it says so, and reads the orders back', logs.some(l => /LIFTED for the errand/.test(l))
+     && logs.some(l => /orders put back after the confinement lift, and read back/.test(l)), logs.filter(l => /lift|orders/i.test(l)).join(' | '));
+  const { readLift } = await import('./m59-confine-lift.mjs');
+  ok('and leaves no lift save behind', readLift('testfleet', 'a1') === null);
+}
+
+console.log('the orders go back on the FAILURE path too, and on a thrown step');
+{
+  const sent = fakeBroker({ rooms: { a1: 563 }, unreachable: new Set([37]), autopilotStatus: strategyKeeper({ orders: ANIMAL }) });
+  const r = await fleetScript({
+    name: 'learn-skill', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(37)],
+  });
+  ok('the walk fails (the teacher is unreachable here)', r.results.a1.ok === false, JSON.stringify(r.results.a1));
+  const st = starts(sent);
+  ok('and the orders were still put back', st.length === 2 && st[1].farm_strategy === 'touch-zap-fungus' && st[1].mode === 'farm',
+     JSON.stringify(st));
+  const sent2 = fakeBroker({ rooms: { a1: 563 }, autopilotStatus: strategyKeeper({ orders: ANIMAL }) });
+  const r2 = await fleetScript({
+    name: 'throws', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60,
+    steps: [walk(704), verify(async () => { throw new Error('boom'); }, 'boom')],
+  });
+  const st2 = starts(sent2);
+  ok('a step that throws still gets its orders back', r2.results.a1.ok === false && st2.length === 2
+     && st2[1].farm_strategy === 'touch-zap-fungus', JSON.stringify(st2));
+}
+
+console.log('a confinement that exists for SAFETY is never lifted');
+{
+  const lock = fakeBroker({ rooms: { a1: 38 }, autopilotStatus: strategyKeeper({
+    orders: { mode: 'survive', policy: { confineRooms: [38], assignedRoom: 38 } }, extra: { lockNoCombat: true } }) });
+  const r = await fleetScript({ name: 'lockdown', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704)] });
+  ok('the no-combat lock refuses the walk and names the lock', r.results.a1.ok === false
+     && /no-combat LOCK/.test(r.results.a1.why ?? ''), r.results.a1.why);
+  ok('and nothing was pushed to lift it', !starts(lock).length && !lock.some(c => c.name === 'travel'));
+
+  writeFileSync(join(POSTURE_SAVES, 'stay-put.json'), JSON.stringify({ name: 'stay-put', active: true,
+    applied_at: '2026-12-28T00:00:00Z', units: { a1: { before: { confine_rooms: null, town_trips: true } } } }));
+  const post = fakeBroker({ rooms: { a1: 563 }, autopilotStatus: strategyKeeper({ orders: ANIMAL }) });
+  const r2 = await fleetScript({ name: 'under-posture', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704)] });
+  ok('a posture that owns the confinement refuses it, naming the posture', r2.results.a1.ok === false
+     && /posture "stay-put" is on/.test(r2.results.a1.why ?? ''), r2.results.a1.why);
+  ok('and nothing was pushed', !starts(post).length);
+  rmSync(join(POSTURE_SAVES, 'stay-put.json'));
+
+  const region = fakeBroker({ rooms: { a1: 563 }, autopilotStatus: strategyKeeper({ orders: ANIMAL,
+    extra: { movementRegion: { version: 1, id: 'fungus', rooms: [563, 583] } } }) });
+  const r3 = await fleetScript({ name: 'region', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704)] });
+  ok('a movement region without the destination refuses it', /movement region "fungus"/.test(r3.results.a1.why ?? '')
+     && !starts(region).length, r3.results.a1.why);
+}
+
+console.log('the lift is opt-out: per script by waiver, per walk by keepConfinement');
+{
+  const sent = fakeBroker({ rooms: { a1: 563 }, autopilotStatus: strategyKeeper({ orders: ANIMAL }) });
+  const r = await fleetScript({ name: 'waived', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    unsafe: { reason: 'this errand must never move a farmer off its post', waives: ['confineLift'] },
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704)] });
+  ok('a waived lift refuses as before, naming the waiver', r.results.a1.ok === false
+     && /`confineLift` guarantee is waived/.test(r.results.a1.why ?? ''), r.results.a1.why);
+  ok('and pushes nothing', !starts(sent).length);
+  const sent2 = fakeBroker({ rooms: { a1: 563 }, autopilotStatus: strategyKeeper({ orders: ANIMAL }) });
+  const r2 = await fleetScript({ name: 'kept', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704, { keepConfinement: true })] });
+  ok('a walk that says keepConfinement is refused and lifts nothing', r2.results.a1.ok === false
+     && /keepConfinement: true/.test(r2.results.a1.why ?? '') && !starts(sent2).length, r2.results.a1.why);
+}
+
+console.log("a killed run's lift is put back by the next run on that body, and a restore that does not read back is kept");
+{
+  const { writeLift, readLift } = await import('./m59-confine-lift.mjs');
+  writeLift('testfleet', 'a1', { agent: 'a1', fleet: 'testfleet', script: 'depot-deposit', run: 'dead', pid: 999999,
+                                 at: '2026-12-28T00:00:00Z', orders: { mode: 'farm', farm_strategy: 'touch-zap-fungus',
+                                   confine_rooms: [], hunt: 'fungus beast', assigned_room: 39, town_trips: false } });
+  const sent = fakeBroker({ rooms: { a1: 704 }, autopilotStatus: strategyKeeper({
+    orders: { mode: 'survive', policy: { farmStrategy: null, confineRooms: null, hunt: null, assignedRoom: 39, townTrips: false } } }) });
+  const logs = [];
+  await fleetScript({ name: 'next', fleet: 'testfleet', agents: ['a1'], onLog: (...x) => logs.push(x.join(' ')),
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [verify(async () => true)] });
+  const st = starts(sent);
+  ok('the orphan is restored before the plan runs', st.length === 1 && st[0].farm_strategy === 'touch-zap-fungus'
+     && st[0].mode === 'farm', JSON.stringify(st));
+  ok('it says whose lift it was', logs.some(l => /left by depot-deposit .* was never put back/.test(l)), logs.join(' | '));
+  ok('and the save is gone once it reads back', readLift('testfleet', 'a1') === null);
+
+  const sent2 = fakeBroker({ rooms: { a1: 563 }, autopilotStatus: strategyKeeper({ orders: ANIMAL, ignoreRestore: true }) });
+  const logs2 = [];
+  await fleetScript({ name: 'stuck', fleet: 'testfleet', agents: ['a1'], onLog: (...x) => logs2.push(x.join(' ')),
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704)] });
+  ok('a restore that does not read back is said out loud, with the orders to push by hand',
+     logs2.some(l => /did NOT read back .*farm_strategy wanted "touch-zap-fungus"/.test(l)), logs2.filter(l => /read back/.test(l)).join(' | '));
+  ok('and its save is kept for the next run', readLift('testfleet', 'a1')?.orders?.farm_strategy === 'touch-zap-fungus');
+  const { dropLift } = await import('./m59-confine-lift.mjs');
+  dropLift('testfleet', 'a1');
 }
 
 console.log('a step marked `anywhere` survives a skipped leg');

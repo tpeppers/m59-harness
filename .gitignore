@@ -26,6 +26,8 @@ node_modules/
 /substrate/overrides-*.json
 /substrate/overrides-*.json.tmp-*
 /substrate/courier-purchases/
+# FleetScript guarantee `confineLift` (m59-confine-lift.mjs): the orders a running errand will put back, per character.
+/substrate/fleetscript-lifts/
 /substrate/fleet-state.json.*
 # Named fleets (--fleet <name>) keep a roster each under here. Same plaintext
 # passwords as the file above, one file per server, so the whole directory goes —

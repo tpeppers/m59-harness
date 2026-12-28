@@ -180,6 +180,8 @@ import { createIncidentLog } from './m59-movement-incidents.mjs';
 import { epochId } from './m59-epoch.mjs';
 import { createRunTelemetry, scriptDomains } from './m59-activity-telemetry.mjs';
 import { STALE_ID_REASON } from './m59-idgen.mjs';
+import { confinementOf, confinedAway, keepConfinement, ordersBefore, liftArgs, restoreArgs, restoreMisses,
+         readLift, writeLift, dropLift, liftOrphaned, readPostureSaves } from './m59-confine-lift.mjs';
 export { attackPlayer, killPlayer, ambushPlayer } from './m59-combat-orders.mjs';
 export { combatOrder } from './m59-combat-order.mjs';
 
@@ -1372,6 +1374,21 @@ export const UNSAFE_GUARANTEES = Object.freeze({
               'the walk of the Piggy run kept going after its owner process died, while the next start ' +
               'reported only "took over a stale lock". 06:15-06:30Z',
   },
+  confineLift: {
+    what: "a walk out of the keeper's ROUTINE confinement (its farm strategy's, or its station's confine_rooms) " +
+          'lifts it for the errand -- mode survive, the strategy unassigned, confine_rooms and hunt cleared -- and ' +
+          'puts the exact saved orders back when the run ends, however it ends (failure, throw, Ctrl-C; a killed ' +
+          "run's lift is put back by the next run on that body). A lockdown is still refused: the no-combat lock, " +
+          'a posture that owns the confinement, a movement region or a banned destination. Waived, every walk out ' +
+          'of a confinement is refused as before; `walk(to, { keepConfinement: true })` refuses one walk',
+    since: '2026-12-28',
+    incident: 'twice in one day the walk step refused "the keeper is confined to 563/583/.../113 and refuses every ' +
+              'journey to 704 -- clear confine_rooms for this errand (and restore it after)": depot-deposit for ' +
+              "Animal (touch-zap-fungus) and the planned-learning errand for Janice (cv-skeleton-laps, teacher in " +
+              '37). The operator lifted and restored by hand for each errand, the reagent-buy supervisor did it in ' +
+              'code, and four fleetscripts carried a copy each. And confine_rooms:[] alone does nothing under a ' +
+              "farm strategy: the file's overlay keeps its own value, so the strategy has to be unassigned too",
+  },
   coordUnits: {
     what: 'coordinates carry their space (square / protocol / client) instead of being bare numbers',
     since: '2026-09-05',
@@ -2451,6 +2468,105 @@ const BUSY_RACE_MS = Number(process.env.M59_BUSY_RACE_MS ?? 2_500);
 // matches it: a walk never outwaits an order the keeper has already let go of.
 const SURVIVAL_PAUSE_MS = Number(process.env.M59_SURVIVAL_PAUSE_MS ?? 30 * 60_000);
 
+// ---------------------------------------------------------------- guarantee `confineLift`
+//
+// The lift and its restore. m59-confine-lift.mjs decides what may be lifted and what has to read back; this half
+// talks to the broker. ONE LIFT PER CHARACTER PER RUN: the orders saved are the ones the character had before the
+// first walk that needed it, and a later walk out of a confinement that came back (a keeper handoff re-imposing
+// the roster) lifts again without overwriting that save. Written to disk BEFORE anything is pushed, so a killed
+// run leaves the orders to go back to rather than a farmer stuck in survive mode (`restoreOrphanLift`).
+const LIFT_CALL_MS = 60_000;
+const ACTIVE_LIFTS = new Map();   // agent -> runId, for the lifts a run in THIS process still holds
+
+async function autopilotStatus(agent) {
+  return call('autopilot', { agent, action: 'status' }, 30_000).catch(() => null);
+}
+async function ordersView(status) {
+  const st = status?.autopilot_status ?? status;
+  try { const { ordersFromStatus } = await import('./m59-strategy-engine.mjs'); return ordersFromStatus(st) ?? st?.policy ?? {}; }
+  catch { return st?.policy_orders ?? st?.policy ?? {}; }
+}
+
+async function liftConfinement(ctx, agent, to, status, { stepKeeps = false } = {}) {
+  if (ctx.confineLiftWaived) return { ok: false, why: `the \`confineLift\` guarantee is waived by this script (${ctx.confineLiftWaived})` };
+  if (stepKeeps) return { ok: false, why: 'this walk says keepConfinement: true' };
+  const keep = keepConfinement(status, to, { agent, saves: readPostureSaves(ctx.fleet) });
+  if (keep) return { ok: false, why: keep };
+  const was = confinementOf(status);
+  let lift = ctx.lifts.get(agent);
+  if (!lift) {
+    const saved = ordersBefore(status, await ordersView(status));
+    lift = { agent, fleet: ctx.fleet ?? null, script: ctx.name ?? null, run: ctx.runId ?? null, pid: process.pid,
+             at: new Date().toISOString(), to, confined: was, orders: saved };
+    try { writeLift(ctx.fleet, agent, lift); }
+    catch (e) { return { ok: false, why: `the orders to put back could not be saved (${e.message}), so nothing was lifted` }; }
+    ctx.lifts.set(agent, lift);
+    ACTIVE_LIFTS.set(agent, ctx.runId);
+  }
+  const r = await call('autopilot', { agent, action: 'start', ...liftArgs(lift.orders),
+    why: `fleetscript ${ctx.name}: confinement lifted for the walk to ${to}` }, LIFT_CALL_MS)
+    .catch(e => ({ error: e?.message ?? String(e) }));
+  const now = await autopilotStatus(agent);
+  if (now && !confinedAway(now, to)) {
+    ctx.log(agent, `confined to ${was.join('/')}, which does not hold ${to}: LIFTED for the errand ` +
+                   `(${JSON.stringify(liftArgs(lift.orders))}); orders saved to put back when the run ends: ` +
+                   JSON.stringify(lift.orders));
+    try { recordEvent(agent, 'confine_lift', { what: 'lifted', script: ctx.name, run: ctx.runId, to, confined: was,
+                                               orders: lift.orders }); } catch {}
+    return { ok: true, status: now };
+  }
+  // A LIFT THAT DID NOT TAKE IS PUT STRAIGHT BACK, so a refused walk never leaves a half-lifted farmer behind.
+  const still = confinementOf(now);
+  const why = `the lift did not take (${r?.error ?? r?.reason ?? (now ? `still confined to ${still?.join('/')}` : 'status unreadable')})`;
+  await restoreConfinement(ctx, agent, { why: 'the lift did not take' });
+  return { ok: false, why };
+}
+
+async function restoreConfinement(ctx, agent, { why = 'the run is over' } = {}) {
+  const lift = ctx.lifts?.get(agent);
+  if (!lift) return null;
+  ctx.lifts.delete(agent);
+  if (ACTIVE_LIFTS.get(agent) === ctx.runId) ACTIVE_LIFTS.delete(agent);
+  return putOrdersBack(agent, lift, { log: (...a) => ctx.log(agent, ...a), why: `fleetscript ${ctx.name}: ${why}`,
+                                      fleet: ctx.fleet, script: ctx.name, run: ctx.runId });
+}
+
+async function putOrdersBack(agent, lift, { log, why, fleet, script = null, run = null }) {
+  const args = restoreArgs(lift.orders);
+  const r = await call('autopilot', { agent, action: 'start', ...args, why: `${why}; orders put back` }, LIFT_CALL_MS)
+    .catch(e => ({ error: e?.message ?? String(e) }));
+  const now = await autopilotStatus(agent);
+  const misses = now ? restoreMisses(lift.orders, now, await ordersView(now)) : null;
+  const okBack = !r?.error && r?.started !== false && Array.isArray(misses) && !misses.length;
+  try { recordEvent(agent, 'confine_lift', { what: okBack ? 'restored' : 'restore_failed', script, run, orders: lift.orders,
+                                             misses, error: r?.error ?? r?.reason ?? null }); } catch {}
+  if (okBack) {
+    dropLift(fleet, agent);
+    log(`orders put back after the confinement lift, and read back: ${JSON.stringify(lift.orders)}`);
+    return { ok: true };
+  }
+  // KEPT ON DISK, SAID OUT LOUD. The next run on this body restores it (restoreOrphanLift); until then a person
+  // has the exact orders in front of them.
+  log(`WARNING: the orders saved before the confinement lift did NOT read back ` +
+      `(${r?.error ?? r?.reason ?? (misses ? misses.map(m => `${m.key} wanted ${JSON.stringify(m.wanted)} got ${JSON.stringify(m.got)}`).join('; ') : 'status unreadable')}). ` +
+      `Put them back by hand: autopilot start ${JSON.stringify(args)} -- the save stays in substrate/fleetscript-lifts`);
+  return { ok: false, misses, error: r?.error ?? null };
+}
+
+// A LIFT A KILLED RUN LEFT BEHIND IS PUT BACK BEFORE THIS RUN PLANS ANYTHING. Without it a run killed mid-errand
+// (a force-kill, a broker restart taking the runner) leaves the farmer in survive mode with no strategy for good.
+async function restoreOrphanLift(ctx, agent) {
+  const row = readLift(ctx.fleet, agent);
+  if (!row) return null;
+  if (!liftOrphaned(row, { activeHere: ACTIVE_LIFTS.has(agent) })) {
+    ctx.log(agent, `a confinement lift by ${row.script ?? '?'} (pid ${row.pid}) is still live; leaving its save alone`);
+    return null;
+  }
+  ctx.log(agent, `a confinement lift left by ${row.script ?? '?'} (pid ${row.pid}, ${row.at}) was never put back -- restoring it first`);
+  return putOrdersBack(agent, row, { log: (...a) => ctx.log(agent, ...a), why: `fleetscript ${ctx.name}: an earlier run's lift`,
+                                     fleet: ctx.fleet, script: ctx.name, run: ctx.runId });
+}
+
 // The walk, with the errand's own-walk marker cleared however it ends (see holdKeeper's take-back).
 // A WALK THAT FAILED LEAVES A MOVEMENT INCIDENT (m59-movement-incidents.mjs) — where it set out
 // from, where it was going, who cancelled it — so the failure is a chunk a script can replay
@@ -2525,7 +2641,7 @@ function recordWalkIncident(ctx, agent, to, r, trace) {
   } catch { /* a record never fails the errand */ }
 }
 
-async function compiledWalkInner(ctx, agent, to, { minHealth, despiteHazard = null, plateauOk = null, leaveRecoveryAt = null, trace = {} }) {
+async function compiledWalkInner(ctx, agent, to, { minHealth, despiteHazard = null, plateauOk = null, leaveRecoveryAt = null, keepConfinement: keepThisOne = false, trace = {} }) {
   // A WALK TO A NON-ROOM IS A REFUSAL, NOT A JOURNEY.
   //
   // Logged live on 2026-09-03: `t11 walking 53 -> null, budget 490s`. A destination that is
@@ -2589,7 +2705,18 @@ async function compiledWalkInner(ctx, agent, to, { minHealth, despiteHazard = nu
   // room. Said once, before setting out — a warning and a recorded cause, never a silent change
   // of the character's orders (docs/m59-boundary.md). The 2026-10-04 buy-spell walk to 714 was
   // fought this way by an assigned room of 48.
-  const postureStatus = await call('autopilot', { agent, action: 'status' }, 30_000).catch(() => null);
+  let postureStatus = await call('autopilot', { agent, action: 'status' }, 30_000).catch(() => null);
+  // GUARANTEE `confineLift`: A ROUTINE CONFINEMENT IS LIFTED FOR THE ERRAND, BEFORE THE POSTURE IS JUDGED.
+  // The refusal below used to be the end of it, and its own text named the remedy -- which the operator then
+  // applied by hand, errand after errand (2026-12-28: depot-deposit for Animal, learn-skill for Janice). The
+  // remedy is mechanical, so it is compiled: save the orders, lift, walk, and put them back in runOne's finally.
+  // A lockdown is not routine and is still refused, with the reason (m59-confine-lift.mjs keepConfinement).
+  let liftRefusal = null;
+  if (postureStatus && confinedAway(postureStatus, to)) {
+    const lifted = await liftConfinement(ctx, agent, to, postureStatus, { stepKeeps: keepThisOne });
+    if (lifted.ok) postureStatus = lifted.status ?? postureStatus;
+    else liftRefusal = lifted.why;
+  }
   const posture = postureStatus ? postureConflict(postureStatus, to) : null;
   if (posture) ctx.log(agent, `WARNING: ${posture}`);
   // A CONFINEMENT IS NOT A WARNING, IT IS A REFUSAL — and it arrives too late to see. The keeper's
@@ -2598,11 +2725,14 @@ async function compiledWalkInner(ctx, agent, to, { minHealth, despiteHazard = nu
   // lands in a job nobody reads. Bunsen, 2026-10-19: two runs of 45 -> 113, three attempts each,
   // ~570s apiece polling a body that never left r26c19, ten refusals in the ledger. Lift the
   // confinement in the errand (and put it back) to walk out on purpose.
-  const confined = (postureStatus?.autopilot_status ?? postureStatus)?.policy?.confineRooms;
-  if (Array.isArray(confined) && confined.length && !confined.map(Number).includes(to))
-    return { ok: false, never_started: true, confined: confined.map(Number),
+  // WHAT IS LEFT is a confinement the lift would not or could not touch (`liftRefusal` says which), or a waived
+  // lift; either way it is the same refusal it always was, before a packet goes out.
+  const confined = confinementOf(postureStatus);
+  if (confined && !confined.includes(to))
+    return { ok: false, never_started: true, confined, ...(liftRefusal ? { not_lifted: liftRefusal } : {}),
              why: `the keeper is confined to ${confined.join('/')} and refuses every journey to ${to} — ` +
-                  'clear confine_rooms for this errand (and restore it after) to walk out on purpose' };
+                  (liftRefusal ? `not lifted for the errand: ${liftRefusal}`
+                    : 'clear confine_rooms for this errand (and restore it after) to walk out on purpose') };
   const withCause = (why) => preempted.length
     ? `${why}. ${preempted.length === 1 ? 'Its journey was' : `Its journey was ${preempted.length} times`} ` +
       `cancelled by another issuer: ${preempted.map(p => p.summary ?? describePreemption(p)).join('; ')}` +
@@ -3506,6 +3636,7 @@ async function runStep(ctx, agent, rawStep, state) {
       return compiledWalk(ctx, agent, step.to, { minHealth: step.minHealth ?? ctx.minHealth,
                                                  despiteHazard: step.despiteHazard ?? null,
                                                  plateauOk: step.plateauOk ?? null, leaveRecoveryAt: step.leaveRecoveryAt ?? null,
+                                                 keepConfinement: step.keepConfinement === true,
                                                  // for the incident record only: see plannedSkip
                                                  optional: !!rawStep.optional, dynamicTo: typeof rawStep.to === 'function' });
 
@@ -5855,7 +5986,11 @@ They are driven by tools/m59-menagerie.mjs and ` +
                 // the step or the entry in UNSAFE_GUARANTEES is decoration — the same failure
                 // as a setting that silently does nothing, which is how `purpose` stayed out
                 // of a schema for a year with every audit switched off.
-                safeRestWaived: waived.has('safeRest') ? (waiver.reason ?? 'waived by the script') : null };
+                safeRestWaived: waived.has('safeRest') ? (waiver.reason ?? 'waived by the script') : null,
+                // GUARANTEE `confineLift`: the lifts this run holds, agent -> the saved orders. Restored in runOne's
+                // finally and in the signal handler, which are the two ways a run ends that this process sees.
+                lifts: new Map(),
+                confineLiftWaived: waived.has('confineLift') ? (waiver.reason ?? 'waived by the script') : null };
   const held = new Set();
 
   // RULE 2, and the part every script got wrong: freeing on the abnormal exits too. A
@@ -5869,7 +6004,12 @@ They are driven by tools/m59-menagerie.mjs and ` +
   // Removed again in the finally: these are per-RUN, and a long-lived process that calls
   // fleetScript repeatedly would otherwise accumulate one set per call until node warns
   // about a leak — which is a real handle leak, not just noise.
-  const onSignal = () => { freeAll().finally(() => process.exit(130)); };
+  // The lifts go back BEFORE the free: a farmer handed back in the errand's survive posture is the failure
+  // `confineLift` exists to prevent, and a Ctrl-C is the commonest way a run ends early.
+  const restoreAllLifts = () => Promise.race([
+    Promise.all([...ctx.lifts.keys()].map(a => restoreConfinement(ctx, a, { why: 'the run was interrupted' }).catch(() => {}))),
+    sleep(LIFT_CALL_MS)]);
+  const onSignal = () => { restoreAllLifts().catch(() => {}).then(freeAll).finally(() => process.exit(130)); };
   const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const sig of SIGNALS) { try { process.once(sig, onSignal); } catch { /* not here */ } }
   const dropSignalHandlers = () => {
@@ -5956,6 +6096,9 @@ They are driven by tools/m59-menagerie.mjs and ` +
         }
         ctx.log(agent, `starts in room ${here.room ?? '?'}${here.name ? ` (${here.name})` : ''}, read live`);
       }
+      // GUARANTEE `confineLift`: an earlier run's lift that was never put back goes back now, before the plan is
+      // built and before any walk decides whether it needs to lift again.
+      await restoreOrphanLift(ctx, agent).catch(e => ctx.log(agent, `could not check for an earlier confinement lift: ${e.message}`));
       const plan = typeof steps === 'function' ? await steps(agent, state) : steps;
       domains = scriptDomains({ name, description: telemetry.description, steps: Array.isArray(plan) ? plan : [], domains });
       activity.event(agent, 'run_plan', { domains, room: state.startRoom });
@@ -6284,6 +6427,10 @@ They are driven by tools/m59-menagerie.mjs and ` +
       // we asked for. Handing the faculties back without cancelling gives it a journey it
       // never chose, across the roads that kill this fleet.
       await hold.cancelJourney?.('the fleet errand ended').catch(() => {});
+      // GUARANTEE `confineLift`: THE ORDERS GO BACK BEFORE THE LEGS DO. Whatever ended the run, a confinement it
+      // lifted is restored here, while the faculties are still held, so the keeper never gets the body back in the
+      // errand's survive posture. Read back; a restore that did not take stays on disk and is said out loud.
+      await restoreConfinement(ctx, agent).catch(e => ctx.log(agent, `could not put the orders back: ${e.message}`));
       // Faculties second: give the character its own legs back before anything else is
       // allowed to notice it is free.
       await hold.release().catch(() => {});
