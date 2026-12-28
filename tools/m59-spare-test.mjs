@@ -59,6 +59,17 @@ await ok('the attack veto refuses the packet at a spared monster, and only at on
     'the session installs it on every client, so every path that reaches c.attack is covered');
 });
 
+await ok('a person who leads the character may order a blow at one spared creature, for as long as that order runs', () => {
+  const { s, c } = room();
+  s.job = { done: false, orderedTarget: 3 };
+  assert.equal(vetoSpared(s, c, 3), false, 'the ordered one');
+  const twin = [...c.room.objects.values()].find(o => o.id !== 3 && isSpared(c, o, ['spider']));
+  assert.equal(vetoSpared(s, c, twin.id), true, 'its namesake is still spared');
+  s.job.cancelled = true; assert.equal(vetoSpared(s, c, 3), true, 'not after the order was cancelled');
+  s.job = { done: true, orderedTarget: 3 }; assert.equal(vetoSpared(s, c, 3), true, 'nor after it ended');
+  s.job = { done: false }; assert.equal(vetoSpared(s, c, 3), true, 'the character\'s own fights keep the rule');
+});
+
 await ok('ctx.contents(): the room as data -- kinds, squares, nearest first, spared and fleetmate marked', () => {
   const { c } = room();
   const list = roomContents(c, { policy: { spareCreatures: ['spider'] } });

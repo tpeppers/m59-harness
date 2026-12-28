@@ -796,6 +796,9 @@ export class AllyOrders {
 
 // ---------------------------------------------------------------- the roster a client shows
 const part = v => Number.isFinite(v?.value) ? { value: v.value, max: Number.isFinite(v.max) ? v.max : null } : null;
+// Vigor runs to 200 for everybody (player.kod). The look carries no maximum, and the server's own "max" is the 100 one
+// rests to, so a client that drew what it was given drew no bar, or one that was always full.
+const vigorPart = v => Number.isFinite(v?.value) ? { value: v.value, max: 200 } : null;
 
 /** One row for each ally: who, where, how they are, what they are doing, and what is wrong. */
 // A picture older than this says nothing about how somebody is now.
@@ -824,7 +827,7 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
     return { agent, character: row.character ?? null, driver: person ? 'person' : seen ? 'bot' : 'offline',
       room: seen ? { num: look.room.num, name: look.room.name ?? null } : null, at: seen ? sq(look.you) : null,
       object_id: seen ? look.you?.object_id ?? null : null,
-      health, mana: part(v.mana), vigor: part(v.vigor),
+      health, mana: part(v.mana), vigor: vigorPart(v.vigor),
       led_by, activity: led_by && !o.order ? `led by ${led_by}` : typeof row.activity === 'string' ? plain(row.activity, 'busy').slice(0, 120) : null,
       command: control.lease_state ?? 'blocked', ...(control.blocked_reason ? { cannot_command: plain(control.blocked_reason, 'they cannot be led just now') } : {}),
       seen_at: at, age_ms: age, askable: p?.askable === true, shared: person ? p?.shared ?? { pack: false, vault: false, abilities: false, vitals: false } : null,
@@ -836,7 +839,7 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
     if (agents.includes(p.agent) || !(p.askable || Object.values(p.shared ?? {}).some(Boolean))) continue;
     const v = p.vitals ?? {}, health = part(v.health);
     rows.push({ agent: p.agent, character: p.character ?? null, driver: 'person', room: p.room ?? null, at: p.at ?? null, object_id: p.object_id ?? null,
-      health, mana: part(v.mana), vigor: part(v.vigor), activity: p.activity ?? null, command: 'blocked', cannot_command: 'a person plays them; they are asked',
+      health, mana: part(v.mana), vigor: vigorPart(v.vigor), activity: p.activity ?? null, command: 'blocked', cannot_command: 'a person plays them; they are asked',
       seen_at: p.seen_at ?? null, age_ms: Number.isFinite(p.seen_at) ? Math.max(0, now - p.seen_at) : null, askable: p.askable === true, shared: p.shared ?? null, paused_work: null,
       order: p.order ?? null, queued: [], recent: list(p.recent),
       alerts: health && health.max > 0 && health.value / health.max <= LOW_HEALTH ? [{ kind: health.value <= 0 ? 'dead' : 'hurt', text: health.value <= 0 ? 'has died' : 'badly hurt' }] : [] });

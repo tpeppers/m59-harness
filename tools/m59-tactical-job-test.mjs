@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { withPacketScope, bindPacketScope } from './m59-packet-scope.mjs';
 import { startTacticalJob, tacticalJobStatus, selectTacticalExit, checkTacticalBinding,
   tacticalExitDescriptor } from './m59-tactical-job.mjs';
+import { vetoSpared } from './m59-spare.mjs';
 import { OF, blocksMovement } from './m59-parse.mjs';
 
 let held = true, sent = [];
@@ -93,6 +94,18 @@ for (const crossed of [true, false]) {
   assert.equal(swings, 25);
   assert.equal(s.job.result.target_gone, true);
   assert.equal(tacticalJobStatus(s.job, { ...args, started_at: receipt.started_at }).state, 'completed');
+}
+// The character's own "leave these alive" does not bind the person who leads it; a veto that stays ends the order aloud.
+{
+  const spared = () => { const f = fixture(); f.s.sparePatterns = () => ['creature']; let swings = 0;
+    f.c.attack = id => { if (vetoSpared(f.s, f.c, id)) return false; if (++swings === 3) f.c.room.objects.delete(id); };
+    f.swings = () => swings; return f; };
+  const f = spared(); assert.equal(vetoSpared(f.s, f.c, 202), true, 'its own work spares it');
+  startTacticalJob(f.s, { policy: {} }, f.args, () => {}); await f.s.job.promise;
+  assert.equal(f.s.job.error, undefined); assert.equal(f.swings(), 3); assert.equal(f.s.job.result.target_gone, true);
+  const held = fixture(); let tries = 0; held.c.attack = () => { tries++; return false; };
+  startTacticalJob(held.s, { policy: {} }, held.args, () => {}); await held.s.job.promise;
+  assert.match(held.s.job.error, /own rules hold back/); assert.equal(tries, 1);
 }
 for (const failure of ['cancel', 'authority', 'health', 'room', 'target', 'player', 'connection']) {
   const { s, c, args } = fixture();

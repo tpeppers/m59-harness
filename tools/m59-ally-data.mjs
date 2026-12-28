@@ -44,7 +44,7 @@ export function allyDetail({ agent, character, driver = 'bot', now = Date.now(),
     schema: DETAIL_SCHEMA, agent, character: character ?? null, driver, at: now, shared,
     safety: typeof safety === 'boolean' ? safety : null,
     vitals: part('vitals', vitals?.at, vitals && (age(vitals.at, now) ?? Infinity) <= STALE_VITALS_MS
-      ? { health: gauge(vitals.health), mana: gauge(vitals.mana), vigor: gauge(vitals.vigor) } : null),
+      ? { health: gauge(vitals.health), mana: gauge(vitals.mana), vigor: vitals.vigor ? gauge({ ...vitals.vigor, max: 200 }) : null } : null),
     pack: part('pack', pack?.at, Array.isArray(pack?.items) ? { items: pack.items.slice(0, MAX_ITEMS) } : null),
     vault: !seen('vault') ? { state: 'not-shared' } : !Array.isArray(vaults) ? { state: 'unknown' } : !read.length ? { state: 'never-read' }
       : { state: 'known', at: vaultAt, age_ms: age(vaultAt, now), vaults: read.map(v => ({ where: String(v.where ?? v.npc ?? v.room ?? 'vault'),

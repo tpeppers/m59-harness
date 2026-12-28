@@ -48,11 +48,20 @@ export const sparePatternsOf = s => {
   try { return typeof s?.sparePatterns === 'function' ? s.sparePatterns() : null; } catch { return null; }
 };
 
+// A PERSON SAID "ATTACK THAT ONE". The spare list is what the character's own farm work leaves alive; it is not a rule
+// for whoever leads it. Until 2026-12-28 it was: a commander's exact attack order on a spider was accepted, walked up,
+// turned to face it and swung for minutes while this veto dropped every packet unsaid. The order names one object id,
+// under a live commander lease that the job's own guard checks before each packet, and ends with the job.
+export function orderedByPerson(session, id) {
+  const job = session?.job;
+  return !!job && !job.done && !job.cancelled && job.orderedTarget != null && job.orderedTarget === Number(id);
+}
+
 /** The attackVeto half: refuse an attack packet at a spared monster in the current room. */
 export function vetoSpared(session, client, id) {
   const patterns = sparePatternsOf(session);
   if (!patterns?.length) return false;
-  if (provokeExempt(session, id)) return false;
+  if (provokeExempt(session, id) || orderedByPerson(session, id)) return false;
   return isSpared(client, client?.room?.objects?.get?.(id), patterns);
 }
 

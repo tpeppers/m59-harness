@@ -10,6 +10,7 @@ import {planBodyDetour} from './m59-body-detour.mjs';
 import * as party from './m59-party.mjs';
 import {creatureByName,loadSpawns} from './m59-spawns.mjs';
 import {survivalDecisionSnapshot} from './m59-survival-decision.mjs';
+import {orderedByPerson} from './m59-spare.mjs';
 const SPAWNS=process.env.M59_SPAWN_FILE||new URL('../substrate/m59-spawns.json',import.meta.url);
 
 // A RENAME OVER A FILE ANOTHER KEEPER IS READING FAILS ON WINDOWS (EPERM/EBUSY/EACCES), and every keeper reads every
@@ -191,7 +192,7 @@ export async function refreshCooperation(ap) {
   }
   const co=ap.cooperation;if(!co)return;
   const c=s.client;if(!c)return;
-  c.cooperativeAttackVeto=id=>co.veto(id);
+  c.cooperativeAttackVeto=id=>!orderedByPerson(s,id)&&co.veto(id);
   c.cooperativeCastVeto=targets=>co.castVeto(targets);
   c.cooperativeCastSent=targets=>co.castSent(targets);
   c.cooperativeAttackSent=id=>co.sent(id);

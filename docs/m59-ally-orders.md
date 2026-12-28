@@ -114,6 +114,15 @@ when the server said nothing against it for 1.2 s after the cast, or for as long
 the commander of that very character. The detail's `safety` says how it stands. **Nothing turns it back on by itself**,
 not the end of the lease either: whoever turned it off turns it on.
 
+## An attack order beats the character's own "leave these alive"
+
+A farm plan can name creatures its character spares (`spareCreatures`, `m59-spare.mjs`). That binds the character's own
+work, not whoever leads it: an attack order at one creature lands its blows for as long as the order runs, and only on that
+one. Until 2026-12-28 the veto dropped every packet of such an order in silence, and the bot stood beside its target.
+An order whose blows are still held back (a war policy, a player rule) now ends, and says so.
+
+Vigor in a roster row is out of 200, always.
+
 ## The orc caves have no way out on foot
 
 Room 27's stairs are an illusion wall (`cave2.kod`), which Dispel Illusions opens for 30 s. A journey between 2500 and

@@ -413,7 +413,7 @@ test('roster: who, where, how, and what is wrong', async () => {
   assert.deepEqual([led('Ann'), led('cnc:t4'), led('mcs')], [['Ann', 'led by Ann'], ['C&C', 'led by C&C'], ['somebody else', 'led by somebody else']]);
   other.control.c = { lease_state: 'available', owner: null }; assert.equal(allyRoster(other, w.orders)[2].led_by, null);
   const [a, b, c] = allyRoster(world, w.orders);
-  assert.deepEqual([a.driver, a.health, a.mana, a.vigor, a.at], ['bot', { value: 100, max: 100 }, { value: 5, max: 10 }, { value: 80, max: null }, { col: 10, row: 10 }]);
+  assert.deepEqual([a.driver, a.health, a.mana, a.vigor, a.at], ['bot', { value: 100, max: 100 }, { value: 5, max: 10 }, { value: 80, max: 200 }, { col: 10, row: 10 }]);
   assert.deepEqual([a.alerts[0].kind, b.driver, b.alerts[0].kind, c.driver, c.alerts[0].kind], ['stuck', 'person', 'hurt', 'offline', 'lost']);
   assert.ok(!JSON.stringify([a, b, c]).includes(LEASE));
 });

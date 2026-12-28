@@ -248,10 +248,14 @@ export function startTacticalJob(session, keeper, args, authority) {
             requireThat(IN_THE_WAY.test(refusal), refusal);
           }
           await session.faceToward(object);
-          await session.pacer.submit('attack', () => c.attack(target.object_id), 1050);
+          // `false`: the client's own veto dropped the blow. An order that cannot land one ends and says so.
+          const sent = await session.pacer.submit('attack', () => c.attack(target.object_id), 1050);
+          requireThat(sent !== false, 'their own rules hold back every blow at it');
         }
       });
     }, { controlToken: args.control_token, leaseToken: args.lease_token });
+  // The character's own "leave these alive" (m59-spare.mjs) does not bind the person who leads it.
+  if (args.action === 'attack') job.orderedTarget = Number(target.object_id);
   job.tacticalId = args.order_id;
   return { accepted: true, order_id: args.order_id, started_at: job.startedAt };
 }
