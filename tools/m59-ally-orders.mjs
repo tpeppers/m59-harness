@@ -400,7 +400,7 @@ export class AllyOrders {
     if (t - st.at >= REAIM_MS) {
       const own = await this.stepState(rec);
       if (rec.step !== st) return null;
-      if (own.state === 'completed' || own.state === 'failed') { st.why = own.reason ? this.words(rec, own.reason, 'something is in the way') : 'something is in the way'; return 'ended'; }
+      if (own.state === 'completed' || own.state === 'failed') { st.raw = own.reason ?? own.state; st.why = own.reason ? this.words(rec, own.reason, 'something is in the way') : 'something is in the way'; return 'ended'; }
     }
     // Moving is not getting there: a body can circle a rise for minutes. No nearer for this long is over too.
     const left = apart(s.me, st.to);
@@ -515,7 +515,10 @@ export class AllyOrders {
       if (rec.tries && rec.balked && apart(rec.balked, rec.lead) > 1) { rec.tries = 0; rec.waitUntil = 0; rec.balked = null; }
       if (over === 'ended' || over === 'stalled' || over === 'circling') {
         const near = gap <= FOLLOW_NEAR + 1;
-        if (!near) { rec.tries++; rec.balked = rec.lead; rec.short = null;
+        if (!near) {
+          rec.refusal = over === 'circling' ? 'the ground there turns them back' : rec.step.why ?? null;
+          this.log(`[ally] ${rec.agent} follow: walk to ${rec.step.to.col},${rec.step.to.row} ${over} at ${s.me.col},${s.me.row}: ${rec.step.raw ?? 'no reason given'}`);
+          rec.tries++; rec.balked = rec.lead; rec.short = null;
           // The straight way did not do it: his own way is next, and at once. If that fails too, the straight one again, later.
           rec.onTrail = !rec.onTrail && trailSquare(rec.trail.way, s.me) !== null; rec.waitUntil = rec.onTrail ? 0 : t + 1_000 * Math.min(rec.tries, 5); } else rec.short = rec.lead;
         if (over !== 'ended') { await this.stopStep(b, rec); return; }
@@ -528,7 +531,7 @@ export class AllyOrders {
       } else if (rec.step) return;
       // One square further off is near enough when the last walk could get no closer to where he stands.
       if (gap <= FOLLOW_NEAR || gap === FOLLOW_NEAR + 1 && rec.short && apart(rec.short, rec.lead) === 0) { rec.tries = 0; rec.onTrail = false; this.set(rec, 'doing', 'with you'); return; }
-      if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', 'cannot reach you from here'); return; }
+      if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', rec.refusal ?? 'cannot reach you from here'); return; }
       const behind = rec.onTrail ? trailSquare(rec.trail.way, s.me) : null;
       const to = behind ?? followSquare(rec.lead, this.place(rec), s.me, (c, r) => this.io.walkable(s.room, c, r));
       if (to && await this.walk(b, rec, s, to, 'coming') !== false && behind && rec.step) rec.step.trail = true;

@@ -247,6 +247,12 @@ test('follow: a leader with no order here, already gone when they are told', asy
   assert.equal(v.state('a').order.detail, 'cannot see Nobody'); assert.ok(v.asked <= 7, `${v.asked} reads in nine seconds`);
 });
 
+test('follow: stuck says what the bot said, not only that he is out of reach', async () => {
+  const w = setup(); w.bot('you', 40, 10); w.bots.a.stuck = true; w.give(['a'], { kind: 'follow', leader: 'Bot-you' });
+  await w.run(60, () => { if (w.bots.a.job) w.over(w.bots.a, 'failed', 'approach did not arrive'); return w.state('a').order.state === 'stuck'; });
+  assert.deepEqual([w.state('a').order.state, w.state('a').order.detail], ['stuck', 'they cannot get to it']);
+});
+
 test('assist: follows, fights what you name, and comes back', async () => {
   const w = setup(); w.bot('you', 11, 11); w.thing(1, 'orc', 20, 11); w.thing(2, 'orc', 22, 11);
   w.give(['a'], { kind: 'assist', leader: 'Bot-you' }); await w.run(3); assert.equal(w.sent('attack').length, 0);
