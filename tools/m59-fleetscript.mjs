@@ -2489,9 +2489,35 @@ const ACTIVE_LIFTS = new Map();   // agent -> runId, for the lifts a run in THIS
 async function autopilotStatus(agent) {
   return call('autopilot', { agent, action: 'status' }, 30_000).catch(() => null);
 }
+// WHAT COUNTS AS A REFUSAL. On a keeper-backed character -- every character on prod -- an accepted order answers
+// `started: false, keeper_backed: true` ("recorded and pushed to that process rather than run in the broker"), with
+// `keeper_push` saying whether it landed. 0c7af641 read every `started: false` as a refusal, so the first live lift
+// (Rizzo, 2026-12-28 11:31Z, `icky-cave-orc-teeth`) "did not take (refused)" on an order the keeper had accepted.
+// A refusal is a `started: false` that is NOT keeper-backed (it carries the broker's `reason`), a transport error,
+// or a keeper push that says it failed. Whether the order TOOK is never this reply's to say: the read-back decides.
+export function orderRefusal(r) {
+  if (r?.error) return String(r.error);
+  if (r?.started === false && r?.keeper_backed !== true) return String(r.reason ?? r.why ?? 'refused');
+  if (r?.keeper_push && (r.keeper_push.error || r.keeper_push.ok === false))
+    return `the keeper push failed: ${r.keeper_push.error ?? r.keeper_push.reason ?? 'not ok'}`;
+  return null;
+}
 const pushOrders = (agent, args, why) => call('autopilot', { agent, action: 'start', ...args, why }, LIFT_CALL_MS)
-  .then(r => (r?.started === false ? { error: r.reason ?? 'refused' } : r))
+  .then(r => { const refused = orderRefusal(r); return refused ? { error: refused, reply: r } : r; })
   .catch(e => ({ error: e?.message ?? String(e) }));
+// A STATUS READ RIGHT AFTER A PUSH CAN STILL SHOW THE OLD ORDERS: the keeper applies the push and the broker's view
+// catches up. Read until `ok(status)` or the tries run out; the last read is returned either way.
+const LIFT_SETTLE_TRIES = Number(process.env.M59_LIFT_SETTLE_TRIES ?? 6);
+const LIFT_SETTLE_GAP_MS = Number(process.env.M59_LIFT_SETTLE_GAP_MS ?? 2_000);
+async function settled(agent, ok) {
+  let st = null;
+  for (let i = 0; i < Math.max(1, LIFT_SETTLE_TRIES); i++) {
+    if (i) await sleep(LIFT_SETTLE_GAP_MS);
+    st = await autopilotStatus(agent);
+    if (st && ok(st)) return st;
+  }
+  return st;
+}
 
 async function liftConfinement(ctx, agent, to, status, { stepKeeps = false } = {}) {
   if (ctx.confineLiftWaived) return { ok: false, why: `the \`confineLift\` guarantee is waived by this script (${ctx.confineLiftWaived})` };
@@ -2516,15 +2542,22 @@ async function liftConfinement(ctx, agent, to, status, { stepKeeps = false } = {
     ACTIVE_LIFTS.set(agent, ctx.runId);
   }
   const first = liftFirstArgs(lift.effective);
+  const unconfined = st => !confinedAway(st, to);
+  const fileOff = st => effectiveOf(st).farm_strategy == null && effectiveOf(st).mode === 'survive';
+  const byFile = fresh && !!lift.effective.farm_strategy;
   let r = await pushOrders(agent, fresh ? first : { ...first, ...LIFT_SECOND }, why);
-  let now = await autopilotStatus(agent);
-  if (fresh && lift.effective.farm_strategy && now) {
-    // THE FILE IS OFF: what the keeper now runs for its keys is the order copy, seen rather than read from a view.
-    lift.underlying = effectiveOf(now);
-    lift.restore = restoreArgs(lift.effective, lift.underlying);
-    if (!r?.error && confinedAway(now, to)) {
-      r = await pushOrders(agent, LIFT_SECOND, why);
-      now = await autopilotStatus(agent);
+  let now = r?.error ? await autopilotStatus(agent) : await settled(agent, byFile ? fileOff : unconfined);
+  if (byFile && !r?.error) {
+    if (!now || !fileOff(now)) r = { error: 'the strategy never read back as unassigned' };
+    else {
+      // THE FILE IS OFF: what the keeper now runs for its keys is the order copy, seen rather than read from a view --
+      // and only once the read-back SHOWS the file off, or the "order copy" recorded would be the file's own values.
+      lift.underlying = effectiveOf(now);
+      lift.restore = restoreArgs(lift.effective, lift.underlying);
+      if (confinedAway(now, to)) {
+        r = await pushOrders(agent, LIFT_SECOND, why);
+        now = r?.error ? await autopilotStatus(agent) : await settled(agent, unconfined);
+      }
     }
   }
   if (now && !r?.error && !confinedAway(now, to)) {
@@ -2556,6 +2589,7 @@ async function restoreConfinement(ctx, agent, { why = 'the run is over' } = {}) 
   ctx.lifts.delete(agent);
   if (ACTIVE_LIFTS.get(agent) === ctx.runId) ACTIVE_LIFTS.delete(agent);
   const r = await pushOrders(agent, lift.restore, `fleetscript ${ctx.name}: ${why}; orders put back`);
+  if (r?.error) ctx.log(agent, `the push putting the orders back was refused: ${r.error}`);
   (ctx.restoring ??= new Map()).set(agent, { lift, error: r?.error ?? null });
   return r;
 }

@@ -38,7 +38,8 @@ const LIFT_DIR = mkdtempSync(join(tmpdir(), 'm59-lift-'));
 process.env.M59_CONFINE_LIFT_DIR = LIFT_DIR;
 const POSTURE_SAVES = mkdtempSync(join(tmpdir(), 'm59-posture-saves-'));
 process.env.M59_POSTURE_SAVES = POSTURE_SAVES;
-process.env.M59_LIFT_VERIFY_GAP_MS = '10';   // the read-back retries, so a case that must not read back fails fast
+process.env.M59_LIFT_VERIFY_GAP_MS = '10';
+process.env.M59_LIFT_SETTLE_GAP_MS = '10';   // the read-back retries, so a case that must not read back fails fast
 const KEEPER_PORT = 19900;
 
 const { stateFileFor } = await import('./m59-fleetpath.mjs');
@@ -117,7 +118,10 @@ function fakeBroker({ rooms = {}, health = {}, inventory = {}, dead = new Set(),
                       // WHO ELSE HOLDS THE BODY (guarantee liveStart). `piloted` is what `pilot action=status`
                       // lists -- an array, or a function of {sent} for a claim that ends after a kick; `jobs` is
                       // the board's live rows, same shape. null for either: the broker cannot answer it.
-                      piloted = [], jobs = [] } = {}) {
+                      piloted = [], jobs = [],
+                      // WHAT `autopilot action=start` ANSWERS. Default `{ok:true}`; a keeper-backed broker answers
+                      // `started:false, keeper_backed:true` for an ACCEPTED order, which a case passes here.
+                      onAutopilotStart = null } = {}) {
   const invReads = {};
   const sent = [], rested = [], saidLines = [];
   const chatLog = [];
@@ -144,6 +148,8 @@ function fakeBroker({ rooms = {}, health = {}, inventory = {}, dead = new Set(),
                   ...(movementFor ? { movement: movementFor({ agent, sent }) } : {}) };
     } else if (name === 'autopilot' && a.action === 'status' && autopilotStatus) {
       payload = typeof autopilotStatus === 'function' ? autopilotStatus({agent,sent}) : autopilotStatus;
+    } else if (name === 'autopilot' && a.action === 'start' && onAutopilotStart) {
+      payload = onAutopilotStart({ agent, args: a, sent });
     } else if (name === 'travel') {
       // A refused destination leaves the character where it was, which is what the real
       // thing does: travel is a request, and arriving is a separate observation.
@@ -1403,11 +1409,15 @@ console.log('a walk out of a confinement that will not lift is refused before it
 // OVER the orders (a pushed confine_rooms goes underneath and changes nothing effective), and unassigning it
 // gives the orders back. `policy_orders` is the orders view the keeper publishes.
 function strategyKeeper({ orders, file = { confineRooms: [563, 583, 113], assignedRoom: 563 }, extra = {}, ignoreRestore = false,
-                          staleView = null }) {
+                          staleView = null, lag = 0 }) {
+  // `lag`: how many status reads after each push still show the orders from BEFORE it (the broker's view catching up).
+  let seen = 0, readsSince = 0;
   return ({ sent }) => {
     let mode = orders.mode;
     const o = { ...orders.policy };
     let starts = sent.filter(c => c.name === 'autopilot' && c.action === 'start');
+    if (starts.length !== seen) { seen = starts.length; readsSince = 0; }
+    if (readsSince++ < lag && starts.length) starts = starts.slice(0, -1);
     if (ignoreRestore) starts = starts.slice(0, 1);
     for (const a of starts) {
       if (a.mode !== undefined) mode = a.mode;
@@ -1524,6 +1534,46 @@ console.log('the lift is opt-out: per script by waiver, per walk by keepConfinem
     pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(704, { keepConfinement: true })] });
   ok('a walk that says keepConfinement is refused and lifts nothing', r2.results.a1.ok === false
      && /keepConfinement: true/.test(r2.results.a1.why ?? '') && !starts(sent2).length, r2.results.a1.why);
+}
+
+console.log('a keeper-backed "started: false" is an ACCEPTED order, and a late read-back is waited for (2026-12-28, Rizzo 11:31Z)');
+{
+  // The broker answers every accepted order on a keeper-backed character with started:false + keeper_backed:true, and
+  // its status shows the old orders for a read or two after the push. 0c7af641 read the reply as "refused".
+  const RIZZO = { mode: 'farm', policy: { farmStrategy: 'icky-cave-orc-teeth', confineRooms: null, hunt: ['orc', 'spider'],
+                                          assignedRoom: 27, townTrips: true } };
+  const keeperBacked = () => ({ started: false, keeper_backed: true,
+    why: 'this character is driven by its own keeper process; the order was recorded and pushed to that process rather than run in the broker',
+    keeper_push: { pushed: true, confirmed: true, ok: true } });
+  const sent = fakeBroker({ rooms: { a1: 27 }, onAutopilotStart: keeperBacked,
+    autopilotStatus: strategyKeeper({ orders: RIZZO, file: { confineRooms: [27], assignedRoom: 27 }, lag: 2 }) });
+  const logs = [];
+  const { readLift } = await import('./m59-confine-lift.mjs');
+  let saved = null;
+  const r = await fleetScript({ name: 'buy', fleet: 'testfleet', agents: ['a1'], onLog: (...x) => logs.push(x.join(' ')),
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60,
+    steps: [walk(109), verify(async () => { saved = readLift('testfleet', 'a1'); return true; })] });
+  ok('the walk to Herbutte goes out', r.results.a1.ok === true && sent.some(c => c.name === 'travel' && c.to === 109),
+     JSON.stringify(r.results.a1));
+  ok('the order copy recorded is the one seen AFTER the file read back as off -- not the file\'s [27]',
+     saved?.underlying?.farm_strategy === null && JSON.stringify(saved?.underlying?.confine_rooms) === '[]'
+       && saved?.lifted?.mode === 'survive', JSON.stringify(saved));
+  ok('and it is put back and read back, through the same late status', logs.some(l => /orders put back after the confinement lift, and read back/.test(l))
+     && starts(sent).at(-1)?.farm_strategy === 'icky-cave-orc-teeth', logs.filter(l => /lift|read back/i.test(l)).join(' | '));
+  const sent2 = fakeBroker({ rooms: { a1: 27 },
+    onAutopilotStart: () => ({ started: false, reason: 'farm_strategy refused: no such file', note: 'nothing was changed' }),
+    autopilotStatus: strategyKeeper({ orders: RIZZO, file: { confineRooms: [27], assignedRoom: 27 } }) });
+  const r2 = await fleetScript({ name: 'buy', fleet: 'testfleet', agents: ['a1'], onLog: quiet,
+    pollMs: 5, budgetFloorMs: 20, budgetCapMs: 60, steps: [walk(109)] });
+  ok('a real refusal (started:false with the broker\'s reason, not keeper-backed) still refuses, naming it',
+     r2.results.a1.ok === false && /farm_strategy refused: no such file/.test(r2.results.a1.why ?? '') && !sent2.some(c => c.name === 'travel'),
+     r2.results.a1.why);
+  const { orderRefusal } = await import('./m59-fleetscript.mjs');
+  ok('orderRefusal: keeper-backed accepted -> null; push failed -> named',
+     orderRefusal(keeperBacked()) === null && /keeper push failed/.test(orderRefusal({ started: false, keeper_backed: true,
+       keeper_push: { ok: false, error: 'keeper down' } }) ?? ''));
+  const { dropLift } = await import('./m59-confine-lift.mjs');
+  dropLift('testfleet', 'a1');
 }
 
 console.log('a STALE orders view is never what is saved or restored (2026-12-28, Gonzo: confine [103], hunt "spider")');
