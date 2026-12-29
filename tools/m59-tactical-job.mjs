@@ -160,17 +160,18 @@ export function ownCare(session, now = Date.now()) {
 /**
  * A RETREAT IS ITSELF A WAY TO SAFETY, so it may end a rest at a wall that any other order waits for: with half the
  * health or more, not hit for 6 s, not ailing, nothing that could attack within 3 squares, and only to a quiet room that
- * a way is known to. `riding` is asked on the way: there only the health and the last hit count. Hit again, the keeper
+ * a way is known to. With 85 % or more a creature nearby does not hold it: one that waits beside the wall kept a bot of
+ * 92 % there for over two minutes (lab, 2026-12-29). `riding` is asked on the way: there only the health and the last hit count. Hit again, the keeper
  * takes over as always.
  */
-export const RETREAT_CALM_MS = 6_000, RETREAT_ASK_MS = 5_000;
+export const RETREAT_CALM_MS = 6_000, RETREAT_ASK_MS = 5_000, RETREAT_PAST_FOES = 0.85;
 export function retreatMayGo(session, { room = null, riding = false, now = Date.now() } = {}) {
   try {
     const c = session.client, h = c.vitals()?.health, max = h?.max ?? h?.scale_max, me = c.self;
     if (!(max > 0) || !(h.value >= max / 2) || now - (session.damagedAt || 0) < RETREAT_CALM_MS) return false;
     if (riding) return true;
     if ((c.ailments?.() ?? []).length || !me || !isNoCombatRoom(room) || hazardReason(room)) return false;
-    for (const o of c.room.objects.values())
+    if (h.value < max * RETREAT_PAST_FOES) for (const o of c.room.objects.values())
       if (o.id !== c.selfId && (o.flags & OF.ATTACKABLE) && !(o.flags & OF.PLAYER) && Math.max(Math.abs(o.col - me.col), Math.abs(o.row - me.row)) <= 3) return false;
     return session.world.route(room, { avoid: session.barredRooms?.size ? new Set(session.barredRooms) : null })?.hops?.length > 0;
   } catch { return false; }

@@ -218,6 +218,11 @@ const { giveWayToKeeper, requireNotToCover, retreatMayGo } = await import('./m59
   assert.equal(retreatMayGo(body(), inn), true); assert.equal(retreatMayGo(body({ foe: { col: 18, row: 39 } }), inn), true);
   for (const [what, b, to = inn] of [['under half', body({ hp: 99 })], ['just hit', body({ hitAgo: 5_000 })], ['a creature at 3', body({ foe: { col: 17, row: 41 } })], ['poisoned', body({ ails: ['poison'] })],
     ['no way', body({ hops: [] })], ['a room to fight in', body(), { room: 597 }], ['nobody', null]]) assert.equal(retreatMayGo(b, to), false, what);
+  // With 85 % or more a creature beside the wall does not hold it; everything else still does.
+  const beside = { hp: 170, foe: { col: 15, row: 39 } };
+  assert.equal(retreatMayGo(body(beside), inn), true, '85 % goes past it'); assert.equal(retreatMayGo(body({ ...beside, hp: 169 }), inn), false, 'under 85 % it stays');
+  for (const [what, more, to = inn] of [['just hit', { hitAgo: 5_000 }], ['poisoned', { ails: ['poison'] }], ['no way', { hops: [] }], ['a room to fight in', {}, { room: 597 }]])
+    assert.equal(retreatMayGo(body({ ...beside, hp: 200, ...more }), to), false, `well, but ${what}`);
   const by = { foe: { col: 15, row: 39 } }; assert.equal(retreatMayGo(body(by), { riding: true }), true, 'on the way it walks past them'); assert.equal(retreatMayGo(body({ ...by, hitAgo: 100 }), { riding: true }), false, 'until one hits it');
 }
 { // The Streets of Tos with an orc at its heels: the plan of a retreat does not turn round each time the orc is on the near side.
