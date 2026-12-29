@@ -422,6 +422,17 @@ test('stopped again and again to rest at a wall: the order holds, leaves longer 
     if (order.kind === 'go') assert.equal(w.state('a').recent[0].state, 'failed'); else assert.equal(w.state('a').order.state, 'stuck', 'a follower does not give up for good');
   }
 });
+test('taken out of a fight by its keeper: every fighting order waits at the wall, is never stuck, and fights on when it is well', async () => {
+  for (const order of [{ kind: 'assist', leader: 'Bot-you', target_id: 1, target_name: 'orc' }, { kind: 'attack', target_id: 1, name: 'orc', room: 1 }, { kind: 'attack_all', name: 'orc' }]) for (const hp of [70, 20]) {
+    const w = setup(), what = `${order.kind} at ${hp} %`; w.bot('you', 12, 11); w.thing(1, 'orc', 13, 10, { life: 900 }); w.give(['a'], order); await w.run(3); const a = w.bots.a; assert.equal(a.job?.kind, 'attack', what);
+    a.hp = hp; w.over(a, 'failed', 'ended by keeper:play_dead; owner is inert:walking to cover'); a.own = `inert:resting at a wall (${hp}%)`;
+    const seen = new Set(); for (let i = 0; i < 60; i++) { await w.run(0.5); const o = w.state('a').order; seen.add(`${o?.state} ${o?.detail}`); }
+    assert.deepEqual([...seen], ['doing seeing to their own safety first', `doing resting at a wall until well (${hp} %)`], what);
+    // The keeper has made no headway for a while, as at every rest: that is no call for help either.
+    const world = w.read(['a']); world.fleet.fleet[0].stalled = 'resting (90s)'; assert.deepEqual(allyRoster(world, w.orders, { now: w.t }).flatMap(r => r.alerts.map(x => x.kind)), hp > 35 ? [] : ['hurt'], what);
+    a.own = null; a.hp = 100; await w.run(4); assert.equal(a.job?.kind, 'attack', `${what}: goes on`); assert.equal(w.state('a').order.detail, 'attacking the orc');
+  }
+});
 test('their own safety: not waited for without end, and a lost lease is still said to be one', async () => {
   const w = setup(); w.bots.a.own = 'inert:travelling to 61'; w.give(['a'], { kind: 'go', room: 4 }); await w.run(590); assert.equal(w.state('a').order.state, 'doing');      // a rest from half health takes minutes
   await w.run(20); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'seeing to their own safety first']);

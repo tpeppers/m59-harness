@@ -82,6 +82,7 @@ const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|r
 /** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
 // Out of the game for some seconds (to live, or restarting), or a new keeper that knows of no lead: the next heartbeat says which.
 const OUT_OF_TOUCH = /owner is keeper\b|not in game|no running keeper|lost the running keeper|ECONN|fetch failed|socket hang up|(?:stable room number|live room object id) is unavailable|keeper identity could not be verified/i;
+const SELF_CARE = /^(?:resting at a wall|seeing to their own safety)/;      // how an order says that it waits for that
 const OWN_SAFETY = /owner is (?:inert|combat)\b/i;      // the lease holds, the keeper has the body just now
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
@@ -449,7 +450,7 @@ export class AllyOrders {
       // `extended`: the walk or journey under way goes on to the new aim, under the order id it already had.
       rec.step = out?.extended ? { ...rec.step, ...step, ...(step.what === 'walk' ? { at: this.now(), best: undefined, trail: undefined } : {}) } : { ...step, tool, token, at: this.now(), started_at: out?.started_at ?? null };
       rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null; rec.safeUntil = 0;
-      if (rec.safeSince) { rec.safeSince = null; this.set(rec, 'doing', step.what === 'walk' ? 'coming' : 'on the way'); }
+      if (rec.safeSince) { rec.safeSince = null; this.set(rec, 'doing', step.what === 'walk' ? 'coming' : step.what === 'attack' ? `attacking the ${step.target.name}` : 'on the way'); }
       return true;
     } catch (error) {
       const why = String(error?.message || error).slice(0, 300);
@@ -710,6 +711,8 @@ export class AllyOrders {
       rec.fightGone = null;
       const st = await this.stepState(rec);
       if (st.state === 'running') return null;
+      // Its keeper took it out of the fight, to a wall: the order waits like every other, and goes on when it is well.
+      if (OWN_SAFETY.test(st.reason ?? '')) { rec.step = null; this.ownSafety(rec, st.reason, true); return null; }
       rec.step = null; rec.refusal = this.words(rec, st.reason, 'the fight was broken off');
       // Creatures walk about: a way that was blocked a moment ago is tried again before giving it up.
       if (IN_THE_WAY.test(rec.refusal) && (rec.blocked = (rec.blocked ?? 0) + 1) < STEP_TRIES) return null;
@@ -717,7 +720,8 @@ export class AllyOrders {
       return 'failed';
     }
     if (rec.step) { await this.stopStep(b, rec); return null; }
-    if (s.health !== null && s.health <= LOW_HEALTH) { rec.refusal = 'too badly hurt to fight'; return 'failed'; }
+    // Not while its keeper mends it: that is asked below, and the keeper refuses a fight at such a health itself.
+    if (!rec.safeSince && s.health !== null && s.health <= LOW_HEALTH) { rec.refusal = 'too badly hurt to fight'; return 'failed'; }
     const before = rec.tries;
     await this.tactical(b, rec, s, world, 'attack', { object_id: target.id, name: target.name }, `attacking the ${target.name}`);
     return rec.tries > before ? 'failed' : null;
@@ -950,7 +954,8 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
     if (o.order?.state === 'stuck') alerts.push({ kind: 'stuck', text: o.order.detail ?? 'stuck' });
     // Nobody who is played by a person needs help, and what stood still under his hands says nothing about the bot after him.
     // Nor does one whose keeper is being replaced. "not in game" is told as `lost`, not as this as well.
-    else if (!person && !list(world.coming).includes(agent) && ((row.stalled && !/^not in game/.test(row.stalled)) || row.needs_operator) && now - (played?.get(agent) ?? -Infinity) > STILL_MS) alerts.push({ kind: 'stuck', text: 'needs help' });
+    // Nor does one that rests at a wall or walks to it: its order says so.
+    else if (!person && !SELF_CARE.test(o.order?.detail ?? '') && !list(world.coming).includes(agent) && ((row.stalled && !/^not in game/.test(row.stalled)) || row.needs_operator) && now - (played?.get(agent) ?? -Infinity) > STILL_MS) alerts.push({ kind: 'stuck', text: 'needs help' });
     return { agent, character: row.character ?? null, driver: person ? 'person' : seen ? 'bot' : 'offline',
       room: seen ? { num: look.room.num, name: look.room.name ?? null } : null, at: seen ? sq(look.you) : null,
       object_id: seen ? look.you?.object_id ?? null : null,
