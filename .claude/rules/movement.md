@@ -8,6 +8,7 @@ paths:
   - "tools/m59-safelegs*.mjs"
   - "tools/m59-collision*.mjs"
   - "tools/m59-crossingtrial*.mjs"
+  - "tools/m59-portals*.mjs"
   - "tools/m59-needle*.mjs"
   - "tools/m59-epoch*.mjs"
   - "substrate/m59-falljumps.json"
@@ -132,3 +133,12 @@ Movement — [`docs/m59-routing.md`](../../docs/m59-routing.md):
   offline suites such a commit has to clear** — it baselines the already-red ones BY ASSERTION
   NAME rather than by count, so a new failure is caught even when the total is unchanged; the standard, and how to add a domain, is
   in [`docs/m59-evidence.md`](../../docs/m59-evidence.md).
+
+- **A LIVE PLAYER PORTAL IS A ROUTE EDGE ONLY WHILE ITS REGISTRY ENTRY IS LIVE** (`tools/m59-portals.mjs`,
+  `substrate/portals.json`, docs/m59-routing.md "Live player portals"). `World.route` splices it in over the
+  walking route (never inside `findPath`, whose caches assume a static graph); `Session.crossingOverride` crosses a
+  hop of `kind: 'portal'` and READS THE ROOM BACK. A crossing that does not land marks the entry failed and answers
+  `fallback: true` — travel re-plans on foot; it must never end the journey or retry the same portal. Nobody may
+  stand on a portal's LANDING square (the server places with `viMaxDistance = 0` and fails in silence), and a
+  chain whose landing room is the next portal's casting room must open the portal that LANDS there first, then the one
+  cast there (`PrismCast` refuses a portal whose target room already holds one).

@@ -1390,6 +1390,18 @@ export const UNSAFE_GUARANTEES = Object.freeze({
               'code, and four fleetscripts carried a copy each. And confine_rooms:[] alone does nothing under a ' +
               "farm strategy: the file's overlay keeps its own value, so the strategy has to be unassigned too",
   },
+  livePortals: {
+    what: 'a walk takes a LIVE player portal (a held Shadow Rift, substrate/portals.json via m59-portals.mjs) when it ' +
+          "is shorter than walking or the only way: the keeper's World.route splices it in and Session.travel crosses it " +
+          'by walking onto the portal square and reading the room back. An entry not re-confirmed within its TTL, closed, ' +
+          'or failed since its last sighting is never planned; a crossing that does not land marks the entry failed and ' +
+          're-plans on foot. The route preflight plans with the same registry. Waived, the preflight ignores portals ' +
+          '(the keeper still uses a live one)',
+    since: '2026-12-29',
+    incident: 'the operator ordered a standing rift network (Tos 50 -> Ko\'catan, Ko\'catan 2009 -> East Jasper 350) to ' +
+              'ship reagents for weeks, and the router knew nothing of player portals except the hard-coded Raza exit: ' +
+              'every courier would have walked, or been refused, past a portal held open for it',
+  },
   coordUnits: {
     what: 'coordinates carry their space (square / protocol / client) instead of being bare numbers',
     since: '2026-09-05',
@@ -5819,10 +5831,17 @@ export async function fleetScript({
         // fail, the same shape as `Boolean({ok:false})` passing a read-it-back guarantee.
         // Read `found`, and pass `reason` through: the router's own sentence already names
         // whether the obstacle is a hazard or the graph itself.
+        // GUARANTEE `livePortals`: plan with the SAME live registry the keeper's travel plans with, so a walk
+        // to Ko'catan from Tos is green while the rift is held and a warning the moment its entry goes stale.
+        const { livePortals: liveRifts, planWithPortals } = await import('./m59-portals.mjs');
+        const rifts = waived.has('livePortals') ? [] : liveRifts();
         const result = routePreflight({ agents, rooms, where,
           route: (from, to) => {
-            const p = findPath(map, from, to);
+            const plain = (a, b) => findPath(map, a, b);
+            const direct = plain(from, to);
+            const p = (rifts.length && planWithPortals({ from, to, portals: rifts, start: b => plain(from, b), onFoot: plain, direct })) || direct;
             if (p?.found !== true) return { ok: false, why: p?.reason };
+            if (p.via_portals) onLog(`  route ${from} -> ${to} takes live portal(s) ${p.via_portals.join(', ')} (${p.hops.length} hops; on foot: ${p.walk_cost ?? 'no route'})`);
             // A ROUTE THAT EXISTS AND CROSSES A KNOWN TRAP IS THE WORST ANSWER THIS CHECK CAN
             // GIVE, BECAUSE IT IS GREEN.
             //

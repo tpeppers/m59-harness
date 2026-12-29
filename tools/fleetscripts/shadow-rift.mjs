@@ -1196,6 +1196,22 @@ async function ceremony(call, logi, p) {
       console.log(`  HOLD ${a}: confined to ${room}, logoffs off${r?.error ? ' -- FAILED: ' + r.error : ''}`);
     }
     report.hold = { room, agents };
+    // THE PORTAL BECOMES A ROUTE EDGE (m59-portals.mjs): Session.travel will offer it to every journey while the
+    // entry stays live. The prism's look names its destination in prose only, so the bind spot is the caller's
+    // `leadsTo` ("<room>:r<row>c<col>"); without it nothing is registered and the hand command is printed instead.
+    if (report.portal) {
+      const from = `${room}:r${report.portal.row}c${report.portal.col}`;
+      const to = String(p.leadsTo ?? '').trim();
+      if (to) {
+        try {
+          const { upsertPortal } = await import('../m59-portals.mjs');
+          const e = upsertPortal({ from, to, holders: agents, source: 'shadow-rift', note: `prism leads to ${report.prism_leads_to ?? '?'}`,
+            ttl_ms: Math.max(1, Number(p.portalTtlMinutes) || 60) * 60_000 });
+          report.registered_portal = e.id;
+          console.log(`  PORTAL ${e.id} registered as a route edge ${from} -> ${to} (keep it live: node tools/m59-portals.mjs refresh --watch 120)`);
+        } catch (e) { console.log(`  PORTAL not registered: ${e.message}`); }
+      } else console.log(`  PORTAL not registered (no leadsTo). By hand: node tools/m59-portals.mjs add --from ${from} --to <room>:r<row>c<col> --holders ${agents.join(',')}`);
+    }
   }
   if (result?.ok && purpose === 'open' && !report.portal) return { ok: false, why: 'the server announced a portal but none is visible in the room', ...report };
   return result?.ok ? { ok: true, ...report } : { ok: false, why: result?.why ?? 'unknown', ...report };
@@ -1241,6 +1257,8 @@ export const script = {
     square:         { type: 'string', default: '', describe: 'rNcM: where the prism belongs (a member carrying it drops it there)' },
     prismWaitMinutes:{ type: 'number', default: 10, describe: 'wait for a prism held outside the run to appear on the floor' },
     hold:           { type: 'boolean', default: false, describe: 'after the portal opens, keep every caster in the room: confined, panic/break-out logoffs off' },
+    leadsTo:        { type: 'string', default: '', describe: "hold=true: the prism's bind spot as <room>:r<row>c<col>; the opened portal is registered as a live route edge (m59-portals.mjs)" },
+    portalTtlMinutes:{ type: 'number', default: 60, describe: 'how long the registered portal stays a route edge without a fresh sighting (refresh --watch renews it)' },
     restoreRole:    { type: 'string', default: '', describe: "cast role put back for a member found already tagged 'rift' by a run that died (empty: clear the tag)" },
     qorHour:        { type: 'number', default: -1, describe: 'Qor hour bonus override; -1 reads the game clock' },
     dukeRank:       { type: 'number', default: 1, describe: "a Duke soldier shield's rank (not on the wire): 15 x rank / 10 sp; a supreme hero is 10" },

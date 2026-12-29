@@ -77,6 +77,13 @@ opens every caster is put on an ordinary autopilot order confined to the room �
 roam off, town trips off, panic and break-out logoffs off, survival otherwise on. It is an end
 state, not a timer: release it with an ordinary autopilot order when the portal has done its job.
 
+**A held portal is a route edge** when the run is given `leadsTo=<room>:r<row>c<col>` (the prism's bind
+spot — its look names the place only in prose): the run registers it in `substrate/portals.json`
+(`tools/m59-portals.mjs`) with the holders and a `portalTtlMinutes` TTL (60), and every journey the
+keepers plan takes it while it stays live. Keep it live with `node tools/m59-portals.mjs refresh --watch 120`
+(a holder's look sees the portal on its square), and `close <id>` when the hold is released.
+See docs/m59-routing.md "Live player portals".
+
 ## Parameters
 
 | param | default | |
@@ -88,6 +95,8 @@ state, not a timer: release it with an ordinary autopilot order when the portal 
 | `openOnly` | true | refuse an UNBOUND prism (a bind records the spot for ever) |
 | `square` | — | `rNcM` where the prism belongs; a member carrying it drops it there |
 | `hold` | false | hold the portal open afterwards (above) |
+| `leadsTo` | — | with `hold`: the bind spot `<room>:r<row>c<col>`; registers the portal as a live route edge |
+| `portalTtlMinutes` | 60 | how long that registration stays live without a fresh sighting |
 | `vaults` / `halls` | true / none | sources after the packs; `halls=714,703` names up to two |
 | `mushroomShop` | by region | `<room>:<seller>` for plain mushrooms |
 | `orcShield` | **false** | see below |

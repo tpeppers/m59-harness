@@ -6112,7 +6112,28 @@ class Session {
   // take, and the procedure that takes it instead. Session.travel asks on every hop; a session
   // without these methods (the text-lifted fake in m59-travel-test) behaves exactly as before.
   // `crossingOverrideDeps` is a test seam only (m59-crossing-overrides-test); nothing sets it live.
-  async crossingOverride(from, to, { movementGeneration = this.movementGeneration, controlToken } = {}) {
+  //
+  // A LIVE PLAYER PORTAL (m59-portals.mjs) is asked first, and only for a hop the planner named
+  // `kind: 'portal'`: World.route spliced it in from the registry. A failed crossing marks the
+  // entry failed in the registry AND in this World's own `refusedPortals`, and answers
+  // `fallback: true` — travel then re-plans on foot instead of ending the journey.
+  async crossingOverride(from, to, { movementGeneration = this.movementGeneration, controlToken, hop = null } = {}) {
+    if (hop?.kind === 'portal' && hop.portal_id) {
+      const { loadPortals, crossPortal, portalLiveness } = await import('./m59-portals.mjs');
+      const refuse = (reason) => { (this.world.refusedPortals ??= new Set()).add(hop.portal_id);
+        return { applied: true, id: hop.portal_id, kind: 'portal', crossed: false, fallback: true, reason }; };
+      let entry = null;
+      try { entry = (this.portalEntries?.() ?? loadPortals().portals).find(p => p.id === hop.portal_id) ?? null; }
+      catch (e) { return refuse(`portal registry unreadable: ${e.message}`); }
+      if (!entry) return refuse(`portal ${hop.portal_id} is no longer in the registry`);
+      const l = portalLiveness(entry);
+      if (!l.live) return refuse(`portal ${hop.portal_id} is not live: ${l.why}`);
+      const r = await crossPortal(this, entry, { movementGeneration, controlToken,
+        isInterrupted: () => this.movementWasCancelled(movementGeneration, controlToken),
+        by: this.agentName ?? this.name ?? null, deps: this.portalCrossDeps ?? {} });
+      if (!r.crossed && !r.cancelled) (this.world.refusedPortals ??= new Set()).add(hop.portal_id);
+      return r;
+    }
     const { crossingOverrideFor, runCrossingOverride } = await import('./m59-crossing-overrides.mjs');
     const row = crossingOverrideFor(from, to);
     if (!row) return null;
@@ -6784,8 +6805,9 @@ class Session {
       // journey suspends and resumes like any other hop.
       if (overrideTried !== nextHopKey && typeof this.crossingOverride === 'function') {
         overrideTried = nextHopKey;
-        const special = await this.crossingOverride(Number(here.num), Number(nextHop.to), { movementGeneration, controlToken })
-          .catch(e => ({ applied: true, id: null, reason: e?.message ?? String(e) }));
+        const special = await this.crossingOverride(Number(here.num), Number(nextHop.to), { movementGeneration, controlToken, hop: nextHop })
+          .catch(e => ({ applied: true, id: null, reason: e?.message ?? String(e),
+                         ...(nextHop.kind === 'portal' ? { kind: 'portal', fallback: true } : {}) }));
         if (special?.applied) {
           log.push({ crossing_override: special.id, kind: special.kind ?? null, from: here.num, to: nextHop.to,
                      crossed: !!special.crossed, staged: !!special.staged, skipped: !!special.skipped,
@@ -6799,6 +6821,16 @@ class Session {
             cameFromRoom = Number(here.num);
             const interrupted = await finishHop();
             if (interrupted) return interrupted;
+            continue;
+          }
+          // A PORTAL THAT DID NOT TAKE US is not the end of the journey: the entry is refused for
+          // this World from now on (and marked failed in the registry), so re-plan — on foot, or
+          // by another live portal — from wherever the body now stands.
+          if (special.fallback) {
+            if (special.kind === 'portal' && nextHop.portal_id) (this.world.refusedPortals ??= new Set()).add(nextHop.portal_id);
+            overrideTried = null; stumbles = 0;
+            log.push({ portal_fallback: nextHop.portal_id ?? special.id ?? null, reason: special.reason ?? null,
+                       note: 're-planning without that portal' });
             continue;
           }
           if (!special.staged)

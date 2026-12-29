@@ -27,6 +27,7 @@ import { finePath, fineReachableSquares, pointOfSquare, boundsAround, CLIENT_PER
 import { exitsOf, findPath, inferredExits, codeExits, edgeExitsOf, edgeCandidatesOf, LEAVE,
          AVOID_IN_TRANSIT, SPELL_WALLS, selectedEdgeAt, routingRevision } from './m59-map.mjs';
 import { inRegion, describeWhen } from './m59-codeexits.mjs';
+import { livePortals, planWithPortals } from './m59-portals.mjs';
 import { affordances, OF, isTeleporter, KOD_FINENESS } from './m59-parse.mjs';
 import { isTerminalMovementReason } from './m59-movement.mjs';
 import { observedCrossings } from './m59-crossings.mjs';
@@ -1938,7 +1939,44 @@ export class World {
   // `findPath` has always taken `allowHazardDestination`; until now nothing above it could
   // pass one, so the list was absolute for every fleet operation and the only way past it
   // was to edit the list — which loses the citation and the post-mortem for everybody.
-  route(toRoomNum, { avoid = null, blockedHops: learned = null, allowHazard = false } = {}) {
+  // #movement: LIVE PLAYER PORTALS (m59-portals.mjs). The walking route below is unchanged; when the
+  // registry holds a LIVE portal (confirmed within its TTL, not closed, not failed since), a route
+  // through it is offered instead if it is strictly shorter — or is the only route, which is the
+  // whole point of the Tos -> Ko'catan rift. The first leg is this method's own constrained answer
+  // from where the body stands; the later legs are plain graph routes from the portal's landing
+  // room, re-planned live once the body is there exactly like every other hop. A portal this World
+  // has watched fail (`refusedPortals`, filled by Session.crossingOverride) is never offered again.
+  // `portalSource` is the test seam; nothing sets it live.
+  route(toRoomNum, opts = {}) {
+    const walking = this._routeOnFoot(toRoomNum, opts);
+    let portals = [];
+    try { portals = this.portalSource ? this.portalSource() : livePortals({ exclude: this.refusedPortals }); }
+    catch { portals = []; }
+    portals = portals.filter(p => !this.refusedPortals?.has?.(p.id));
+    const room = this.room;
+    if (!portals.length || !room) return walking;
+    const shape = h => ({ from: h.from, from_name: h.fromName ?? h.from_name ?? null, to: h.to,
+      to_name: h.toName ?? h.to_name ?? null, kind: h.kind,
+      stand_on: h.kind === 'go' ? { col: h.col, row: h.row } : (h.stand_on ?? null),
+      direction: h.direction ?? null, how: h.how });
+    const onFoot = (a, b) => {
+      const r = findPath(this.map, a, b, { transitOk: this.transitOk(), transitRefused: this.transitRefused(),
+                                          crossCost: this.crossCost() });
+      return r.found ? { found: true, hops: r.hops.map(shape) } : r;
+    };
+    const names = Object.fromEntries(portals.flatMap(p => [p.from.room, p.to.room])
+      .map(n => [n, this.map.rooms?.[n]?.name ?? null]));
+    let via = null;
+    try {
+      via = planWithPortals({ from: Number(room.num), to: Number(toRoomNum), portals, direct: walking, names, onFoot,
+        start: b => (Number(b) === Number(room.num) ? { found: true, hops: [] } : this._routeOnFoot(b, opts)) });
+    } catch { via = null; }
+    if (!via) return walking;
+    return { found: true, hops: via.hops, via_portals: via.via_portals,
+             walking_hops: walking.found ? walking.hops.length : null };
+  }
+
+  _routeOnFoot(toRoomNum, { avoid = null, blockedHops: learned = null, allowHazard = false } = {}) {
     const room = this.room;
     if (!room) return { found: false, reason: 'current room is not in the graph' };
     // A CALLER MAY ADD TO THE AVOID SET, NEVER REPLACE IT. `AVOID_IN_TRANSIT` is this

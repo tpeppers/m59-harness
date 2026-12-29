@@ -197,6 +197,7 @@ const SUITES = [
    'Underworld checked activation approaches avoid portal triggers; the unlit-only puzzle solver and special node verdict agree with source'],
   ['m59-node-acquire-test.mjs','bounded native node routes reuse checked books and declared falls, preserve worker state and paced activation identity'],
   ['m59-crossing-overrides-test.mjs','an ordinary travel takes a room checked entry/outlet/stone procedure (Peak 516<->515) through the real Session.travel; a body stall is bounded and named'],
+  ['m59-portals-test.mjs','a LIVE player portal (Shadow Rift registry) is a one-way route edge only while live; the crossing reads the room back, and a failure marks it and re-plans on foot'],
   ['m59-node-evidence-test.mjs','public native node evidence omits private identities/credentials and separates frozen geometry from external timed events'],
   ['m59-node-objectives-test.mjs','all thirteen source objectives preserve native goals, external prerequisites, guest/body boundaries, karma and access windows'],
   ['m59-peak-falls-test.mjs','two historical native Peak declarations retain exact current timed-motion wire/floor proof without restoring the reverted mesh backend'],

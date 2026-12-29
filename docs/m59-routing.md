@@ -3112,6 +3112,64 @@ incident and an `evidence` path. A row with no procedure is refused at lookup.
   (`geometry_blocked` sliding into wall 143, `fall_changed_before_send`, `fall_blocked_by_body`), all
   UNSENT. `runNodeRoute` now retries an unsent refusal up to three times from the declared lip.
 
+## Live player portals: a held Shadow Rift is a one-way edge while it is live
+
+```bash
+node tools/m59-portals.mjs                      # every entry, LIVE or stale, and why
+node tools/m59-portals.mjs add --id tos-kocatan --from 50:r12c30 --to 2001:r10c10 --holders t5,t6,t7 --ttl-hours 24
+node tools/m59-portals.mjs touch tos-kocatan    # "I just saw it open"
+node tools/m59-portals.mjs refresh --watch 120  # a holder's look confirms it every 2 min (needs the broker)
+node tools/m59-portals.mjs close tos-kocatan    # gone: no journey plans it from now on
+node tools/m59-portals.mjs path 54 704          # what the router plans with the live entries
+node tools/m59-portals-test.mjs                 # offline (also in npm run test:movement)
+```
+
+**The mechanic, from the kod** (`shadrift.kod`, `portal.kod`, `necport.kod`). The second Shadow Rift
+cast with a bound prism creates a `NecropolisPortal` on the PRISM'S square, targeted at the exact spot
+the prism was bound at. It is `MOVEON_TELEPORTER`: a PLAYER (monsters are refused) moving onto its
+coarse square is put at the bind spot by `UtilGoNearSquare` with `viMaxDistance = 0` — so a body
+standing on the landing square makes the move fail with nothing said to anyone. It stays while any
+player is in its room and is deleted 30 s after the last one leaves. A body already on the square is not
+moved until it steps off and on again. `PrismCast` refuses a portal whose target room already holds
+one, so in a chain where one portal lands in the next one's casting room, open the one that lands there
+first.
+
+**The registry** is `substrate/portals.json` (gitignored; shape `substrate/portals.example.json`):
+casting room + square, destination room + square, `opened_at`, `seen_at`, `holders`, optional `ttl_ms`
+and `cost`. `shadow-rift hold=true leadsTo=<room>:r<row>c<col>` writes the entry when its portal opens;
+the CLI adds, touches, closes and removes by hand. One open entry per casting room.
+
+**Liveness is the only thing the router asks** (`portalLiveness`): seen within its TTL (default 15 min),
+not closed, and not failed since the last sighting. A stale entry is not an edge, ever — there is no
+waiver, because the failure it prevents is a body walked to an empty square in a monster room.
+
+**The router.** `findPath` is untouched: it is cached per map and recursive, and a dynamic edge inside it
+would poison every cache. `World.route` plans the walking route as before (`_routeOnFoot`) and then, only
+when the registry holds a live portal, `planWithPortals` runs a small Dijkstra over "the start" and "just
+came out of portal i", with ordinary walking routes as edge costs and `cost` (default 2 hops) per portal.
+A portal is taken only when strictly shorter than walking or the only way; chains work
+(54 -> 704 plans `54>61>50 =portal=> 2001>2000>2009 =portal=> 350>704`). A route through a portal carries
+`via_portals`. Hop counts are rooms, not squares: raise an entry's `cost` if a portal is pulling
+journeys that would rather walk.
+
+**The crossing.** A hop of `kind: 'portal'` reaches `Session.crossingOverride` with the hop; it re-reads
+the entry (refused without moving if it went stale), then `crossPortal`: refresh the room, find a
+teleporter on the registered square (within one square), walk NEXT to it, step onto it (fine step, up to
+three times), and read the room back. Crossed = the session's room number is the destination; it then
+steps off the landing square and touches `seen_at`. Anything else — no portal on the square, three steps
+and still here, landed in some other room — marks the entry failed in the registry and in this World's
+`refusedPortals`, and answers `fallback: true`: `travel` logs `portal_fallback` and re-plans on foot (or by
+another live portal) from wherever the body stands. It never ends the journey and never retries the
+same portal.
+
+**FleetScript** gets it with no new verb: `walk(704)` is a keeper `travel`, so the portal leg comes from
+`World.route`. Guarantee `livePortals` makes the route preflight plan with the same registry (green for
+an island destination while the rift is held, a warning the moment its entry goes stale).
+
+**Not handled:** a holder's own keeper could plan through its portal if it were ever given a journey
+while confined (confinement normally prevents one); a portal is offered to every body, including one
+that would rather not visit the island.
+
 ## A ledge is not a route: confirmed one-way drops survive the permissive pass
 
 `findPath` plans twice. The strict pass honours `transitOk` (can this room be crossed from the

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "_doc": "Shape of substrate/portals.json (gitignored live state; tools/m59-portals.mjs). One entry per open Shadow Rift portal. from = the casting room and the square the portal stands on (the prism's square); to = the prism's bind spot. An entry is a route edge only while live: seen_at within ttl_ms (default 15 min), not closed, not failed since. Write it with the CLI, not by hand.",
+  "portals": [
+    {
+      "id": "tos-kocatan",
+      "from": { "room": 50, "row": 12, "col": 30 },
+      "to": { "room": 2001, "row": 10, "col": 10 },
+      "opened_at": "2026-12-29T00:00:00.000Z",
+      "seen_at": "2026-12-29T00:00:00.000Z",
+      "holders": ["t5", "t6", "t7"],
+      "ttl_ms": 3600000,
+      "source": "shadow-rift",
+      "note": "prism leads to the island fortress of Ko'catan"
+    }
+  ]
+}
