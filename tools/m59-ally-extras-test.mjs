@@ -263,6 +263,17 @@ test('formation squares: a place in the rock is replaced on this side of it, not
   assert.deepEqual(all.map(p => p.moved), [false, false, true, true]); assert.ok(all.every(p => p.col >= 13 && walkable(p.col, p.row)), JSON.stringify(all)); assert.equal(new Set(all.map(p => `${p.col},${p.row}`)).size, 4);
   for (const [i, ideal] of [[2, 13], [3, 11]]) { const d = apart(all[i], { col: ideal, row: 14 }); for (let c = 13; c <= 20; c++) for (let r = 9; r <= 19; r++) if (walkable(c, r) && !all.some(p => p.col === c && p.row === r)) assert.ok(apart({ col: c, row: r }, { col: ideal, row: 14 }) >= d, `${c},${r} is nearer to place ${i + 1}`); }
 });
+test('formation squares: a place over a ledge is replaced by one that can be walked to', async () => {
+  // The Streets of Tos, line of four at 19,24: 13,24 is floor, but a ledge parts it from 15,24. Number 4 stood below it for ever.
+  const { stepsOf } = await import('./m59-ally-data.mjs'), { loadMap } = await import('./m59-map.mjs'), step = stepsOf(loadMap());
+  const steps = (...s) => step(50, ...s); assert.equal(steps(15, 24, 14, 24), false);
+  const all = [1, 2, 3, 4].map(place => formationSquare({ shape: 'line', place, at: { col: 19, row: 24 }, facing: 90, steps }));
+  assert.deepEqual(all.map(p => p.moved), [false, false, false, true]); assert.equal(new Set(all.map(p => `${p.col},${p.row}`)).size, 4);
+  const seen = new Set(['19,24']), next = [[19, 24]];
+  for (const [c, r] of next) for (const dc of [-1, 0, 1]) for (const dr of [-1, 0, 1]) { const k = `${c + dc},${r + dr}`; if (!seen.has(k) && steps(c, r, c + dc, r + dr)) { seen.add(k); next.push([c + dc, r + dr]); } }
+  assert.ok(all.every(p => seen.has(`${p.col},${p.row}`)), JSON.stringify(all)); assert.ok(!seen.has('13,24'));
+  assert.equal(step(987654, 1, 1, 2, 2), true, 'a room the map does not have');
+});
 test('formation: each to its own place, turned that way; round a leader it moves with him', async () => {
   const w = setup(); w.bot('b', 11, 11); w.bot('c', 12, 12); w.bot('d', 13, 13);
   w.give(['c', 'a', 'd', 'b'], { kind: 'formation', leader: 'Anna', shape: 'line', facing: 90, col: 30, row: 20 }); await w.run(40);

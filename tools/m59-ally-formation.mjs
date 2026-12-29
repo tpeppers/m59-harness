@@ -1,13 +1,14 @@
 // WHO STANDS WHERE: a line, a column or a wedge, as squares. Pure: no world, no clock, no socket. The order book
 // uses it for bots, the desk and the gateway use it for people, so both stand in one formation.
 //
-//   formationSquare({ shape, place, at, facing, walkable, leader }) -> { col, row, moved } or null
+//   formationSquare({ shape, place, at, facing, walkable, steps, leader }) -> { col, row, moved } or null
 //
 // Places count from 1, by position in the order's `agents`; 1 is the front: the point of a wedge, the head of a
 // column, the right end of a line. With a fixed square, place 1 stands ON it. Round a leader, the whole formation
 // stands behind him, and his own square is never one of the places.
 //
 //   facing   0 is east, 90 is north, as everywhere in the harness. `row` grows to the SOUTH.
+//   steps    (col, row, toCol, toRow): can that one step be made on foot? Two squares of floor may have a ledge between.
 //   moved    the place itself cannot be stood on, and this is the nearest square that can. Say so.
 //
 // Every place before this one is worked out too. That is what makes the answer the same for everybody who asks,
@@ -35,14 +36,14 @@ export function idealPlace({ shape, place, at, facing = 90, leader = null }) {
 
 /**
  * A square beyond a wall is near on the map and a long walk away, and whoever stands there stands alone. So only a
- * square counts that can be walked to from the front without going far round. Heights are not known here. The answer
+ * square counts that can be walked to from the front without going far round, over no ledge that `steps` knows. The answer
  * must not depend on who asks, so neither does the distance. Clear ground between costs a glance; only else it is walked.
  */
 const ROUND = 24, DETOUR = 6;      // squares: looked at from the front, and walked more than the straight way
-function sideOf(from, walkable) {
+function sideOf(from, walkable, steps) {
   if (!walkable(from.col, from.row)) return () => true;      // the leader stands where nobody can: then nobody can say
   const seen = new Map([[`${from.col},${from.row}`, 0]]), next = [from]; let i = 0;
-  const step = (p, dc, dr) => walkable(p.col + dc, p.row + dr) && (!dc || !dr || walkable(p.col + dc, p.row) || walkable(p.col, p.row + dr));   // not between two corners that touch
+  const step = (p, dc, dr) => walkable(p.col + dc, p.row + dr) && (!dc || !dr || walkable(p.col + dc, p.row) || walkable(p.col, p.row + dr)) && steps(p.col, p.row, p.col + dc, p.row + dr);   // not between two corners that touch
   const glance = to => { let p = from; while (apart(p, to)) { const dc = Math.sign(to.col - p.col), dr = Math.sign(to.row - p.row); if (!step(p, dc, dr)) return false; p = { col: p.col + dc, row: p.row + dr }; } return true; };
   return to => {
     if (apart(from, to) > ROUND || glance(to)) return true;
@@ -58,11 +59,11 @@ function sideOf(from, walkable) {
   };
 }
 
-export function formationSquare({ shape, place, at = null, facing = 90, walkable = () => true, leader = null }) {
+export function formationSquare({ shape, place, at = null, facing = 90, walkable = () => true, steps = () => true, leader = null }) {
   const from = leader ?? at;
   if (!SHAPES_OF_FORMATION.includes(shape) || !Number.isSafeInteger(place) || place < 1 || place > MAX_PLACE || !from) return null;
   const taken = new Set(leader ? [`${leader.col},${leader.row}`] : []);
-  let near = leader ? sideOf(leader, walkable) : () => true;      // on this side of the wall, seen from the front
+  let near = leader ? sideOf(leader, walkable, steps) : () => true;      // on this side of the wall, seen from the front
   const free = p => p.col >= 1 && p.row >= 1 && !taken.has(`${p.col},${p.row}`) && walkable(p.col, p.row) && near(p);
   let answer = null;
   for (let n = 1; n <= place; n++) {
@@ -79,7 +80,7 @@ export function formationSquare({ shape, place, at = null, facing = 90, walkable
       got = ring[0] ?? null;
     }
     if (got) taken.add(`${got.col},${got.row}`);
-    if (n === 1 && !leader && got) near = sideOf(got, walkable);
+    if (n === 1 && !leader && got) near = sideOf(got, walkable, steps);
     if (n === place) answer = got ? { ...got, moved: apart(got, want) > 0 } : null;
   }
   return answer;

@@ -186,6 +186,7 @@ export class AllyOrders {
    * io.call(tool, args)      -> one broker tool
    * io.fleet, io.server      -> exact fleet name and {host, port}
    * io.walkable(room,col,row)-> boolean; unknown rooms answer true and the broker decides
+   * io.steps(room,col,row,toCol,toRow) -> can that one step be made on foot (optional)
    * io.exits(room)           -> {exits, rows, cols} from the static map, for "which door did he take"
    * io.hazard(room)          -> a reason never to go there, or null
    * io.everybody()           -> the same read without naming anybody: where a leader is who has no order here (optional)

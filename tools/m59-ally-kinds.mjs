@@ -495,7 +495,7 @@ export const moreOrders = {
       this.way(rec, s, null);
       const way = this.heading(o.leader, s.room, leader); facing ??= way.facing; still = t - way.moved;
     }
-    const want = formationSquare({ shape: o.shape, place: n, at: fixed ? rec.post : null, facing, leader, walkable: (c, r) => this.io.walkable(s.room, c, r) });
+    const want = formationSquare({ shape: o.shape, place: n, at: fixed ? rec.post : null, facing, leader, walkable: (c, r) => this.io.walkable(s.room, c, r), steps: (...step) => this.io.steps?.(s.room, ...step) ?? true });
     if (!want) { if (rec.step) await this.stopStep(b, rec); return this.set(rec, 'stuck', `there is nowhere to stand for place ${n}`); }
     rec.goal = { room: s.room, col: want.col, row: want.row };
     if (rec.wanted !== `${want.col},${want.row}`) { rec.wanted = `${want.col},${want.row}`; rec.tries = 0; rec.waitUntil = 0; }
@@ -512,7 +512,7 @@ export const moreOrders = {
     // neighbour's place: two that each stand one off, towards each other, block each other.
     const taken = gap === 1 && s.others.some(x => { const at = sq(x); return at && at.col === want.col && at.row === want.row; });
     const tight = gap === 1 && !fixed && !taken && !rec.tries && still > SETTLED_MS && [n - 2, n - 1, n + 1, n + 2].some(p => {
-      const next = p > 0 && p <= rec.places && formationSquare({ shape: o.shape, place: p, facing, leader, walkable: (c, r) => this.io.walkable(s.room, c, r) }); return next && apart(s.me, next) <= 1; });
+      const next = p > 0 && p <= rec.places && formationSquare({ shape: o.shape, place: p, facing, leader, walkable: (c, r) => this.io.walkable(s.room, c, r), steps: (...step) => this.io.steps?.(s.room, ...step) ?? true }); return next && apart(s.me, next) <= 1; });
     if (gap === 0 || (gap <= 1 && !tight && (!fixed || rec.tries))) { this.set(rec, 'doing', here); return void await this.face(rec, facing); }
     if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', `cannot get to place ${n}: ${rec.refusal ?? 'something is in the way'}`); return; }
     rec.faced = null;

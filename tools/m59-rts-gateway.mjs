@@ -29,7 +29,7 @@ import { plain } from './m59-plain-words.mjs';
 import { createMarket } from './m59-ally-errand.mjs';
 import { ALLY_ORDERS_SCHEMA, AllyOrders, LISTED_KINDS, allyRoster, checkOrder } from './m59-ally-orders.mjs';
 import { checkGive } from './m59-person-orders.mjs';
-import { journeyProgress, placesOf, routeBetween, safeSpotsOf } from './m59-ally-data.mjs';
+import { journeyProgress, placesOf, stepsOf, routeBetween, safeSpotsOf } from './m59-ally-data.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 import { hazardReason } from './m59-map.mjs';
 import { isNoCombatRoom, noCombatRooms } from './m59-hazards.mjs';
@@ -1525,11 +1525,11 @@ export function createAllyOrders(reader, { sceneStore = null, map = null, now = 
 
 /** What the order book asks about places and creatures, from the map and the tables alone. The desk uses the same. */
 export function allySurroundings(map) {
-  const name = room => map?.rooms?.[String(room)]?.name ?? null;
+  const name = room => map?.rooms?.[String(room)]?.name ?? null, steps = stepsOf(map);
   const refuges = () => [...noCombatRooms().keys()].filter(r => !hazardReason(r) && isInn(r));
   let spawns;
   return {
-    roomName: name,
+    roomName: name, steps,
     safe: room => isNoCombatRoom(room) && !hazardReason(room),
     // Inns before other quiet rooms: an inn is always open and there is somewhere to sit.
     havens: room => [refuges(), [...noCombatRooms().keys()].filter(r => !hazardReason(r) && !isInn(r) && name(r))]

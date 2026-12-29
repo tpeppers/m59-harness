@@ -22024,7 +22024,7 @@ const personOrders = new PersonOrders({
   guests: orderGuests, share: sharedBy, spellSafety,
   nextExit: (from, to, at) => nextExitSquare(worldMap, from, to, at),
   safeRoom: from => safeRoomFrom(from, surroundings), neverRoom: num => hazardReason(num),
-  formationSquare: ({ room, ...place }) => formationSquare({ ...place, walkable: (col, row) => floor(room, col, row) }),
+  formationSquare: ({ room, ...place }) => formationSquare({ ...place, walkable: (col, row) => floor(room, col, row), steps: (...step) => surroundings.steps(room, ...step) }),
   whereIs: name => {
     const agent = allyOf(name);
     if (agent) { const s = sessions.get(agent); return Number(s?._roomView?.room_num ?? s?._state?.room?.num) || null; }

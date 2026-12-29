@@ -11,6 +11,7 @@
 import { hazardReason, LEAVE_NAME, selectedEdgeAt, SPELL_WALLS } from './m59-map.mjs';
 import { geometryFor, safeSpots } from './m59-safespots.mjs';
 import { loadSpells } from './m59-spells.mjs';
+import { sharedRoomGeometry } from './m59-roo.mjs';
 
 export const DETAIL_SCHEMA = 'm59-ally-detail/1', SPOTS_SCHEMA = 'm59-safe-spots/1', PLACES_SCHEMA = 'm59-places/1';
 export const DETAIL_PARTS = Object.freeze(['vitals', 'pack', 'vault', 'abilities']);
@@ -18,6 +19,14 @@ export const STALE_VITALS_MS = 10_000;          // older vitals than this are no
 const MAX_SPOTS = 24, MAX_GAINS = 20, MAX_ITEMS = 400;
 
 const list = v => Array.isArray(v) ? v : [];
+
+/**
+ * Can that one step be made on foot? Two squares of floor may have a ledge or a wall between them: in Tos the squares
+ * 14,24 and 15,24 are both floor, and nobody walks from one to the other. Yes, where the map cannot say.
+ */
+export const stepsOf = map => (room, col, row, toCol, toRow) => {
+  try { return sharedRoomGeometry(map?.rooms?.[String(room)])?.moverStepLands(row, col, toRow, toCol) ?? true; } catch { return true; }
+};
 const gauge = v => Number.isFinite(v?.value) ? { value: v.value, max: Number.isFinite(v.max) ? v.max : null } : null;
 const age = (at, now) => Number.isFinite(at) && at > 0 ? Math.max(0, now - at) : null;
 
