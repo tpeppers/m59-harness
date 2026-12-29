@@ -286,7 +286,8 @@ import { renderHero, startScript } from './m59-hero-page.mjs';
 import { dashboardRedirectUrl } from './m59-dashboard-route.mjs';
 import { inboxIfAny, dropInbox, sanitizeInbound, unwrapSpeech } from './m59-inbox.mjs';
 import { localClients, soleClientAgent, createClientWatch,
-         identifyClients, clientsHoldingRoster } from './m59-localclient.mjs';
+         identifyClients, clientsHoldingRoster, withoutSeatWindows } from './m59-localclient.mjs';
+import { seatClient } from './m59-seat-door.mjs';
 import { chatTools } from './m59-chat-tools.mjs';
 import { rtsCastArityOk, rtsJobReport,
          rtsPacketAuthorityCheck, rtsCleanupAuthorityCheck,
@@ -298,6 +299,7 @@ import { COMMANDER_SCHEMA, COMMERCE_SCHEMA, COMMANDER_FACULTIES,
          exactRtsRoomBinding, fleetIdentity, leaseTiming, quoteTiming, redactControlArgs,
          resolveCommerceInventoryOrigins, tradeFingerprint } from './m59-rts-command.mjs';
 import { ledBy } from './m59-faculty-claim.mjs';
+import { currentSurvivalDecision, isActiveRecoveryDecision } from './m59-survival-decision.mjs';
 import { joinSessionOnce, sessionReadiness } from './m59-session-readiness.mjs';
 import './m59-navgeom.mjs';   // installs the height model + lenient fine path onto RoomGeometry
 import { fallJumpsIn, selectDeclaredFall } from './m59-falljump.mjs';
@@ -2555,6 +2557,18 @@ async function keeperState(agent, index, { fresh = false } = {}) {
 // standing in — a stranger's, filed under our own character's name, with nothing in the
 // answer to say otherwise. Same `agent` stamp as `keeperEnvelope`, in the query string
 // because these are GETs; the keeper answers 409 when it is somebody else.
+/** Null when the character's keeper is not saving it just now, else the reason not to take it over. Only read: it decides nothing for the keeper. */
+async function survivalHas(agent) {
+  const s = sessions.get(agent);
+  if (!s) return 'they are not in the game';
+  let now = null;
+  if (s instanceof KeeperProxy) {
+    const r = await keeperGet(agent, s._index, 'survival-trace');
+    if (r?.trace?.survival_decisions === undefined) return 'their keeper does not answer';
+    now = r.trace.survival_decisions.current;
+  } else now = currentSurvivalDecision(s);
+  return isActiveRecoveryDecision(now) ? 'they are saving their life just now' : null;
+}
 async function keeperGet(agent, index, path, params = {}) {
   // ROUTED (see the spectate block below): a spectate keeper driving this character answers its reads.
   const sp = await proveSpectateRoute(agent);
@@ -6023,10 +6037,12 @@ async function ensurePilotedSessions() {
 // Claiming rather than merely skipping is deliberate: a claim is the thing the reconciler
 // honours, so one call keeps the character out of the resume AND out of the 45s rejoin
 // sweep that would otherwise put it back thirty seconds later.
+let seatPort = null;                                  // remembered: a window may stay open after its door has closed
+const notSeats = clients => withoutSeatWindows(clients, seatPort = seatClient({ fleet: FLEET, root: BROKER_ROOT }).port() ?? seatPort);
 async function heldByLocalClients(saved) {
   const held = new Map();                              // agent -> { pid, character }
   let clients = [];
-  try { clients = await identifyClients(); } catch (e) {
+  try { clients = notSeats(await identifyClients()); } catch (e) {
     console.error(`[state] could not check for local clients (${e.message}) — resuming everything`);
     return held;
   }
@@ -6375,7 +6391,7 @@ async function reconcileFleet() {
       // it. That evidence is worth a process spawn; an idle timer is not. It is also the
       // only thing that catches a client launched from a Steam shortcut, which never
       // goes near the terminal and so never arms the watch.
-      const hit = soleClientAgent(await localClients(), (a) => sessions.has(a));
+      const hit = soleClientAgent(notSeats(await localClients()), (a) => sessions.has(a));
       // Whatever we do about THIS character, a client is on the machine — so let the
       // pilot watch start looking again. It will disarm itself once that stops being true.
       if (hit.agent) clientWatch.arm(`a local client is playing ${hit.agent}`);
@@ -6845,7 +6861,7 @@ async function autoClaimLocalClient() {
   if (piloted.size) return;                       // somebody is already at the controls
   const { scanned, clients } = await clientWatch.look();
   if (!scanned) return;                           // disarmed: nobody has launched anything
-  const hit = soleClientAgent(clients, (a) => sessions.has(a));
+  const hit = soleClientAgent(notSeats(clients), (a) => sessions.has(a));
   if (!hit.agent) return;
   if (ridealong.records.has(hit.agent)) return; // this native client deliberately watches automation
   const s = sessions.get(hit.agent);
@@ -20833,6 +20849,7 @@ const TOOLS = [
         character: { type: 'string', description: 'name to expect in speech; defaults to the session\'s' },
         operator_speech: { type: 'boolean', description: 'claim: false for a friend playing a lent character -- what they say is ordinary chat, never an instruction to the fleet, and the fleet\'s debug tells are not sent to them. Default true' },
         why: { type: 'string', description: 'for rearm: what launched a client, for the log' },
+        unless_survival: { type: 'boolean', description: 'claim: refuse while the keeper is saving the character (fleeing, or at a refuge until it is well), or when it cannot be asked' },
         fleet_state: { type: 'string', description: 'attach/reclaim/watch/control_status: exact absolute roster identity' },
         attach_port: { type: 'number', description: 'attach/reclaim/watch: loopback proxy keeper attachment port' },
         gate_control: { type: 'number', description: 'attach/reclaim/watch: loopback proxy gate status port' },
@@ -20949,6 +20966,11 @@ const TOOLS = [
       }
       if (!a.pid) return { error: 'pid is required for claim — the claim is the process, not the name' };
       if (!pidAlive(a.pid)) return { error: `pid ${a.pid} is not running; refusing to claim on a dead process` };
+      // A SEAT (m59-seat-door.mjs) is never taken from a keeper that is busy keeping the character alive.
+      if (a.unless_survival) {
+        const why = await survivalHas(a.agent);
+        if (why) return { error: why, survival: true };
+      }
       const r = claimPilot(a.agent, a.pid, { character: a.character, operatorSpeech: a.operator_speech ?? null });
       const speech = piloted.get(a.agent)?.operatorSpeech !== false;
       return { ...r, claimed: true, operator_speech: speech,

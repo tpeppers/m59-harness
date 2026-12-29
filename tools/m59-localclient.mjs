@@ -233,6 +233,13 @@ export async function identifyClients() {
   return out.concat(pids.slice(MAX_IDENTIFY).map(pid => ({ pid, account: null, host: null, port: null })));
 }
 
+// THE SECOND WINDOW OF THE SEAT DOOR (m59-seat-door.mjs) IS NOT A PERSON AT HOME TAKING THE BOT: the door's own gate
+// holds that claim and gives it back. A claim for the window as well would keep the bot from its keeper until the
+// window is closed. `port` is the port of the door, null when there is none.
+export function withoutSeatWindows(clients, port) {
+  return port ? clients.filter(c => !(c?.port === port && /^(127\.0\.0\.1|localhost|::1)$/i.test(c.host ?? ''))) : clients;
+}
+
 // WHICH ROSTER CHARACTERS A PERSON IS ALREADY HOLDING. Pure, so the matching can be
 // tested without spawning anything.
 //

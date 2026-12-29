@@ -234,6 +234,8 @@ const EARLY_MS = 2500, EARLY_FOR_MS = 60_000, AGAIN_MS = 15_000, REFUSED_MS = 60
 export class GateSession {
   // gate: { file, stateFile, contextDir, proxy:{listen,gate,attach}, broker(name,args,ms), entry(name),
   //         sessions:Set, lines:Set({ key, service, sock }), log, cancelOrder(agent), policyFor(key) }
+  // The seat door (m59-seat-door.mjs) adds: admit(session, login, payload) says who may come in at all,
+  // ready(session) looks again right before the claim, claimWith goes along with it, closed(session, why) hears the end.
   constructor(gate, { key, name, from, sock, send }) {
     Object.assign(this, { gate, key, name, from, sock, send, agent: null, creds: null, standIn: null, claimed: false, up: null, closing: null,
       state: 'login', view: new ServerView(), heardAt: Date.now(), pending: [], watch: { since: null, next: 0, failures: 0, costly: [], busy: false }, claimAt: 0 });
@@ -261,9 +263,11 @@ export class GateSession {
   }
 
   #onLogin(payload) {
-    const p = parseLogin(payload), hit = p && this.gate.entry(p.user);
+    const p = parseLogin(payload);
     // Two readings of one packet: the server finds the name by counting from the front, we from the back.
     if (!p || p.userAt !== LOGIN_NAME_AT) throw new Refused('an unreadable login');
+    this.gate.admit?.(this, p, payload);
+    const hit = this.gate.entry(p.user);
     if (!hit) throw new Refused(`no character ${JSON.stringify(p.user.slice(0, 40))} in the roster`);
     if (!mayPlay(this.gate.policyFor(this.key), hit.agent)) throw new Refused(`${this.name} may not play ${hit.agent}`);
     this.agent = hit.agent; this.creds = hit.creds;
@@ -291,6 +295,7 @@ export class GateSession {
     this.#still();
     const held = pilotRow(await gate.broker('pilot', { action: 'status' }), agent);
     this.#still();
+    if (gate.ready) { await gate.ready(this); this.#still(); }
     if (held) throw new Error(`${agent} is already held here (${held.holder ?? `client pid ${held.pid}`})`);
     if ([...gate.sessions].some(o => o !== this && !o.closing && o.standIn && (o.agent === agent || o.key === this.key))) throw new Error('another login got there first');
     this.standIn = startStandIn();
@@ -315,7 +320,7 @@ export class GateSession {
   async #claim() {
     const { speech } = this.gate.policyFor(this.key);
     const r = await this.gate.broker('pilot', { action: 'claim', agent: this.agent, pid: this.pid, character: this.creds.character,
-      ...(speech ? {} : { operator_speech: false }) });
+      ...(speech ? {} : { operator_speech: false }), ...(this.claimed === false && this.state !== 'open' ? this.gate.claimWith : {}) });
     if (r?.claimed !== true || r.error) throw new Error(`the broker refused the claim: ${r?.error ?? 'no answer'}`);
     this.claimed = true;
     // An older broker ignores the word and would take what a friend says in the game for an instruction.
@@ -388,7 +393,7 @@ export class GateSession {
   // The one way out, whatever the reason. The order matters: the character goes back to its keeper
   // only when the game connection is really gone, or the two would fight over it.
   close(why) {
-    this.closing ??= this.#close(why).catch(e => this.log('while closing:', e.message)).finally(() => { this.gate.sessions.delete(this); });
+    this.closing ??= this.#close(why).catch(e => this.log('while closing:', e.message)).finally(() => { this.gate.sessions.delete(this); this.gate.closed?.(this, why); });
     return this.closing;
   }
   async #close(why) {

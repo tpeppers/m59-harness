@@ -95,7 +95,7 @@ console.log('\nthe command lines other tools already send still pass');
     'restart-keepers --fleet prod',                                               // m59-deploy
     'start --http 8981 --dashboard 8982 --no-ui',                                 // lab-command example
     'start --staged --fleet prod', 'restart --cold --fleet prod', 'logs --fleet prod --lines 80 --follow',
-    'status --fleet shadow --http 8971',
+    'status --fleet shadow --http 8971', 'start --fleet shadow --seats', 'restart --fleet shadow --seats',
   ]) ok(s, check(s).ok, text(check(s)));
 }
 

@@ -3,6 +3,7 @@
 //
 //   node tools/m59-service.mjs start   [--fleet prod]
 //   node tools/m59-service.mjs start --staged [--fleet prod]    # keepers warm, NOBODY logged in
+//   node tools/m59-service.mjs start --seats [--fleet prod]     # and the seat door: a game may take over a bot it leads
 //   node tools/m59-service.mjs stop    [--fleet prod]
 //   node tools/m59-service.mjs restart [--fleet prod]           # the BROKER: live handover, nobody leaves
 //   node tools/m59-service.mjs restart --cold [--fleet prod]    # the old way: logs everyone off
@@ -49,6 +50,7 @@ import { movementMapFile } from './m59-map-path.mjs';
 import { loadMap, movementMapReadiness } from './m59-map.mjs';
 import { checkServiceArgs, serviceUsage } from './m59-service-args.mjs';
 import { callerHeaders } from './m59-caller.mjs';
+import { seatClient } from './m59-seat-door.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
@@ -375,6 +377,25 @@ async function liveHandoff() {
   return 'done';
 }
 
+// THE SEAT DOOR (m59-seat-door.mjs, docs/m59-seat-door.md). Off unless `--seats` is given. It is never started by a game,
+// it goes before its broker does, and a live handover leaves it alone, because a person may be in a seat.
+const seats = seatClient({ fleet: FLEET, root: REPO });
+async function seatsUp() {
+  if (await seats.on()) { console.log(`  seat door  on 127.0.0.1:${seats.port()}`); return; }
+  const file = join(SUB, `seat-door-${LABEL}.log`), fd = openSync(file, 'a', 0o600);
+  const child = spawn(process.execPath, [join(HERE, 'm59-seat-door.mjs'), 'serve', '--fleet', FLEET || '-', '--http', String(HTTP_PORT)],
+    { detached: true, stdio: ['ignore', fd, fd], cwd: REPO, env: process.env, windowsHide: true });
+  let gone = false; child.once('exit', () => { gone = true; }); child.unref();
+  for (let i = 0; i < 80 && !gone; i++) { if (await seats.on()) { console.log(`  seat door  on 127.0.0.1:${seats.port()}`); return; } await new Promise(r => setTimeout(r, 500)); }
+  console.error(c.bad('  seat door  did not come up') + c.dim(` — the fleet is up without it; read ${file}`));
+}
+async function seatsDown(quiet) {
+  const pid = seats.pid(); if (!pid) return;
+  await seats.leave().catch(() => {});
+  for (let i = 0; i < 48 && alive(pid); i++) await new Promise(r => setTimeout(r, 250));
+  if (!quiet) console.log(alive(pid) ? c.bad(`  seat door  pid ${pid} did not stop`) : c.dim('  seat door  stopped'));
+}
+
 async function cmdStart() {
   const found = await findBroker();
   if (found.foreign) { console.error(c.bad(found.why)); return 1; }
@@ -389,6 +410,7 @@ async function cmdStart() {
       const r = await webui.start({ log: (m) => console.log(c.dim(`  field cmd  ${m}`)) });
       if (r.ok) console.log(`  field cmd  http://127.0.0.1:${r.port}`);
     }
+    if (has('--seats')) await seatsUp();
     return 0;
   }
   // THE COLLISION MAP IS CHECKED HERE, AND A STALE ONE IS A WARNING RATHER THAN A REFUSAL.
@@ -525,6 +547,7 @@ async function cmdStart() {
         const r = await webui.start({ log: (m) => console.log(c.dim(`  field cmd  ${m}`)) });
         if (r.ok) console.log(`  field cmd  http://127.0.0.1:${r.port}`);
       }
+      if (has('--seats')) await seatsUp();
       return 0;
     }
     process.stdout.write('.');
@@ -617,6 +640,7 @@ async function cmdStop({ quiet = false, force = false } = {}) {
   }
   const found = await findBroker();
   if (found.foreign) { console.error(c.bad(found.why)); return 1; }
+  await seatsDown(quiet);
   if (!found.running) {
     if (!quiet) console.log(`no broker for "${LABEL}" on ${HTTP_PORT}`);
     if (existsSync(PID_FILE)) unlinkSync(PID_FILE);
@@ -821,6 +845,7 @@ async function cmdStatus() {
                 c.dim(` — ${drift.slice(0, 6).map(d => d.room).join(', ')}` +
                       `${drift.length > 6 ? ' …' : ''}; movement fails closed in those rooms.`) +
                 c.dim(' Refresh: node tools/setup.mjs server'));
+  if (await seats.on()) console.log(`  seat door  on 127.0.0.1:${seats.port()}`);
   const ui = await webui.status();
   console.log(`  field cmd  ${ui.absent ? c.dim('absent — maps/m59-strategy-game is not beside this checkout')
     : ui.running ? (ui.ours ? `http://127.0.0.1:${ui.port}  pid ${ui.pid}`
@@ -1009,7 +1034,7 @@ if (goapMode) {
     // (`--cold`).
     if (!has('--cold')) {
       const live = await liveHandoff();
-      if (live !== 'unsupported') { code = live === 'done' ? 0 : 1; break; }
+      if (live !== 'unsupported') { code = live === 'done' ? 0 : 1; if (!code && has('--seats')) await seatsUp(); break; }
     }
     // A BROKER RESTART IS NOT A KEEPER RESTART, AND IT LOGS EVERYBODY OFF. The broker's orderly
     // shutdown stops every keeper it holds (killAllKeepers), so the whole fleet leaves the world

@@ -198,8 +198,8 @@ export class BadLine {
 
 // ================================================================ the processes
 export class Rig {
-  constructor({ agents = ['t1', 't2', 't3'], names = ['Test Rowan', 'Test Sable', 'Test Alder', 'Test Linden'], keep = false, log = () => {} } = {}) {
-    Object.assign(this, { agents, keep, log, kids: new Set(), brokers: new Set(), lines: [], fleet: 'fixture', closed: false });
+  constructor({ agents = ['t1', 't2', 't3'], names = ['Test Rowan', 'Test Sable', 'Test Alder', 'Test Linden'], keep = false, log = () => {}, rooms = undefined, autopilot = { mode: 'idle', policy: {} } } = {}) {
+    Object.assign(this, { agents, keep, log, rooms, autopilot, kids: new Set(), brokers: new Set(), lines: [], fleet: 'fixture', closed: false });
     this.tmp = mkdtempSync(join(tmpdir(), 'm59-rig-')); this.tree = join(this.tmp, 'tree'); this.ctx = join(this.tmp, 'home-context');
     this.map = JSON.parse(readFileSync(join(ROOT, 'substrate', 'm59-map.json'), 'utf8'));
     this.who = Object.fromEntries(agents.map((a, i) => [a, { account: `fixture-${a}`, character: names[i] }]));
@@ -234,9 +234,9 @@ export class Rig {
     cpSync(join(ROOT, 'substrate'), join(this.tree, 'substrate'), { recursive: true, filter: f => !skip.test(f.slice(ROOT.length)) });
     cpSync(join(ROOT, 'compendium'), join(this.tree, 'compendium'), { recursive: true });
     for (const f of ['package.json', 'CLAUDE.md']) if (existsSync(join(ROOT, f))) cpSync(join(ROOT, f), join(this.tree, f));
-    this.game = await new FakeGame({ people: this.who, map: this.map }).listen();
+    this.game = await new FakeGame({ people: this.who, map: this.map, rooms: this.rooms }).listen();
     mkdirSync(join(this.roster, '..'), { recursive: true });
-    writeFileSync(this.roster, JSON.stringify(Object.fromEntries(this.agents.map(a => [a, { credentials: { ...this.who[a], password: 'pw-fixture', host: '127.0.0.1', port: this.game.port }, autopilot: { mode: 'idle', policy: {} } }]))));
+    writeFileSync(this.roster, JSON.stringify(Object.fromEntries(this.agents.map(a => [a, { credentials: { ...this.who[a], password: 'pw-fixture', host: '127.0.0.1', port: this.game.port }, autopilot: this.autopilot }]))));
     this.band = await freeBand(); this.port = await freePort(); this.dash = await freePort();
     this.proxy = await this.startProxy('proxy');
     if (flags) this.flags(flags);

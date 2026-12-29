@@ -23,6 +23,7 @@ import {
 } from './m59-rts-scene-v3.mjs';
 import { rtsCastArityOk } from './m59-rts-safety.mjs';
 import { perf } from './m59-perf.mjs';
+import { seatClient } from './m59-seat-door.mjs';
 import { callerHeaders } from './m59-caller.mjs';
 import { plain } from './m59-plain-words.mjs';
 import { createMarket } from './m59-ally-errand.mjs';
@@ -288,9 +289,12 @@ export class BrokerReader {
       const h = await r.json();
       if (!r.ok || !Number.isInteger(h?.pid)) throw new Error('the harness is not well');
       if (h.fleet !== this.expectedFleet) throw new Error('another fleet answers there now');
-      return { state: 'up', broker_pid: h.pid, fleet: h.fleet, at: this.now(), order_kinds: LISTED_KINDS };
+      return { state: 'up', broker_pid: h.pid, fleet: h.fleet, at: this.now(), order_kinds: LISTED_KINDS, seats: await this.seatDoor(h).on() };
     } catch (error) { throw coded(503, 'no-link', /timeout|abort/i.test(`${error?.name} ${error?.message}`) ? 'no answer from the harness' : /fetch failed/i.test(error?.message ?? '') ? 'the harness is not running' : String(error?.message ?? error).slice(0, 160)); }
   }
+
+  /** The seat door of this fleet, in the harness the broker runs from (m59-seat-door.mjs). It may be switched off. */
+  seatDoor(health) { return this.seatDoors?.(health) ?? seatClient({ fleet: health.fleet, root: harnessRoot(health.root) }); }
 
   /** The order book of people in the broker. Its password is in a file only this user can read, named by /health. */
   async personOrders(call, body, timeout = 5000) {
@@ -1544,6 +1548,20 @@ function allyAgents(reader, value) {
   return agents;
 }
 
+const harnessRoot = root => { let r = String(root ?? ''); try { r = decodeURIComponent(r); } catch { /* as it stands */ } return r.replace(/^\/(?=[A-Za-z]:)/, ''); };
+
+/** A game sits in the seat of a bot it leads (ALLY-CONTRACT.md section 14). The door checks the lead itself, now and at the login. */
+export async function dispatchSeatRequest(reader, operation, body) {
+  if (!reader.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
+  assertExactKeys(body, operation === 'lend' ? ['order_id', 'agent', 'broker_pid', 'lease_token'] : ['order_id', 'seat_id'], `seat ${operation}`);
+  const health = await reader.health(operation === 'lend' ? -1 : undefined);
+  const door = reader.seatDoor(health);
+  if (operation !== 'lend') return operation === 'state' ? door.state(body.seat_id) : door.giveBack(body.seat_id);
+  const [agent] = allyAgents(reader, [body.agent]);
+  if (health.pid !== body.broker_pid) throw coded(409, 'not-yours', 'the harness restarted; lead them again first');
+  return door.lend({ agent, broker_pid: body.broker_pid, lease_token: body.lease_token });
+}
+
 export async function dispatchAllyRequest(reader, allies, operation, body) {
   if (!reader.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
   const id = orderId(body);
@@ -2018,7 +2036,8 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
     const commerceRoute = /^\/v1\/commerce\/(status|catalog|prepare|commit)$/.exec(url.pathname);
     const allyRoute = /^\/v1\/ally\/(orders|focus|me)$/.exec(url.pathname);
     const scriptRoute = /^\/v1\/scripts\/(run|stop)$/.exec(url.pathname);
-    const controlRoute = url.pathname === '/v1/orders' || commanderRoute || commerceRoute || allyRoute || scriptRoute;
+    const seatRoute = /^\/v1\/seat\/(lend|state|return)$/.exec(url.pathname);
+    const controlRoute = url.pathname === '/v1/orders' || commanderRoute || commerceRoute || allyRoute || scriptRoute || seatRoute;
     if (req.method === 'POST' && controlRoute) {
       try {
         if (!reader.ordersEnabled) throw orderError(403, 'RTS gateway orders are disabled');
@@ -2032,6 +2051,8 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
           throw orderError(401, 'RTS control bearer token required');
         const body = await readJsonBody(req, allyRoute?.[1] === 'me' ? 256 * 1024 : undefined);
         const id = orderId(body);
+        // Never remembered: the answer to `lend` holds a ticket.
+        if (seatRoute) return sendJson(res, 200, await dispatchSeatRequest(reader, seatRoute[1], body));
         const operation = commanderRoute ? `commander.${commanderRoute[1]}`
           : commerceRoute ? `commerce.${commerceRoute[1]}`
             : allyRoute ? `ally.${allyRoute[1]}` : scriptRoute ? `scripts.${scriptRoute[1]}` : `orders.${body?.type || 'unknown'}`;
@@ -2044,7 +2065,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
         const status = url.pathname === '/v1/orders' || allyRoute?.[1] === 'orders' || commerceRoute?.[1] === 'commit' ? 202 : 200;
         return sendJson(res, status, result);
       } catch (error) {
-        return sendJson(res, error.status || 503, { error: allyRoute || scriptRoute || commanderRoute ? plain(error.message) : error.message, ...((allyRoute || scriptRoute) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
+        return sendJson(res, error.status || 503, { error: allyRoute || scriptRoute || commanderRoute || seatRoute ? plain(error.message) : error.message, ...((allyRoute || scriptRoute || seatRoute) ? { code: error.code ?? codeFor(error.status) } : {}), schema: RTS_SCHEMA });
       }
     }
     if (controlRoute) return sendJson(res, 405, { error: 'control endpoints require POST', schema: RTS_SCHEMA });

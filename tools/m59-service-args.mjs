@@ -41,7 +41,7 @@ const VALUE_FLAGS = {
 // WHAT EACH SUBCOMMAND READS, read off m59-service.mjs rather than guessed. `restart` carries
 // `start`'s flags because a cold restart (or a broker too old for the handover) ends in cmdStart.
 const START = ['--fleet', '--http', '--dashboard', '--no-ui', '--require-map', '--in-process',
-               '--no-resume', '--no-rejoin', '--staged'];
+               '--no-resume', '--no-rejoin', '--staged', '--seats'];
 export const SERVICE_FLAGS = Object.freeze({
   'start':           START,
   'stop':            ['--fleet', '--http', '--dashboard', '--no-ui', '--force'],
