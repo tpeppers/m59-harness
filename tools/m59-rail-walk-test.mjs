@@ -82,6 +82,30 @@ for(const [index,source]of route.legs.entries()){
  for(const change of [{mode:'farm'},{stopping:true},{recoverUntilWhole:true},{suspendedJourney:{to:827}},{facultyOwner:()=> 'keeper'},{facultyOwner:k=>k==='movement'?'fleetscript:walk-to-brax (public)':'keeper'},{facultyHeld:()=>true}])assert(!scriptedWalkDefersVigorRest({...pilot,...change},v));
  assert(!scriptedWalkDefersVigorRest(pilot,{...v,health:{value:19,max:20}}));assert(!scriptedWalkDefersVigorRest(pilot,{...v,vigor:{value:39}}));
  assert(!scriptedWalkDefersVigorRest({...pilot,s:{...s,client:{...s.client,ailments:()=>['poison']}}},v));
+ { // A REST ENDS AT WHAT RESTING CAN GIVE. A ring of lethargy stops it at 60 of 200; the rest used to wait for 80, for ever.
+  const ring=[{name:'ring of lethargy'}],tired=(vigor,threshold)=>({health:{value:20,max:20},vigor:{value:vigor,scale_max:200,rest_threshold:threshold}});
+  const rests=async({vigor,threshold,worn=[],owner='keeper',health=20,flatFor=0})=>{
+   const vit=tired(vigor,threshold);vit.health.value=health;
+   const b={...s,name:'cap',damagedAt:0,client:{...s.client,vitals:()=>vit,equipment:()=>({equipped:worn})}};
+   const p=Object.assign(Object.create(Autopilot.prototype),{s:b,mode:'goap',policy:{},claims:new Map(),stopping:false,inert:null,hold:null,facultyOwner:()=>owner,facultyHeld:()=>false,commanderLeads:()=>owner.startsWith('commander:'),overmatchRested:()=>false,closeHealingSessionAtResume(){},note(){}});
+   const d=chooseSurvivalDecision(b,{strategy:'rest_safe',reason:'hurt',status:'recovering'});
+   for(let t=flatFor;t>0;t-=20_000)p.restIsOver(vit,Date.now()-t);
+   const over=p.restIsOver(vit);
+   if(over){p._restFlat=null;if(!flatFor){assert.equal(await p.continueSurvivalDecisionStep(),false);assert.equal(currentSurvivalDecision(b),null,'and the keeper lets go');assert.equal(d.outcome,'recovered');}
+    else assert.equal(p.restingIsNoUse(vit),true,'low vigor alone does not call it back at once');}
+   return over;
+  };
+  assert.equal(await rests({vigor:80,threshold:80}),true);assert.equal(await rests({vigor:78,threshold:80}),false,'no ring: 80 as before');
+  assert.equal(await rests({vigor:60,threshold:60,worn:ring}),true,'one ring: 60 is all there is');assert.equal(await rests({vigor:58,threshold:60,worn:ring}),false);
+  assert.equal(await rests({vigor:60,threshold:60,worn:ring,health:19}),false,'health still counts in full');
+  assert.equal(await rests({vigor:40,threshold:40,worn:[...ring,...ring],owner:'commander:one'}),true,'two rings, led');
+  // Second Wind sends a limit of 10 while it runs. That is no leave to fight at 10 (operator, 2026-10-26).
+  assert.equal(await rests({vigor:50,threshold:10}),false);assert.equal(await rests({vigor:50,threshold:10,flatFor:300_000}),false,'on its own it waits');
+  assert.equal(await rests({vigor:50,threshold:10,owner:'commander:one'}),false);
+  assert.equal(await rests({vigor:50,threshold:10,owner:'commander:one',flatFor:91_000}),true,'led: no more vigor for a minute and a half, so it goes on');
+  assert.equal(await rests({vigor:39,threshold:10,owner:'commander:one',flatFor:91_000}),false,'never below the reserve of the road');
+  console.log('a rest ends at the vigor this body can reach');
+ }
  const pending=chooseSurvivalDecision(s,{strategy:'nearest_refuge',reason:captured.decision.original_reason,status:'pending'});
  assert.equal(await Autopilot.prototype.continueSurvivalDecisionStep.call(pilot),false);
  assert.equal(currentSurvivalDecision(s),null);assert.equal(pending.outcome,'recovered');

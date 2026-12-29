@@ -470,7 +470,7 @@ export class PassSurvivalPart {
     const vigorNeedsRest = vigorBar ? vigorBar.needs : ((vig !== null && vig < vigorRestAt) || spent);
     // farmVigorWorkReady is the not-overmatched farmer's excuse for the last few points under the cap; an overmatched
     // one has no such trigger to be excused from, and letting it lift a spent rest early is the ten-point walk again.
-    const hurt = healthNeedsRest || vigorNeedsRest&&!scriptedWalkDefersVigorRest(this,v)&&!(vigorBar ? false : farmVigorWorkReady(this,v));
+    const hurt = healthNeedsRest || vigorNeedsRest&&!this.restingIsNoUse?.(v)&&!scriptedWalkDefersVigorRest(this,v)&&!(vigorBar ? false : farmVigorWorkReady(this,v));
     const relayVigorOnly = relayRest && hp !== null && !healthNeedsRest;
     // THE LOGOFF BELONGS TO THE FLEE LINE. An overmatched farmer above its flee line is making a VOLUNTARY stop -- for
     // spent vigor, or for health under its rest line -- exactly as a Relay farmer is: it takes the same cover without

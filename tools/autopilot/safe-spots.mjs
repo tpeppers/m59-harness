@@ -32,7 +32,7 @@ import { JAM_MEASURE_MS, JAM_TTL_MS, REPLAN_MS, jamObservation, recoveryObservat
 import { traceBody, traceRefuge, traceSurvival, traceSurvivalOperation } from '../m59-survival-trace.mjs';
 import { recordTactic } from '../m59-tactics.mjs';
 import { sameRoomIslandBridgePlan } from '../m59-world.mjs';
-import { claimExclusiveSpot, claimSpot, farmVigorWorkReady, healAllowOf, pct, releaseSpot, rememberSpotClaimPartner, REST_VIGOR_CAP, SPAWN_FILE, scriptedWalkDefersVigorRest, spotOccupancy, TRAVEL_FORWARD_BIAS, UNREACHABLE_SPOT_MS, vigorOf, vigorPct } from '../m59-autopilot.mjs';
+import { claimExclusiveSpot, claimSpot, farmVigorWorkReady, healAllowOf, pct, releaseSpot, rememberSpotClaimPartner, REST_VIGOR_CAP, SPAWN_FILE, scriptedWalkDefersVigorRest, TRAVEL_VIGOR_FLOOR, spotOccupancy, TRAVEL_FORWARD_BIAS, UNREACHABLE_SPOT_MS, vigorOf, vigorPct } from '../m59-autopilot.mjs';
 import { roomIsNoCombat, survivalOffOf } from '../m59-hazards.mjs';
 import { castersAmong, casterExit, isCasterClass, mollusksBlockedAt } from '../m59-casters.mjs';
 import { creatureByName, loadSpawns } from '../m59-spawns.mjs';
@@ -56,6 +56,8 @@ function shorterOceanRecoveryExit(pilot, exits, fallback) {
     original_to: fallback.to, original_steps: fallback.steps_away });
   return east;
 }
+
+const REST_FLAT_MS = 90_000, REST_AGAIN_MS = 10 * 60_000;      // restIsOver, restingIsNoUse
 
 export class SafeSpotsPart {
   // @part 1
@@ -433,6 +435,32 @@ export class SafeSpotsPart {
     } finally { this._survivalDrainedDecisionId=currentSurvivalDecision(this.s)?.id; }
   }
 
+  /**
+   * HAS THIS REST GIVEN ALL IT CAN? Full health, and vigor at what resting reaches for THIS body: 80 of 200, or 60 with a
+   * ring of lethargy (restVigorCeiling). It used to be 80 for everybody, so a rest with the ring never ended, and an order
+   * that waits for the rest waited for ever.
+   *
+   * A body that a person leads also goes on when its vigor has not risen for 90 s, with the road's reserve in hand:
+   * something else holds it down (Second Wind sends a limit of 10). On its own it still waits, as the operator decided
+   * on 2026-10-26: such a limit is no leave to go and fight.
+   */
+  restIsOver(v, now = Date.now()) {
+    const hp = pct(v?.health), vigor = vigorOf(v) ?? 0, flat = this._restFlat;
+    if (hp == null || hp < 1) { this._restFlat = null; return false; }
+    if (vigor >= Math.round((this.restVigorCeiling?.() ?? REST_VIGOR_CAP) * skills.VIGOR_MAX)) { this._restFlat = null; return true; }
+    // Another body, another vigor, or long not looked at (it was not resting): the time starts anew.
+    if (!flat || flat.client !== this.s.client || flat.vigor !== vigor || now - flat.seen > 60_000) { this._restFlat = { client: this.s.client, vigor, since: now, seen: now }; return false; }
+    flat.seen = now;
+    if (now - flat.since < REST_FLAT_MS || !this.commanderLeads?.() || vigor < (this.policy?.travelVigorFloor ?? TRAVEL_VIGOR_FLOOR)) return false;
+    this._restGaveAll = { client: this.s.client, until: now + REST_AGAIN_MS };
+    return true;
+  }
+  /** Led, and a rest has just shown that sitting gives this body no more vigor: low vigor alone does not call it back. */
+  restingIsNoUse(v, now = Date.now()) {
+    const g = this._restGaveAll;
+    return !!g && g.client === this.s.client && now < g.until && !!this.commanderLeads?.() && (vigorOf(v) ?? 0) >= (this.policy?.travelVigorFloor ?? TRAVEL_VIGOR_FLOOR);
+  }
+
   async continueSurvivalDecisionStep() {
     const s=this.s,d=currentSurvivalDecision(s),client=s.client;
     const receipt=this._safeLogoffRecovery;
@@ -464,7 +492,7 @@ export class SafeSpotsPart {
     // actually kept a farmer on its wall: whatever the rest gate and the wall release thought, the pass never reached
     // them. The same answer they read, so the three end a rest together. False for a body that is not overmatched
     // (and for one that is poisoned, recovering from a death or inside a spent healing session's higher line).
-    const whole=d.status==='recovering' && hp!=null && hp>=1 && (vigorOf(v)??0)>=80;
+    const whole=d.status==='recovering' && this.restIsOver(v);
     const overmatchReady=!whole && !scriptedReady && !farmReady && this.overmatchRested?.(v)===true;
     if (whole || scriptedReady || farmReady || overmatchReady) {
       const hold=this.hold, refuge=d.chosen_refuge;

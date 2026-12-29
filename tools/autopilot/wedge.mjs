@@ -821,7 +821,7 @@ export class WedgePart {
     const clear=this.blockerPathClear(origin),v=this.s.client?.vitals?.();
     this.blockerEvent('clearance',{...detail,path_clear:clear,
       scope:'body-aware path to original blocker square; full journey not yet proved'});
-    if(clear && pct(v?.health)>=1 && (vigorOf(v)??0)>=80) {
+    if(clear && pct(v?.health)>=1 && (vigorOf(v)??0)>=Math.round((this.restVigorCeiling?.()??0.4)*200)) {
       const d=currentSurvivalDecision(this.s);
       if(d?.status==='pending')finishSurvivalDecision(this.s,d.id,'blocker_cleared','local path clear and fully recovered');
       this.wantsForwardShelter=null;
