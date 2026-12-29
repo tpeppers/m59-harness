@@ -421,6 +421,13 @@ test('follow: a journey under way that is refused a new aim for the bot\'s own s
   w.bots.a.own = 'inert:walking to cover'; w.bots.you.room = 3; await w.run(4); assert.equal(w.bots.a.job?.token, token); assert.equal(w.sent('cancel_action').length, 0);
   w.bots.a.own = null; await w.run(4); assert.equal(w.bots.a.job.a.target.destination_room, 3);
 });
+test('a step that is stopped while the bot is asked how it stands trips nobody up', async () => {
+  for (const [order, kind] of [[{ kind: 'go', room: 4 }, 'travel'], [{ kind: 'cast', spell: 'light', room: 1 }, 'cast']]) {
+    const w = setup(); w.corridor = 40; const said = []; w.orders.log = m => said.push(String(m)); w.give(['a'], order); await w.run(1); const rec = w.orders.agents.get('a').current; assert.equal(rec.step?.what, kind);
+    const call = w.call.bind(w); let cut = 0; w.call = (tool, a) => { const out = call(tool, a); if (tool === 'tactical_status' && !cut++) rec.step = null; return out; };
+    await w.run(1); assert.equal(cut > 0, true); assert.doesNotMatch(JSON.stringify([w.state('a'), said]), /null \(reading|Cannot read/, kind);
+  }
+});
 test('follow: while he walks on, their walk goes on; when he turns back it is aimed anew; either way it can be stopped', async () => {
   const w = setup(); const you = w.bot('you', 24, 10); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(1.5); const token = w.bots.a.job.token;
   for (let i = 0; i < 8; i++) { you.col += 2; await w.run(1); assert.equal(w.bots.a.job.token, token, 'one walk'); }

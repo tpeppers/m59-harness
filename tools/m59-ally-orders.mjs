@@ -455,7 +455,8 @@ export class AllyOrders {
     const far = this.way(rec, s, room);
     if (s.room === room) { if (rec.step?.what === 'travel') rec.step = null; return true; }
     if (rec.step?.what === 'travel') {
-      const st = await this.stepState(rec), t = this.now(), here = s.look.room.name ?? `room ${s.room}`;
+      const under = rec.step, st = await this.stepState(rec), t = this.now(), here = s.look.room.name ?? `room ${s.room}`;
+      if (rec.step !== under) return false;      // stopped, or another one begun, while the answer was on its way
       if (st.state === 'running') {
         // A new room is progress. Standing, or walking round and round one spot, is not.
         if (rec.step.in !== s.room) { if (rec.step.in !== undefined) rec.tries = 0; rec.step.in = s.room; }
@@ -690,7 +691,8 @@ export class AllyOrders {
     if (rec.step?.what === 'take') {
       if (!lying) { rec.step = null; return 'got'; }
       // The job's own end. Else: standing still too long.
-      const st = await this.stepState(rec);
+      const under = rec.step, st = await this.stepState(rec);
+      if (rec.step !== under) return null;
       const why = st.state === 'failed' ? takeReason(st.reason) ?? 'could not pick it up' : null;
       if (!why && this.now() - Math.max(rec.step.at, rec.moved_at ?? 0) < STALL_MS) return null;
       if (await this.stopStep(b, rec)) { rec.refusal = why ?? 'could not pick it up'; return 'failed'; }
@@ -757,8 +759,8 @@ export class AllyOrders {
     if (rec.step) {
       // Meridian answers a cast in words to the caster. The bot listened for them (listenAfterCast), and its
       // job ends failed with what the server said. "Was cast" is said when nothing contradicted it.
-      const st = await this.stepState(rec);
-      if (st.state === 'running') return;
+      const under = rec.step, st = await this.stepState(rec);
+      if (st.state === 'running' || rec.step !== under) return;
       if (st.state === 'gone') return t - rec.step.at < CAST_SHOWS_MS ? undefined : this.finish(b, 'failed', 'nobody can say whether it was cast');
       if (st.state !== 'completed') return this.finish(b, 'failed', this.words(rec, st.reason, 'the cast was broken off'));
       return this.finish(b, 'done', `${o.spell} was cast`);
