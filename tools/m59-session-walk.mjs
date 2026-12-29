@@ -8218,8 +8218,12 @@ export function sessionWalkPrototype(deps) {
       // here sent the body one row and one column off. Streets of Tos (50) into Frisconar's (53): the
       // last station is the door, r25c24, and r26c25 is up on the block behind the wall, so the body
       // paced along that wall for 4-20 s before leaveVia took the door. m59-track-midroom-test.mjs.
-      const board = await this.walkTo(Math.floor(wp.x / KOD_FINENESS),
-                                      Math.floor(wp.y / KOD_FINENESS),
+      // UNLESS THAT SQUARE IS NO FLOOR: a last station can be the crossing itself, col 0 or row 0. walkTo has
+      // no plan to a square outside the grid, takes that for a pocket and walks its own trail back: 597 into
+      // 587, from beside the door back into the wood for 80 s. Then the square the join test above approved.
+      let onRow = Math.floor(wp.y / KOD_FINENESS), onCol = Math.floor(wp.x / KOD_FINENESS);
+      if (geo && typeof geo.walkable === 'function' && !geo.walkable(onRow, onCol)) { onRow++; onCol++; }
+      const board = await this.walkTo(onCol, onRow,
                                       { maxSteps: 60, movementGeneration, controlToken }).catch(() => null);
       if (this.movementWasCancelled(movementGeneration, controlToken))
         return { rode: false, left_room: false, cancelled: true, boarded: false,

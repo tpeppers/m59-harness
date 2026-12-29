@@ -17,6 +17,7 @@ process.env.M59_TRACK_STRIKES = path.join(dir, 'strikes.json');
 const { Session } = await import('./m59-game.mjs');
 const { tracksLeavingBy } = await import('./m59-tracks.mjs');
 
+const { readFileSync } = await import('node:fs');
 let passed = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); passed++; };
 const wp = (col, row = 3) => ({ x: col * 64 + 32, y: row * 64 + 32 });
@@ -91,7 +92,6 @@ function fixture({ tracks, strikes = {}, at = wp(2) }) {
 // and the body was sent to r26c25, up on the block behind the wall, so it paced to and fro at the door.
 // The door and the walls here are the real room's.
 {
-  const { readFileSync } = await import('node:fs');
   const { sharedRoomGeometry } = await import('./m59-roo.mjs');
   const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url), 'utf8'));
   const tos = sharedRoomGeometry(map.rooms[50]), door = { x: 1584, y: 1625 };
@@ -102,6 +102,28 @@ function fixture({ tracks, strikes = {}, at = wp(2) }) {
   await s.rideTrack(null, 53);
   assert.deepEqual(boarded, [{ col: 24, row: 25 }], 'boarded on the door square, not one down and one right of it');
   ok(map.rooms[50].goExits.some(e => e.to === 53 && e.row === boarded[0].row && e.col === boarded[0].col), 'which is a door of the room');
+}
+
+// A LAST STATION CAN BE THE CROSSING ITSELF, OUTSIDE THE GRID. The Twisted Wood (597) into 587: col 0, row 5. Sent
+// there, walkTo has no plan, walks the body's own trail back into the wood and sticks there (80 s, 2026-12-29).
+// The room, its track and its walls here are the real ones; so is every walk.
+{
+  const { bastionHarness } = await import('./fixtures/bastion-fallback-client.mjs');
+  const real = JSON.parse(readFileSync(new URL('../substrate/m59-tracks.json', import.meta.url), 'utf8')).tracks['597:596>587'];
+  writeFileSync(process.env.M59_TRACKS, JSON.stringify({ tracks: { '597:596>587': real } }));
+  writeFileSync(process.env.M59_TRACK_STRIKES, JSON.stringify({ strikes: {} }));
+  ok(real.waypoints.at(-1).x < 64, 'the last station lies outside the grid');
+  const h = await bastionHarness();
+  for (const from of [null, 596]) {
+    const f = h.fixture({ from: { room: 597, ...wp(18, 21) } }, { maxPackets: 900, maxMs: 60000 });
+    for (const [col, row] of [[14, 22], [8, 24], [7, 23], [10, 17], [7, 11], [1, 7]]) await f.s.walkTo(col, row, { maxSteps: 120 });
+    assert.deepEqual([f.c.self.col, f.c.self.row], [1, 7], 'he stands beside the door, his trail behind him');
+    const before = f.packets.length;
+    const r = await f.s.rideTrack(from, 587);
+    const sent = f.packets.slice(before);
+    ok(r.rode === true && sent.length <= 3, `to the crossing, not back: ${JSON.stringify({ r, sent: sent.length })}`);
+    ok(sent.every(p => p.x <= 2 * 64 + 63) && sent.at(-1).x < 64, 'every step stays at the door, the last one is the crossing');
+  }
 }
 
 console.log(`m59-track-midroom-test: ${passed} passed`);
