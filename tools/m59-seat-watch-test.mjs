@@ -34,6 +34,8 @@ const rig = new Watched({ agents: ['t1', 't2'] }); let failed = false;
 try {
   await rig.start({ tools, desk: false });
   await until(() => rig.agents.every(a => rig.game.people[a].session), 60_000, 'the bots');
+  // A claim on a bot whose keeper does not run yet leaves it stopped afterwards, and nothing would bring it back.
+  await until(async () => { for (let i = 0; i < 8; i++) { const k = await fetch(`http://127.0.0.1:${rig.band + i}/state`, { signal: AbortSignal.timeout(500) }).then(r => r.json(), () => null); if (k?.agent === 't1') return k.goap?.running; } }, 60_000, 't1 with a running keeper'); await rig.mcp('autopilot', { action: 'status', agent: 't1' }); await sleep(2500); await rig.mcp('autopilot', { action: 'status', agent: 't1' });
   // The window, still open on its last picture after the door ended the seat; the door's file names its port.
   const door = await freePort(), window = rig.run(['-e', 'setInterval(()=>{},1000)'], { name: 'window' });
   mkdirSync(dirname(seatFile(rig.fleet, rig.tree)), { recursive: true });
@@ -42,9 +44,9 @@ try {
   const claim = async () => (await rig.mcp('pilot', { action: 'status' })).piloted.find(p => p.agent === 't1') ?? null, seen = {};
   // The gate's own claim ends, which makes the broker look for a client.
   const gate = rig.run(['-e', 'setInterval(()=>{},1000)'], { name: 'gate' });
-  await rig.mcp('pilot', { action: 'claim', agent: 't1', pid: gate.pid, operator_speech: false }); await sleep(1500); await rig.mcp('pilot', { action: 'release', agent: 't1' });
-  // Only a bot whose keeper has it back can be claimed for a client; the sweep that brings it back runs every 45 s.
-  await until(() => rig.game.people.t1.session, 90_000, 't1 with its keeper again'); await sleep(14_000); seen.afterSeat = (await claim())?.pid === window.pid;
+  assert.equal((await rig.mcp('pilot', { action: 'claim', agent: 't1', pid: gate.pid, operator_speech: false })).keeper_was_running, true, 'the broker knows its keeper runs'); await sleep(1500); await rig.mcp('pilot', { action: 'release', agent: 't1' });
+  // Only a bot whose keeper has it back can be claimed for a client; the sweep that brings it back runs every 45 s. Then any client that comes or goes makes the broker look.
+  await until(() => /\[rejoin\] t1 .*is back/.test(readFileSync(rig.file('broker.log'), 'utf8')), 100_000, 't1 with its keeper again'); await rig.mcp('pilot', { action: 'rearm' }); await sleep(14_000); seen.afterSeat = (await claim())?.pid === window.pid;
   if (seen.afterSeat) await rig.mcp('pilot', { action: 'release', agent: 't1' });
   // A broker that starts while the window is open.
   const old = (await rig.health()).pid; process.kill(old); await until(() => rig.health().then(() => false, () => true), 10_000, 'the old broker to go'); await rig.startBroker(); await sleep(14_000); seen.atStart = (await claim())?.pid === window.pid;

@@ -118,6 +118,14 @@ if (!process.argv.includes('--rules')) {
     assert.equal((await lend({ agent: 't1', broker_pid: held.pid, lease_token: 'm59l_not_a_lease_at_all' })).body.ticket, undefined);
     assert.equal((await post('/v1/seat/return', { seat_id: id })).status, 200); const t = await back('t1', id, 'left'); console.log(`# in after ${took} ms, keeper in the game ${t} ms after the seat was free`); assert.ok(took < 20_000);
   });
+  // A player asks for the bot again at once, and goes on asking while its keeper comes up. A try that fails must not stand in the way of the next.
+  test('asking for the lead again from the first moment: no try leaves a lease behind', async () => {
+    const s = await sit('t1'), said = new Map(); await post('/v1/seat/return', { seat_id: s.id }); const at = Date.now(); let l = null;
+    while (!l && Date.now() - at < 90_000) { const r = await reader.tool('commander_lease', { action: 'acquire', ...(await bind()), agents: [{ agent: 't1', character: rig.who.t1.character }], owner: 'Seat Tester', lease_ms: 30_000, interrupt_own_trip: true, pause_scripts: true }).catch(e => ({ agents: [{ blocked_reason: 'THROWN ' + e.message }] }));
+      l = r.lease_token ?? null; lead.token = l ?? lead.token; if (!l) { const why = r.agents?.[0]?.blocked_reason; if (!said.has(why)) said.set(why, ((Date.now() - at) / 1000).toFixed(1)); await sleep(100); } }
+    console.log(`# lead again after ${((Date.now() - at) / 1000).toFixed(1)} s; meanwhile:`, JSON.stringify([...said])); assert.ok(l); assert.ok(![...said.keys()].some(w => /led by|THROWN/.test(w)), 'its own failed try refused it');
+    await reader.tool('commander_lease', { action: 'release', ...(await bind()), agents: [{ agent: 't1', character: rig.who.t1.character }], lease_token: l });
+  });
   test('a used ticket, and a ticket after its lead ended', async () => {
     const s = await sit('t1'), again = await enter(s.t).catch(() => null); assert.ok(!again || again.gone || !again.selfId); s.c.close?.() ?? s.c.sock?.destroy(); await back('t1', s.id, 'left');
     const l = await lead('t1'), r = await lend(l), logins = rig.game.events('login', 't1').length; await reader.tool('commander_lease', { action: 'release', ...(await bind()), agents: [{ agent: 't1', character: rig.who.t1.character }], lease_token: l.lease_token });
