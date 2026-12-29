@@ -79,7 +79,8 @@ V  <id%> <agent> <kind> <at> <room|-> <room name%|-> <text%>   an alert, oldest 
 TK <id%> <agent> <at> <from%> <text%>                          what a bot said to you, oldest first, the last 20
 ```
 
-- `OK` names kinds as in the table under "Requests". A kind that is not in the list: do not offer it.
+- `OK` is the contract's `order_kinds`, the kinds the harness itself uses. A kind that is not in the list: do not offer it, for bots by
+  the first list and for people by the second. "Heal me" in the menu is `cast` underneath, "safety on" and "safety off" are `safety`.
 - `BY`: `stance` is `passive`, `defensive` or `aggressive`; `-` for a person and for a bot nobody leads. `shape` is `line`,
   `column` or `wedge`, and `place` its number in the formation, from 1. `purse` is in shillings.
 - **The last five fields of `BY` and `BQ` say where an order goes, for a marker.** With an object id: that creature, person or
