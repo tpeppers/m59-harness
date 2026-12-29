@@ -280,6 +280,7 @@ function keepaliveClock(source = SYSTEM_KEEPALIVE_CLOCK) {
 
 // How long after our accept, with nothing from the server, a trade counts as over (see acceptOffer).
 export const ACCEPT_SETTLE_MS = 15_000;
+export const CANCEL_ECHO_MS = 5_000;
 
 export class M59Client {
   constructor({
@@ -1452,7 +1453,21 @@ export class M59Client {
     this.pendingOfferTo = null;
     this.emit('trade-ended', { was, note: 'accepted; the server tells the accepting side nothing on success' });
   }
-  cancelOffer()         { this.send(BP.CANCEL_OFFER); }
+  // NOR IS THE SIDE THAT CANCELS. UserCancelOffer (user.kod) sends OFFER_CANCELED to the other side alone, so a trade
+  // we called off stayed open here until the next room: a lab bot refused every order for 3.5 minutes, "in the middle
+  // of a trade" with nobody (2026-12-29). An offer nobody took, a sale the merchant did not want, an order stood down.
+  cancelOffer() {
+    this.send(BP.CANCEL_OFFER);
+    const was = this.trade;
+    this.tradeCancelledAt = Date.now();
+    this.pendingOfferTo = null;
+    if (!was) return;
+    this.tradeRevision++;
+    this.trade = null;
+    this.emit('trade-ended', { was, cancelled: true, note: 'we cancelled; the server tells only the other side' });
+  }
+  /** The server's word on a trade we have just called off, still on its way when we did: it opens nothing. */
+  lateTradeWord() { return !this.trade && !this.pendingOfferTo && Date.now() - (this.tradeCancelledAt ?? 0) < CANCEL_ECHO_MS; }
 
   // BP_USERCOMMAND is a second dispatch table (sprocket.c usercommand_def_table):
   // one byte of sub-opcode, then that command's own parameters. Resting is here,
@@ -2582,7 +2597,7 @@ export class M59Client {
       // really hold, so this is the authoritative statement of our own offer.
       case BP.OFFERED: {
         const res = parseOfferItems(body);
-        if (!this.check('OFFERED', res)) break;
+        if (!this.check('OFFERED', res) || this.lateTradeWord()) break;
         this.trade = { ...(this.trade || { role: 'offerer' }), role: this.trade?.role || 'offerer',
                        revision: ++this.tradeRevision, updatedAt: Date.now(),
                        withId: this.trade?.withId ?? this.pendingOfferTo?.id,
@@ -2598,7 +2613,7 @@ export class M59Client {
       // as an ALERT and cancels the trade.
       case BP.COUNTEROFFER: {
         const res = parseOfferItems(body);
-        if (!this.check('COUNTEROFFER', res)) break;
+        if (!this.check('COUNTEROFFER', res) || this.lateTradeWord()) break;
         this.trade = { ...(this.trade || {}), revision: ++this.tradeRevision, updatedAt: Date.now(),
                        theirs: res.items.map(o => ({ id: o.id, name: this.rsc.get(o.nameRsc), amount: o.amount || undefined,
                                     // Kept so an UNIDENTIFIED wand can be named from its palette (m59-pvp-gear.mjs).
@@ -2610,7 +2625,7 @@ export class M59Client {
 
       case BP.COUNTEROFFERED: {
         const res = parseOfferItems(body);
-        if (!this.check('COUNTEROFFERED', res)) break;
+        if (!this.check('COUNTEROFFERED', res) || this.lateTradeWord()) break;
         this.trade = { ...(this.trade || {}), revision: ++this.tradeRevision, updatedAt: Date.now(),
                        ours: res.items.map(o => ({ id: o.id, name: this.rsc.get(o.nameRsc), amount: o.amount || undefined })) };
         this.emit('counter-sent', { ours: this.trade.ours });
