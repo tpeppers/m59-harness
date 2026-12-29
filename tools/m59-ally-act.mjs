@@ -24,7 +24,7 @@ export function commanderArgs(agent, args) {
 }
 
 const TRADE_HELD_MS = 4_000;
-export const COMMANDER_ACTS = Object.freeze(['prices', 'buy', 'sell', 'bank', 'plan', 'offer_status', 'offer_take', 'offer_cancel', 'face']);
+export const COMMANDER_ACTS = Object.freeze(['prices', 'buy', 'sell', 'bank', 'plan', 'offer_status', 'offer_take', 'offer_cancel', 'face', 'apply']);
 const word = (v, max = 160) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const whole = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
 /** Only these fields, only these values. Returns the error, or null. */
@@ -34,6 +34,7 @@ export function actProblem(a) {
   if (a.do === 'buy' && !(Array.isArray(a.items) && a.items.length > 0 && a.items.length <= 20 &&
       a.items.every(i => word(i?.name) && whole(i.amount, 1, 5000)))) return 'buy needs items: [{name, amount}]';
   if (a.do === 'offer_take' && !(whole(a.revision, 0, Number.MAX_SAFE_INTEGER) && whole(a.with_id, 1, 0xffffffff) && Array.isArray(a.items) && a.items.length)) return 'offer_take needs revision, with_id and items';
+  if (a.do === 'apply' && !(whole(a.item, 1, 0xffffffff) && word(a.name))) return 'apply needs item and name';
   if (a.do === 'face' && !whole(a.degrees, 0, 359)) return 'face needs degrees, 0 to 359';
   return null;
 }
@@ -50,7 +51,7 @@ export async function commanderAct(a, { tool, keeper }) {
   if (a.do === 'sell') return tool('sell_all', { agent, merchant: a.merchant, max_offers: whole(a.max_offers, 1, 200) ? a.max_offers : 4, ...(whole(a.max_stack, 1, 1000) ? { max_stack: a.max_stack } : {}), ...(Array.isArray(a.skip_names) ? { skip_names: a.skip_names.map(String) } : {}) });
   if (a.do === 'bank') return tool('bank', { agent, action: 'deposit', keep: 0 });
   if (a.do === 'plan') return tool('sale_plan', { agent });
-  const r = await keeper({ op: a.do, revision: a.revision, with_id: a.with_id, items: a.items, degrees: a.degrees });
+  const r = await keeper({ op: a.do, revision: a.revision, with_id: a.with_id, items: a.items, degrees: a.degrees, item: a.item, name: a.name });
   if (r?.error) throw new Error(String(r.error).slice(0, 200));
   return r;
 }
@@ -93,6 +94,16 @@ export async function allyKeeperAct(args, { client: c, submit, check }) {
       return true;
     });
     return { taken: taken === true, pack };
+  }
+  // Drunk, eaten or read on themselves: a potion is no weapon and no food, and the game applies it to the one who holds it.
+  if (args.op === 'apply') {
+    const it = (c.inventory ?? []).find(o => Number(o.id) === Number(args.item)), name = it ? nameOf(c, it) : null;
+    if (!it || name !== args.name) throw new Error('that item is no longer carried');
+    const before = packCounts(c)[name], since = c.evSeq ?? 0;
+    await submit('act', () => { check(); c.apply(it.id, c.selfId); });
+    const heard = () => (c.eventsSince?.(since) ?? []).filter(e => e.kind === 'message' && e.text).map(e => String(e.text));
+    for (let i = 0; i < 12; i++) { if ((packCounts(c)[name] ?? 0) < before) return { gone: true, said: heard() }; await new Promise(r => setTimeout(r, 250)); }
+    return { gone: false, said: heard() };
   }
   if (args.op === 'face') { await submit('turn', () => { check(); c.face(args.degrees); }); return { sent: true }; }
   throw new Error('unknown ally act');

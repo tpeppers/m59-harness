@@ -2,6 +2,7 @@ import {cooperativeReconnectRefusal,cooperativeWaitActive} from './m59-cooperati
 import{executeDeliveryCacheDrop}from'./m59-delivery-cache.mjs';
 import{receiveDeliveryNotice,deliveryNoticesOf}from'./m59-delivery-notices.mjs';
 import { allyKeeperAct } from './m59-ally-act.mjs';
+import { noteOrderedGear } from './m59-ally-gear.mjs';
 import { isCommander, ledBy } from './m59-faculty-claim.mjs';
 import { classifyCast } from './m59-castoutcomes.mjs';
 import { isVaultmanName, vaultsSaid, isBankerLine } from './m59-vaults.mjs';
@@ -2536,6 +2537,7 @@ const server = createServer(async (req, res) => {
                 return { target, walk, facing_degrees: facing };
               }
               const options = { beforeMutation: guard, shouldCancel: cancelled };
+              noteOrderedGear(session, () => autopilot.commanderLeads?.() ? autopilot.claims.get('movement').owner : null, action, itemName);
               if (action === 'equip_best') return skills.equipBest(session, options);
               if (action === 'wear_best') return skills.wearBest(session, options);
               if (action === 'eat_best')

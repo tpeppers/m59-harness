@@ -17,6 +17,7 @@
 // caller did not ask for. A skill that gives up says why, at which stage, and what
 // the state was when it stopped.
 
+import { orderedOff, orderedOn, weaponsAsOrdered } from './m59-ally-gear.mjs';
 import { writeDeclaration, forgetDeclaration, readDeclarations } from './m59-interest-store.mjs';
 import { withCastRite } from './m59-castrite.mjs';
 import { shalilleHealBlockedByKarma } from './m59-spells.mjs';
@@ -833,7 +834,7 @@ export async function equipBest(s, { priority = null, banned = null, maxTries = 
   // mystic sword is always a candidate (isMysticSword). A hook that throws exempts nothing.
   let trollQuarry = false;
   try { trollQuarry = s?.equipTrollQuarry?.() === true; } catch { trollQuarry = false; }
-  const rankedAll = weaponRanking(c, { priority, banned, allowUnrevealed, trollQuarry });
+  const rankedAll = weaponsAsOrdered(s, weaponRanking(c, { priority, banned, allowUnrevealed, trollQuarry }));
   const onlyTest = equipOnlyTest(only);
   const ranked = onlyTest ? rankedAll.filter(r => onlyTest(r.name)) : rankedAll;
   if (onlyTest && !ranked.length)
@@ -1162,7 +1163,7 @@ export async function wearBest(s, { slots = ARMOUR_SLOTS, refresh = true,
   // disciple robe scores 20 against plate's -140 here, so without this the keeper would put on by
   // itself the robe the strategy wears only while casting.
   const forbidden = typeof s.gearForbidden === 'function' ? s.gearForbidden : null;
-  const excluded = forbidden ? (n) => !!exclude?.(n) || !!forbidden(n) : exclude;
+  const excluded = (n) => !!exclude?.(n) || !!forbidden?.(n) || orderedOff(s, n);      // and what its leader had taken off
   const have = armourOf(c, { allowUnrevealed, exclude: excluded });
   const broken = brokenSet(c);
   const worn = [], skipped = [], rejected = [];
@@ -1208,6 +1209,7 @@ export async function wearBest(s, { slots = ARMOUR_SLOTS, refresh = true,
     // BARE IS NOT AN IMPROVEMENT — see absorbsSomething. A negative piece comes off only
     // when something better is going on in its place, or when it is the one shape that
     // really is worse than skin: negative defence buying no absorption at all.
+    if (onNow && orderedOn(s, onNow.name)) { worn.push({ slot, name: onNow.name, already: true, defense: onNow.kind.defense }); continue; }
     const swapAvailable = !!(best && best.score > onNow?.score && best.score > 0);
     if (onNow && onNow.score < 0 && !swapAvailable && !absorbsSomething(onNow.kind)) {
       await s.pacer.submit('use', () => {

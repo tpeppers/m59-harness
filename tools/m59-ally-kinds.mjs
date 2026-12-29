@@ -14,6 +14,7 @@ const STEP_TRIES = 3, SHOWS_MS = 6_000, REAIM_MS = 700, RECEIVE_MS = 60_000, TRA
 const TOO_HURT = 0.35, FIT_TO_GO = 0.45, FULL = 0.999, BUFF_LASTS_MS = 3 * 60_000;
 // The server's own no to a sentence (user.kod user_no_*). Anything else that is heard is not about it.
 const NOT_SAID = /you cannot speak|cannot send a message|not belong to a guild|no words escape/i;
+const GEAR = new Set(['weapon', 'armor', 'shield', 'helmet']);
 const CURSED = /amulet of shadows|ring of lethargy/i;       // they go on and never come off (m59-game.mjs CURSED_ITEMS)
 
 const list = v => Array.isArray(v) ? v : [];
@@ -276,6 +277,15 @@ export const moreOrders = {
     const it = rec.item ??= pack.find(i => sameItem(i.name, o.item));
     if (!it) return this.finish(b, 'failed', `has no ${o.item}`);
     if (CURSED.test(it.name)) return this.finish(b, 'failed', `the ${it.name} is cursed`);
+    // Weapons and armour are put on. Anything else is applied to themselves: a potion is drunk.
+    if (!GEAR.has(it.role)) {
+      if (rec.step) return void await this.stopStep(b, rec);
+      this.set(rec, 'doing', `using the ${it.name}`);
+      let got; try { got = await this.long(rec, 'apply', () => this.act(rec, 'apply', { item: it.id, name: it.name })); } catch (error) { return this.finish(b, 'failed', this.words(rec, error?.message)); }
+      if (got === undefined) return;
+      const no = got.gone ? null : list(got.said).find(m => /can't|cannot|can not|\bnot\b|unable|too full|fail/i.test(m));
+      return no ? this.finish(b, 'failed', this.words(rec, no)) : this.finish(b, 'done', `used the ${it.name}`);
+    }
     const r = await this.once(b, rec, s, { action: 'item_use', item: it.id, expected_item_name: it.name }, `using the ${it.name}`);
     if (r === 'failed') this.finish(b, 'failed', rec.refusal);
     if (r === 'ended') this.finish(b, 'done', `used the ${it.name}`);
@@ -387,7 +397,12 @@ export const moreOrders = {
     rec.sawHis = true;
     const items = {}; for (const i of offer.items) items[i.name] = (items[i.name] ?? 0) + (i.amount || 1);
     const wrong = this.notAgreed(o, items);
-    if (wrong) { await this.act(rec, 'offer_cancel', { revision: offer.revision }).catch(() => null); return this.finish(b, 'failed', `${wrong}; nothing changed hands`); }
+    if (wrong) {
+      // Not called off: the offer changed at that very moment. Looked at again, and nothing is said that is not so.
+      const off = await this.act(rec, 'offer_cancel', { revision: offer.revision }).catch(() => null);
+      if (off?.cancelled !== true) { rec.offered = null; return; }
+      return this.finish(b, 'failed', `${wrong}; nothing changed hands`);
+    }
     try {
       const r = await this.act(rec, 'offer_take', { revision: offer.revision, with_id: offer.with_id, items: offer.items });
       if (r?.taken !== true) { rec.offered = null; return; }                // it changed at that very moment: look again
@@ -395,7 +410,7 @@ export const moreOrders = {
       this.set(rec, 'doing', `taking ${this.goods(items)}; accept it on your side`);
     } catch (error) { this.finish(b, 'failed', this.words(rec, error?.message)); }
   },
-  goods: items => Object.entries(items).map(([name, n]) => `${n} ${name}`).join(', '),
+  goods: items => Object.entries(items).map(([name, n]) => `${n} ${/^shilling$/i.test(name) && n !== 1 ? 'shillings' : name}`).join(', '),
   wanted: o => [o.item ? `${o.amount ?? 1} ${o.item}` : null, o.shillings ? `${o.shillings} shillings` : null].filter(Boolean).join(' and '),
   /** With fields named, exactly those and nothing beside them. */
   notAgreed(o, items) {

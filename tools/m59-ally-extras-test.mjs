@@ -8,6 +8,8 @@ import { formationSquare, headingOf, idealPlace } from './m59-ally-formation.mjs
 import { createAlerts } from './m59-ally-alerts.mjs';
 import { addressed, heardOrder } from './m59-ally-talk.mjs';
 import { actProblem, allyKeeperAct, asCommander, commanderAct, commanderArgs } from './m59-ally-act.mjs';
+import { noteOrderedGear, orderedOff, weaponsAsOrdered } from './m59-ally-gear.mjs';
+import { equipBest } from './m59-skills.mjs';
 import { safeRoomFrom } from './m59-ally-kinds.mjs';
 import { createMarket, tooPoor } from './m59-ally-errand.mjs';
 
@@ -63,7 +65,9 @@ class World {
     if (a.do === 'plan') return { ok: true, rows: this.rows(b).filter(i => i.name === 'mace').map(i => ({ ...i, state: 'sell', queued: true, sale_amount: i.amount })) };
     if (a.do === 'sell') { const n = b.pack.mace; delete b.pack.mace; b.purse += 40; return { sold: [{ name: 'mace', amount: n, price: 40 }], total_received: 40, more: false }; }
     if (a.do === 'bank') { const n = b.purse; b.purse = 0; return { amount: n, banker_said: n ? ['ok'] : [] }; }
+    if (a.do === 'apply') { if (this.no) return { gone: false, said: [this.no] }; if (!this.deaf && --b.pack[a.name] === 0) delete b.pack[a.name]; return { gone: true, said: ['You feel better.'] }; }
     if (a.do === 'offer_status') return { trade: this.offer ? { ...this.offer } : null, pack: { ...b.pack } };
+    if (a.do === 'offer_cancel' && this.offer && a.revision !== this.offer.revision) return { cancelled: false };
     if (a.do === 'offer_cancel') { this.turned = this.offer; this.offer = null; return { cancelled: true }; }
     if (a.do === 'offer_take') { this.taken = a; this.offer.answered = true; return { taken: true, pack: { ...b.pack } }; }
   }
@@ -124,6 +128,25 @@ test('eat: only when it left the pack; use: what the server says against it is t
   w.no = "You can't use that here."; w.give(['a'], { kind: 'use', item: 'flask' }); assert.deepEqual(await w.end('a'), ['failed', "You can't use that here."]);
 });
 
+test('use: a potion is drunk, not worn; it is applied, and a weapon is put on', async () => {
+  const w = setup({ pack: { potion: 1, mace: 1 } }); w.give(['a'], { kind: 'use', item: 'potion' }); assert.deepEqual(await w.end('a'), ['done', 'used the potion']); assert.equal(w.bots.a.pack.potion, undefined); assert.equal(w.sent('item_use').length, 0);
+  w.give(['a'], { kind: 'use', item: 'mace' }); assert.deepEqual(await w.end('a'), ['done', 'used the mace']); assert.equal(w.sent('item_use').length, 1);
+  const c = { selfId: 7, evSeq: 0, inventory: [{ id: 5, nameRsc: 1 }], rsc: new Map([[1, 'potion']]), sent: [], apply(...x) { this.sent.push(x); this.inventory = []; } }, env = { client: c, submit: async (k, fn) => fn(), check() {} };
+  await assert.rejects(allyKeeperAct({ op: 'apply', item: 5, name: 'mace' }, env), /no longer carried/); assert.equal((await allyKeeperAct({ op: 'apply', item: 5, name: 'potion' }, env)).gone, true); assert.deepEqual(c.sent, [[5, 7]]);
+});
+test('gear: what the leader had taken off stays off, and what he had put on stays on, while he leads', async () => {
+  let by = 'commander:1'; const s = {}, led = () => by, names = ['mace', 'short sword', 'axe'].map(name => ({ name })), pick = () => weaponsAsOrdered(s, names).map(r => r.name);
+  noteOrderedGear(s, led, 'item_unuse', 'Mace'); assert.deepEqual(pick(), ['short sword', 'axe']); assert.ok(orderedOff(s, 'mace'));
+  noteOrderedGear(s, led, 'item_use', 'axe'); assert.deepEqual(pick(), ['axe', 'short sword']);
+  noteOrderedGear(s, led, 'item_use', 'mace'); assert.deepEqual(pick(), ['mace', 'short sword', 'axe']);
+  noteOrderedGear(s, led, 'item_unuse', 'mace'); by = null; assert.deepEqual(pick(), ['mace', 'short sword', 'axe'], 'the lead is over'); by = 'commander:2'; assert.ok(!orderedOff(s, 'mace'), 'and is not taken over by the next');
+  noteOrderedGear(s, led, 'item_unuse', 'mace'); noteOrderedGear(s, led, 'prepare'); assert.equal(pick()[0], 'mace', 'put on your best');
+  // The bot's own dresser asks.
+  noteOrderedGear(s, led, 'item_unuse', 'mace'); const c = { rsc: new Map([[1, 'mace']]), inventory: [{ id: 5, nameRsc: 1, rarity: 100 }], sent: [], usingAt: 1, evSeq: 0, use(id) { this.sent.push(id); this.using = new Set([id]); }, using: new Set(), equipment: () => ({ known: true, equipped: [...c.using].map(id => ({ id })) }), waitFor: async () => ({ events: [] }), requestInventory() {} };
+  Object.assign(s, { client: c, need: () => c, pacer: { submit: async (k, fn) => fn() } });
+  await equipBest(s, { refresh: false }); assert.deepEqual(c.sent, []); by = null; await equipBest(s, { refresh: false }); assert.deepEqual(c.sent, [5]);
+});
+
 test('support: comes within reach, casts on the leader; without spell, mana or herbs it says which', async () => {
   const w = setup({ spells: ['minor heal'], pack: { herb: 3 } }); w.anna.col = 20;
   w.give(['a'], { kind: 'support', leader: 'Anna', what: 'heal' }); assert.deepEqual(await w.end('a'), ['done', 'minor heal']);
@@ -156,11 +179,13 @@ test('receive: exactly what was agreed, with nothing given; the pack decides', a
   w.offer = null; w.bots.a.pack.elderberry = 10; assert.deepEqual(await w.end('a'), ['done', 'got 10 elderberry']);
   // A different amount, or something beside it: turned down.
   for (const items of [berries(9), [...berries(10), { id: 3, name: 'mace', amount: 1 }]]) { w.taken = null; w.offer = offer(items); w.give(['a'], want); const [s, d] = await w.end('a'); assert.equal(s, 'failed'); assert.match(d, /not 10 elderberry; nothing changed hands/); assert.ok(w.turned); assert.equal(w.taken, null); }
+  // The offer changed between the look and the no: it is looked at again, and "nothing changed hands" is only said of a closed window.
+  { w.turned = null; w.offer = offer(berries(9)); w.give(['a'], want); const call = w.orders.io.call; let first = true; w.orders.io.call = async (tool, a) => { if (a.do === 'offer_cancel' && first) { first = false; w.offer = offer([...berries(9), { id: 3, name: 'mace', amount: 1 }], { revision: 5 }); } return call(tool, a); }; const [s, d] = await w.end('a'); w.orders.io.call = call; assert.equal(s, 'failed'); assert.match(d, /1 mace/); assert.equal(w.offer, null); assert.equal(w.turned.revision, 5); }
   // A stranger's gift is not the leader's.
   w.offer = offer(berries(10), { with_name: 'Mallory' }); w.give(['a'], want); await w.run(3); assert.equal(w.offer, null); assert.equal(w.taken, null); assert.equal(w.state('a').order.state, 'doing');
   // Taken, and then called off by the player.
   w.offer = offer(berries(10)); await w.run(2); w.offer = null; assert.match((await w.end('a')).join(), /failed.*called off; nothing changed hands/);
-  w.give(['a'], { kind: 'receive', leader: 'Anna', shillings: 100 }); w.offer = offer([{ id: 2, name: 'shillings', amount: 100 }]); await w.run(2); w.offer = null; w.bots.a.pack.shillings = 100; assert.deepEqual(await w.end('a'), ['done', 'got 100 shillings']);
+  w.give(['a'], { kind: 'receive', leader: 'Anna', shillings: 100 }); w.offer = offer([{ id: 2, name: 'shillings', amount: 100 }]); await w.run(2); w.offer = null; w.bots.a.pack.shillings = 100; assert.deepEqual(await w.end('a'), ['done', 'got 100 shillings']); assert.equal(w.orders.goods({ shilling: 100 }), '100 shillings');
   w.give(['a'], want); assert.match((await w.end('a', 70)).join(), /offered nothing for a minute/);
 });
 
