@@ -185,6 +185,10 @@ for (const why of ['lease', 'health', 'stand down']) {
   keeper.inert = own.inert; sent = []; go(); await late.s.job.promise;
   assert.deepEqual([sent, late.cancels, late.s.job.cancelled, late.s.cancelledMovementTokens.has(late.args.control_token)], [[], 0, true, true]);
   assert.match(tacticalJobStatus(late.s.job, { ...late.args, started_at: receipt.started_at }).reason, /owner is inert:travelling/);
+  // The keeper itself ends it, to rest at a wall: told as that, not as a failure of the way.
+  for (const [origin, words] of [[keeperOrigin('play_dead'), /owner is inert:walking to cover/], [keeperOrigin('town_trip'), null], [{ source: 'operator', name: 'rts_controller' }, null]]) {
+    const status = tacticalJobStatus({ tacticalId: 'i', controlToken: 'c', leaseToken: 'l', startedAt: 1, kind: 'travel', done: true, cancelled: true, cancelledBy: { by: origin, by_label: 'x', at: 1 } }, { order_id: 'i', control_token: 'c', lease_token: 'l', started_at: 1 });
+    if (words) assert.match(status.reason, words); else assert.doesNotMatch(String(status.reason), /inert/); }
   // On its way to a wall.
   const wall = world();
   await withMoveOrder(wall.s, { kind: 'shelter', to: 'r3c4', origin: keeperOrigin('shelter') }, async () => {

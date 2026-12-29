@@ -359,11 +359,14 @@ export class AllyOrders {
    * THE KEEPER KEEPS THE BOT ALIVE FIRST. While it walks out of danger every step here is refused; the lease holds.
    * The order waits and asks now and then, and goes on when the body is free. Too long, and it is a refusal like any other.
    */
-  ownSafety(rec, why) {
+  ownSafety(rec, why, stopped = false) {
     const t = this.now(); rec.busySince = null;
-    if (!rec.safeSince || t - rec.safeUntil > 5 * SAFETY_ASK_MS) rec.safeSince = t;      // not one long wait: a new one
-    rec.safeUntil = t + SAFETY_ASK_MS;
-    if (t - rec.safeSince > SAFETY_MS) { rec.safeSince = null; rec.refusal = this.words(rec, why); rec.tries = STEP_TRIES; return; }
+    // One spell of it lasts until nothing of the kind came for a while; walking a few steps in between does not start it anew.
+    if (!rec.safeFrom || t - rec.safeLast > 10 * SAFETY_ASK_MS) { rec.safeFrom = t; rec.saved = 0; }
+    rec.safeLast = rec.safeSince = t;
+    // Stopped under way: it wants its wall. Each time a little longer before it is called away again.
+    rec.safeUntil = t + SAFETY_ASK_MS * (stopped ? Math.min(5, ++rec.saved) : 1);
+    if (t - rec.safeFrom > SAFETY_MS) { rec.safeSince = rec.safeFrom = null; rec.refusal = this.words(rec, why); rec.tries = STEP_TRIES; return; }
     this.set(rec, 'doing', this.words(rec, why));
   }
 
@@ -424,7 +427,7 @@ export class AllyOrders {
     if (t - st.at >= REAIM_MS) {
       const own = await this.stepState(rec);
       if (rec.step !== st) return null;
-      if (own.state !== 'running' && OWN_SAFETY.test(own.reason ?? '')) { rec.step = null; this.ownSafety(rec, own.reason); return null; }
+      if (own.state !== 'running' && OWN_SAFETY.test(own.reason ?? '')) { rec.step = null; this.ownSafety(rec, own.reason, true); return null; }
       if (own.state === 'completed' || own.state === 'failed') { st.raw = own.reason ?? own.state; st.why = own.reason ? this.words(rec, own.reason, 'something is in the way') : 'something is in the way'; return 'ended'; }
     }
     // Moving is not getting there: a body can circle a rise for minutes. No nearer for this long is over too.
@@ -470,12 +473,12 @@ export class AllyOrders {
           await this.stopStep(b, rec);
         return false;
       }
-      if (OWN_SAFETY.test(st.reason ?? '')) { rec.step = null; this.ownSafety(rec, st.reason); return false; }
+      if (OWN_SAFETY.test(st.reason ?? '')) { rec.step = null; this.ownSafety(rec, st.reason, true); return false; }
       rec.step = null; rec.refusal = this.words(rec, st.reason, `they gave up in ${here}`);
       rec.tries = NO_WAY.test(st.reason ?? '') ? STEP_TRIES : rec.tries + 1;      // the map will not be another one in five seconds
     }
     if (rec.step && rec.step.what !== 'walk') { await this.stopStep(b, rec); return false; }
-    if (rec.tries >= STEP_TRIES) { this.finish(b, 'failed', rec.refusal ?? 'cannot get there'); return false; }
+    if (rec.tries >= STEP_TRIES) { if (name !== 'you') this.finish(b, 'failed', rec.refusal ?? 'cannot get there'); return false; }      // a follower says he is stuck and tries again (chase)
     const hazard = this.io.hazard(room);
     if (hazard) { this.finish(b, 'failed', `they will not go there: ${hazard}`); return false; }
     await this.tactical(b, rec, s, world, 'travel', { destination_room: room }, `setting out for ${name ?? `room ${room}`}`);

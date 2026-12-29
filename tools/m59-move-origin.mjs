@@ -86,6 +86,10 @@ export function exceptionCancelRefusal(s, accept = null) {
 }
 
 /** A keeper subsystem's origin: `keeperOrigin('shelter')`. */
+// The keeper's walks that keep a character alive. Taking command of it, or an order, never ends one of these.
+const KEEPS_ALIVE = new Set(['survival', 'survival_exit', 'survival_preempt', 'shelter', 'wedge_shelter', 'safe_spot', 'retreat', 'bt_retreat',
+  'underworld_escape', 'pvp_survival', 'recovery_detour', 'caster_exit', 'play_dead', 'cooperative_logoff']);
+export const keepsAlive = origin => origin?.source === 'keeper' && KEEPS_ALIVE.has(origin.name);
 export const keeperOrigin = (name, extra = {}) => moveOrigin({ ...extra, source: 'keeper', name });
 
 /**

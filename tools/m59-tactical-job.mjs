@@ -6,7 +6,7 @@ import { setIntentTarget } from './m59-intent-observations.mjs';
 import { OF, blocksMovement } from './m59-parse.mjs';
 import { rtsJobReport } from './m59-rts-safety.mjs';
 import { attackRefusal } from './m59-plain-words.mjs';
-import { liveMoveOrder } from './m59-move-origin.mjs';
+import { keepsAlive, liveMoveOrder } from './m59-move-origin.mjs';
 import { currentSurvivalDecision, isActiveRecoveryDecision } from './m59-survival-decision.mjs';
 
 const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -85,9 +85,11 @@ export function tacticalJobStatus(job, args, now = Date.now()) {
     'the exact accepted job is no longer available');
   const report = rtsJobReport(job, now);
   // A travel job its own guard stopped was cancelled by the mechanism, not by a person: it failed, and says why.
-  const reason = job.stopReason ?? (job.done && report.failed ? report.failed : null);
+  // The keeper took the body to keep it alive (to a wall, to rest): nothing failed, and the order may go on afterwards.
+  const saved = job.done && keepsAlive(job.cancelledBy?.by);
+  const reason = saved ? `ended by ${job.cancelledBy.by_label ?? 'the keeper'}; owner is inert:walking to cover` : job.stopReason ?? (job.done && report.failed ? report.failed : null);
   return { order_id: job.tacticalId, observed_at: now,
-    state: !job.done ? 'running' : job.stopReason ? 'failed' : report.cancelled ? 'cancelled' : report.failed ? 'failed' : 'completed',
+    state: !job.done ? 'running' : job.stopReason || saved ? 'failed' : report.cancelled ? 'cancelled' : report.failed ? 'failed' : 'completed',
     ...(reason ? { reason: String(reason).slice(0, 240) } : {}) };
 }
 
