@@ -433,6 +433,29 @@ test('taken out of a fight by its keeper: every fighting order waits at the wall
     a.own = null; a.hp = 100; await w.run(4); assert.equal(a.job?.kind, 'attack', `${what}: goes on`); assert.equal(w.state('a').order.detail, 'attacking the orc');
   }
 });
+const FIGHTS = [{ kind: 'assist', leader: 'Bot-you', target_id: 1, target_name: 'orc' }, { kind: 'attack', target_id: 1, name: 'orc', room: 1 }, { kind: 'attack_all', name: 'orc' }];
+const atTheWall = async order => {
+  const w = setup(); w.bot('you', 12, 11); w.thing(1, 'orc', 13, 10, { life: 900 }); w.give(['a'], order); await w.run(3); const a = w.bots.a; assert.equal(a.job?.kind, 'attack');
+  a.hp = 60; w.over(a, 'failed', 'ended by keeper:play_dead; owner is inert:walking to cover'); a.own = 'inert:resting at a wall (60%)'; await w.run(6); return { w, a };
+};
+test('at the wall out of a fight: called off it stays off, and a target that died meanwhile ends the order without another fight', async () => {
+  for (const order of FIGHTS) {
+    { const { w, a } = await atTheWall(order); w.give(['a'], { kind: 'stand_down' }); await w.run(2); a.own = null; a.hp = 100; await w.run(20);
+      assert.equal(w.state('a').order, null, order.kind); assert.equal(a.job, null, `${order.kind}: called off`); }
+    { const { w, a } = await atTheWall(order); w.objects = []; await w.run(8); const fights = w.sent('attack').length; a.own = null; a.hp = 100; w.thing(2, 'rat', 12, 10); await w.run(10);
+      assert.equal(w.sent('attack').length, fights, `${order.kind}: not sent out again`);
+      const { order: now, recent } = w.state('a'); if (order.kind === 'assist') assert.deepEqual([now.state, now.detail], ['doing', 'with you']); else assert.deepEqual([now, recent[0].state, recent[0].detail], [null, 'done', order.kind === 'attack' ? 'the orc is gone' : 'none left']); }
+    { const { w, a } = await atTheWall(order); const kept = w.objects; w.objects = []; await w.run(2); w.objects = kept; await w.run(4); assert.equal(w.state('a').order?.state, 'doing', `${order.kind}: one empty picture is not a death`);
+      a.own = null; a.hp = 100; await w.run(4); assert.equal(a.job?.kind, 'attack'); }
+  }
+});
+test('at 25 % nobody is sent into a fight, also when his keeper had him and lets go too early', async () => {
+  for (const order of FIGHTS) {
+    const { w, a } = await atTheWall(order), before = w.calls.length; a.hp = 25; await w.run(6); a.own = null; await w.run(6);
+    assert.equal(w.calls.slice(before).filter(([, x]) => x.action === 'attack').length, 0, order.kind);
+    const f = setup(); f.bot('you', 12, 11); f.thing(1, 'orc', 13, 10, { life: 900 }); f.bots.a.hp = 25; try { f.give(['a'], order); } catch { /* refused at once is as good */ } await f.run(5); assert.equal(f.sent('attack').length, 0, order.kind);
+  }
+});
 test('their own safety: not waited for without end, and a lost lease is still said to be one', async () => {
   const w = setup(); w.bots.a.own = 'inert:travelling to 61'; w.give(['a'], { kind: 'go', room: 4 }); await w.run(590); assert.equal(w.state('a').order.state, 'doing');      // a rest from half health takes minutes
   await w.run(20); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'seeing to their own safety first']);

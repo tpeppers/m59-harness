@@ -712,7 +712,7 @@ export class AllyOrders {
       const st = await this.stepState(rec);
       if (st.state === 'running') return null;
       // Its keeper took it out of the fight, to a wall: the order waits like every other, and goes on when it is well.
-      if (OWN_SAFETY.test(st.reason ?? '')) { rec.step = null; this.ownSafety(rec, st.reason, true); return null; }
+      if (OWN_SAFETY.test(st.reason ?? '')) { rec.step = null; rec.fought = true; this.ownSafety(rec, st.reason, true); return null; }
       rec.step = null; rec.refusal = this.words(rec, st.reason, 'the fight was broken off');
       // Creatures walk about: a way that was blocked a moment ago is tried again before giving it up.
       if (IN_THE_WAY.test(rec.refusal) && (rec.blocked = (rec.blocked ?? 0) + 1) < STEP_TRIES) return null;
@@ -720,16 +720,27 @@ export class AllyOrders {
       return 'failed';
     }
     if (rec.step) { await this.stopStep(b, rec); return null; }
-    // Not while its keeper mends it: that is asked below, and the keeper refuses a fight at such a health itself.
-    if (!rec.safeSince && s.health !== null && s.health <= LOW_HEALTH) { rec.refusal = 'too badly hurt to fight'; return 'failed'; }
+    if (s.health !== null && s.health <= LOW_HEALTH) {
+      if (!rec.safeSince) { rec.refusal = 'too badly hurt to fight'; return 'failed'; }
+      // Its keeper had it a moment ago. Whether it still mends it is asked with a walk to where it stands, never with a fight.
+      await this.walk(b, rec, s, s.me, 'coming'); return null;
+    }
     const before = rec.tries;
     await this.tactical(b, rec, s, world, 'attack', { object_id: target.id, name: target.name }, `attacking the ${target.name}`);
     return rec.tries > before ? 'failed' : null;
   }
 
+  /** Taken to a wall out of a fight, and what it fought is not in sight: dead or gone. One picture without it (it logs off and on) is not that yet. */
+  leftTheFight(rec, target) {
+    if (!rec.fought || target || rec.step?.what === 'attack') { rec.absent = null; return null; }
+    rec.absent ??= this.now();
+    return this.now() - rec.absent < NONE_LEFT_MS ? 'wait' : 'gone';
+  }
   async do_attack(b, rec, s, world) {
     const o = rec.order;
     const target = this.creature(s, x => x.id === o.target_id && same(x.name, o.name))[0];
+    const left = s.room === o.room ? this.leftTheFight(rec, target) : null; if (left === 'wait') return;
+    if (left === 'gone') return this.finish(b, 'done', `the ${o.name} is gone`);
     if (!target && rec.step?.what !== 'attack')
       return this.finish(b, 'failed', s.room === o.room ? `the ${o.name} is not there` : 'they are no longer in that room');
     const r = await this.fight(b, rec, s, world, target);
@@ -759,6 +770,7 @@ export class AllyOrders {
     const standing = this.creature(s, x => same(x.name, o.name)).length;
     if (standing) return this.finish(b, rec.count ? 'done' : 'failed', `${rec.count ? `${rec.count} down, ` : ''}could not reach ${standing}${rec.refusal ? `: ${rec.refusal}` : ''}`);
     if (rec.count) return this.finish(b, 'done', `${rec.count} down, none left`);
+    if (rec.fought) return this.finish(b, 'done', 'none left');
     this.finish(b, 'failed', rec.skip.size ? rec.refusal ?? `cannot reach any ${o.name}` : `there is no ${o.name} here`);
   }
 
@@ -772,6 +784,7 @@ export class AllyOrders {
         if (r === 'failed') { this.set(rec, 'stuck', rec.refusal ?? 'cannot get to it'); delete o.target_id; delete o.target_name; }
         return;
       }
+      if (this.leftTheFight(rec, target) === 'gone') { rec.fought = false; delete o.target_id; delete o.target_name; }
     } else if (rec.step?.what === 'attack') { await this.stopStep(b, rec); return; }
     await this.do_follow(b, rec, s, world);
   }
