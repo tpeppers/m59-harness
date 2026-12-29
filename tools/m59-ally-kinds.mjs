@@ -335,6 +335,8 @@ export const moreOrders = {
       rec.step = null;
       if (st.state === 'completed') { this.helped.set(`${rec.agent}\0${o.leader.toLowerCase()}\0${spell}`, t); return this.finish(b, 'done', spell); }
       const why = this.words(rec, st.reason, 'the cast was broken off');
+      // A blow, a step: the long spells break off, and nothing was wrong with the order. Begun again, a few times.
+      if (/concentration is broken/i.test(st.reason ?? '') && (rec.broken = (rec.broken ?? 0) + 1) < STEP_TRIES) return this.set(rec, 'doing', 'the spell was broken off; again');
       // Already strengthened that way: the next one, not a failure.
       if (o.what === 'buff' && /already/i.test(why) && (rec.passed ??= new Set()).add(spell).size < 5) return;
       return this.finish(b, 'failed', why);

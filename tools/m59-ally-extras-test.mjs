@@ -164,6 +164,12 @@ test('pick: the nearest is in the leader\'s room, though nobody can say where th
   const w = setup({ spells: ['minor heal'], pack: { herb: 5 }, room: SHOP }); w.anna.col = 40; w.bot('b', 10, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('c', 30, 10, { spells: ['minor heal'], pack: { herb: 5 } });
   const all = ['a', 'b', 'c'], leases = Object.fromEntries(all.map(x => [x, `lease-of-${x}`])); assert.equal((await w.orders.pick({ agents: all, order: { kind: 'support', leader: 'Anna', what: 'heal' }, leases })).agent, 'c');
 });
+test('support: a spell that is broken off is begun again, a few times; then it is said', async () => {
+  const w = setup({ spells: ['minor heal'], pack: { herb: 9 } }), over = w.over.bind(w); let breaks = 1;
+  w.over = (b, state, reason) => b.job?.kind === 'cast' && breaks-- > 0 ? over(b, 'failed', 'Your concentration is broken and the minor heal spell fizzles.') : over(b, state, reason);
+  w.give(['a'], { kind: 'support', leader: 'Anna', what: 'heal' }); assert.deepEqual(await w.end('a'), ['done', 'minor heal']); assert.equal(w.sent('cast').length, 2);
+  breaks = 9; w.give(['a'], { kind: 'support', leader: 'Anna', what: 'heal' }); assert.match((await w.end('a')).join(), /^failed,.*concentration is broken/); assert.equal(w.sent('cast').length, 5);
+});
 test('pick: the nearest that can; the others keep their order; nobody can says why for each', async () => {
   const w = setup({ spells: [] }); w.bot('b', 30, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('c', 20, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('d', 15, 10, { spells: ['minor heal'], pack: { herb: 5 } });
   const all = ['a', 'b', 'c', 'd'], leases = Object.fromEntries(all.map(a => [a, `lease-of-${a}`])); delete leases.d;      // d is not led by us
