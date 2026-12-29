@@ -245,6 +245,7 @@ async function retargetTravel(session, keeper, args, authority) {
   } else if (args.retreat === true && old && !old.done && old.leaseToken === args.lease_token) {
     // Out of a fight, or out of a walk that was called off a moment ago: over at its next packet, and no asking again until then.
     if (!old.cancelled) endOwnWalk(session, keeper, old.controlToken, 'RTS retreat', { origin: { source: 'operator', name: 'rts_controller' } });
+    session.pacer?.wake?.(); // its next packet may be waiting out a long leg: that wait is over too
     await Promise.race([old.promise?.catch(() => {}), new Promise(r => setTimeout(r, RETARGET_WAIT_MS))]);
   }
   const { retarget, ...fresh } = args;

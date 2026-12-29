@@ -664,8 +664,12 @@ export function sessionWalkPrototype(deps) {
       // pays nothing for this. Being hurt is not the trigger — being hurt is a state and
       // could last a whole crossing; being HIT is an event, and it is the event that means
       // the number the last check read is already out of date.
-      if (shelter?.need && this.damagedAt
-          && Date.now() - this.damagedAt < SHELTER_HIT_WINDOW_MS
+      //
+      // A RETREAT BEGINS THE SAME WAY: a long leg waits out its own length BEFORE it is sent, so a body called back
+      // stood there for up to 2.3 s after the order. Two single squares first, at the same pace, then the long legs.
+      const setsOff = this.job?.retreat === true && legs + singles < 2;
+      if ((setsOff || (shelter?.need && this.damagedAt
+          && Date.now() - this.damagedAt < SHELTER_HIT_WINDOW_MS))
           && remaining.length > 1) {
         const one = remaining[0];
         const blocked = bodyBlock(one); if (blocked) return blocked;

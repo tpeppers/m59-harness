@@ -53,3 +53,15 @@ test('an owned pivot still sends one packet and finishes', async () => {
   assert.equal((await move()).done, true);
   assert.equal(packets.length, 1);
 });
+
+test('a retreat sets off with two single squares, then takes the long leg; any other walk takes it at once', async () => {
+  for (const retreat of [true, undefined]) {
+    const order = [], at = col => ({ row: 10, col, x: col * 64 + 32, y: 672 });
+    const client = { room: { id: 50 }, self: at(5), face() {}, predictSelf(p) { this.self = p; } };
+    const session = { client, name: 'fixture', movementGeneration: 1, job: { retreat }, need: () => client, moveSpeed: () => 18, movementWasCancelled: () => false,
+      async step(col) { order.push('step'); client.self = at(col); return { moved: true }; },
+      async queueValidatedMove(x, y) { order.push('leg'); return { sent: true, target: { x, y } }; }, pacer: { submit: async (_, send) => send() } };
+    const r = await Session.prototype.walkPivots.call(session, [6, 7, 8, 9, 10, 11].map(col => ({ row: 10, col })), { stringPull: p => ({ points: [p[0], p.at(-1)], proved: [true] }) });
+    assert.equal(r.done, true); assert.deepEqual(order, retreat ? ['step', 'step', 'leg'] : ['leg']);
+  }
+});
