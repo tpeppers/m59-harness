@@ -107,8 +107,13 @@ export function tacticalJobStatus(job, args, now = Date.now(), session = null) {
 // packet and a new one starts from there. Every check below is made again first, for the new room.
 export const TRAVEL_DEADLINE_MS = 45 * 60_000;
 const RETARGET_WAIT_MS = 1_500;
-/** The keeper is walking the body to cover. That is over in seconds; until then an order does not pull it the other way. */
 const walksToCover = session => { const o = liveMoveOrder(session); return o?.kind === 'shelter' && o.origin?.source === 'keeper'; };
+/**
+ * THE KEEPER HAS THE BODY, TO KEEP IT ALIVE: it seeks a wall, walks to one, rests there or leaves the room, until its own
+ * decision is over. A led walk or journey pauses for all of that. It used to stop only for the walk itself, so a journey
+ * under way took the bot off its wall again and again (120 times in four minutes, 192 to 151 health, 2026-12-28).
+ */
+export const keeperSaves = session => walksToCover(session) || isActiveRecoveryDecision(currentSurvivalDecision(session));
 /** Why it seeks a wall, for the words only: in full health, not ailing, not hit just now and under the 80 vigor that rest gives back, it is tired and in no danger. */
 export function onlyTired(session, now = Date.now()) {
   try {
@@ -117,7 +122,7 @@ export function onlyTired(session, now = Date.now()) {
   } catch { return ''; }
 }
 export function requireNotToCover(session, what) {
-  if (walksToCover(session)) throw new Error(`RTS ${what} waits; owner is inert:walking to cover${onlyTired(session)}`);
+  if (keeperSaves(session)) throw new Error(`RTS ${what} waits; owner is inert:walking to cover${onlyTired(session)}`);
 }
 /**
  * END AN ORDER'S WALK, AND ONLY THAT. `cancelMovement` stops whatever moves the body and makes the keeper choose
@@ -132,6 +137,15 @@ export function endOwnWalk(session, keeper, token, why, options) {
   const job = session.job;
   if (job && !job.done && job.controlToken === token) { job.cancelled = true; job.cancelRequestedAt = Date.now(); }
   return { cancelled: true, note: 'this order ended; what the keeper does to stay alive goes on' };
+}
+/** Before each step of a led walk: the keeper wants the body, so this walk ends here and says why. */
+export function giveWayToKeeper(session, keeper, token, kind) {
+  try { requireNotToCover(session, kind); }
+  catch (error) {
+    const job = session.job;
+    if (job && !job.done && job.controlToken === token && !job.stopReason) { job.stopReason = error.message; endOwnWalk(session, keeper, token, error.message); }
+    throw error;
+  }
 }
 /**
  * A WALK THAT GOES ON. `course.to` is where it ends; a newer aim that lies beyond it is `course.next`, and the walk
@@ -197,6 +211,7 @@ export function startTacticalTravel(session, keeper, args, authority) {
     if (kind === 'read') return;
     requireThat(Date.now() < deadline, 'order deadline expired');
     requireThat(['move', 'turn', 'rest'].includes(kind), `unexpected ${kind} packet`);
+    requireNotToCover(session, kind);
     authority(kind);
     requireThat(session.need() === c && c.selfId === args.binding.player_id, 'client connection changed');
     const health = c.vitals()?.health, maximum = health?.max ?? health?.scale_max;
@@ -253,7 +268,7 @@ export function startTacticalJob(session, keeper, args, authority) {
     return object;
   };
   if (args.action === 'attack') targetIdentity = { nameRsc: currentTarget().nameRsc };
-  else exit = selectTacticalExit(session.world.exits(), target, args.binding.room,
+  else requireNotToCover(session, 'exit'), exit = selectTacticalExit(session.world.exits(), target, args.binding.room,
     Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms : []);
 
   const guard = kind => {
@@ -273,7 +288,7 @@ export function startTacticalJob(session, keeper, args, authority) {
     requireThat(Number.isFinite(health?.value) && maximum > 0 && health.value / maximum > 0.35,
       'health is unknown or at/below 35%; returning control');
     if (args.action === 'attack') currentTarget();
-    else requireThat(kind !== 'attack', 'exit orders do not authorize combat');
+    else { requireNotToCover(session, kind); requireThat(kind !== 'attack', 'exit orders do not authorize combat'); }
   };
   const job = session.startJob(args.action === 'attack' ? 'attack' : 'exit',
     `tactical ${args.action}`, async generation => {

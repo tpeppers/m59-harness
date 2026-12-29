@@ -73,7 +73,7 @@ import { lootPolicyStatus } from './m59-loot-policy-runtime.mjs';
 import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
 import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
-import { startTacticalJob, endOwnWalk, requireNotToCover, tacticalJobStatus, walkCourse, walkOnTo } from './m59-tactical-job.mjs';
+import { startTacticalJob, endOwnWalk, giveWayToKeeper, requireNotToCover, tacticalJobStatus, walkCourse, walkOnTo } from './m59-tactical-job.mjs';
 import { listenAfterCast } from './m59-plain-words.mjs';
 import { audioView } from './m59-audio-observations.mjs';
 import { intentObservation,setIntentTarget } from './m59-intent-observations.mjs';
@@ -2282,6 +2282,7 @@ const server = createServer(async (req, res) => {
                 maxSteps, hardCap: 400, movementGeneration, controlToken,
                 beforeMutation: (packet, detail) => {
                   requireKeeperRtsAuthority(args, packet);
+                  giveWayToKeeper(session, autopilot, controlToken, packet);
                   if (keeperRtsCancelled(controlToken))
                     throw new Error(`RTS ${packet} cancelled before mutation`);
                   const next = rtsStepSquare(detail);

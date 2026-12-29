@@ -204,10 +204,33 @@ for (const why of ['lease', 'health', 'stand down']) {
     endOwnWalk(wall.s, { policy: {} }, 'mine', 'test'); assert.equal(wall.cancels, 0);
   });
   requireNotToCover(wall.s, 'journey');
-  // Resting there: a step may start, and its end leaves the choice alone.
+  // Resting there: its end leaves the choice alone.
   chooseSurvivalDecision(wall.s, { strategy: 'rest_safe', status: 'recovering', reason: 'hurt' }); const id = currentSurvivalDecision(wall.s).id;
   endOwnWalk(wall.s, { policy: {} }, 'mine', 'test'); assert.equal(wall.cancels, 0); assert.equal(currentSurvivalDecision(wall.s).id, id);
   const free = world(); endOwnWalk(free.s, { policy: {} }, 'mine', 'test'); assert.equal(free.cancels, 1, 'nothing to protect: as before');
+}
+const { giveWayToKeeper, requireNotToCover } = await import('./m59-tactical-job.mjs');
+// THE LED JOURNEY PAUSES WHILE THE KEEPER SEEKS OR HOLDS A WALL. It used to walk on beside the keeper: one follower was
+// taken off its wall 120 times in four minutes and went from 192 to 151 health.
+const { chooseSurvivalDecision, currentSurvivalDecision, finishSurvivalDecision } = await import('./m59-survival-decision.mjs');
+for (const [strategy, status] of [['nearest_refuge', 'pending'], ['route_refuge', 'approaching'], ['rest_safe', 'recovering'], ['leave_room', 'approaching']]) {
+  sent = []; const { s, args } = fixture(); let step, cancels = 0;
+  Object.assign(args, { action: 'travel', target: { destination_room: 9 } }); s.cancelMovement = () => { cancels++; s.job.cancelled = true; };
+  s.travel = async () => { for (let i = 0; i < 3; i++) { await new Promise(r => { step = r; }); await s.pacer.submit('move', () => sent.push(i)); } return { arrived: true }; };
+  const first = startTacticalJob(s, { policy: {} }, args, () => {}), turn = () => new Promise(r => setTimeout(r, 5));
+  await turn(); step(); await turn(); sent = sent.filter(x => x !== 'stand'); assert.deepEqual(sent, [0]);
+  chooseSurvivalDecision(s, { strategy, status, reason: 'hurt' }); const id = currentSurvivalDecision(s).id;
+  step(); await turn(); step(); await s.job.promise; assert.deepEqual(sent, [0], `${strategy}: no step beside the keeper's`);
+  const st = tacticalJobStatus(s.job, { ...args, started_at: first.started_at }); assert.equal(st.state, 'failed'); assert.match(st.reason, /owner is inert:walking to cover/);
+  assert.equal(cancels, 0, 'the keeper goes on'); assert.equal(currentSurvivalDecision(s).id, id);
+  const next = { ...args, order_id: '3'.repeat(32), control_token: '3'.repeat(32) };
+  assert.throws(() => startTacticalJob(s, { policy: {} }, next, () => {}), /owner is inert:walking to cover/, 'and no new one starts');
+  assert.throws(() => requireNotToCover(s, 'move-intent'), /owner is inert/);
+  const walk = { ...s, job: { kind: 'move', done: false, controlToken: 'w', leaseToken: 'l', tacticalId: 'w', startedAt: 1 }, cancelledMovementTokens: new Set() };
+  chooseSurvivalDecision(walk, { strategy, status, reason: 'hurt' }); assert.throws(() => giveWayToKeeper(walk, {}, 'w', 'move'), /owner is inert/);
+  assert.ok(walk.cancelledMovementTokens.has('w')); walk.job.done = true; assert.match(tacticalJobStatus(walk.job, { order_id: 'w', control_token: 'w', lease_token: 'l', started_at: 1 }).reason, /owner is inert/, 'a walk within the room too');
+  finishSurvivalDecision(s, id, 'recovered', 'rested'); startTacticalJob(s, { policy: {} }, next, () => {}); await turn(); step(); await turn(); sent = sent.filter(x => x !== 'stand'); assert.deepEqual(sent, [0, 0], 'it goes on when the keeper lets go');
+  s.job.cancelled = true; step(); await s.job.promise;
 }
 // TRAVEL: the room changes, the lease does not. A refused packet ends the walk instead of being retried.
 {

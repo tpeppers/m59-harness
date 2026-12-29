@@ -418,12 +418,12 @@ test('stopped again and again to rest at a wall: the order holds, leaves longer 
     const w = setup(); w.corridor = 900; w.bot('you', 5, 5, 4); w.give(['a'], order); await w.run(2); const at = [];
     for (let i = 0; i < 80; i++) { if (w.bots.a.job) { at.push(w.t); w.over(w.bots.a, 'failed', why); } await w.run(0.5); }
     assert.equal(w.state('a').order?.state, 'doing', `${order.kind}: after 40 s`); assert.ok(at.length <= 8, `called away ${at.length} times`); assert.ok(at.at(-1) - at.at(-2) >= 9000);
-    for (let i = 0; i < 300 && w.state('a').order?.state === 'doing'; i++) { if (w.bots.a.job) w.over(w.bots.a, 'failed', why); await w.run(0.5); }
+    for (let i = 0; i < 1300 && w.state('a').order?.state === 'doing'; i++) { if (w.bots.a.job) w.over(w.bots.a, 'failed', why); await w.run(0.5); }
     if (order.kind === 'go') assert.equal(w.state('a').recent[0].state, 'failed'); else assert.equal(w.state('a').order.state, 'stuck', 'a follower does not give up for good');
   }
 });
 test('their own safety: not waited for without end, and a lost lease is still said to be one', async () => {
-  const w = setup(); w.bots.a.own = 'inert:travelling to 61'; w.give(['a'], { kind: 'go', room: 4 }); await w.run(110); assert.equal(w.state('a').order.state, 'doing');
+  const w = setup(); w.bots.a.own = 'inert:travelling to 61'; w.give(['a'], { kind: 'go', room: 4 }); await w.run(590); assert.equal(w.state('a').order.state, 'doing');      // a rest from half health takes minutes
   await w.run(20); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'seeing to their own safety first']);
   const l = setup(); l.bots.a.own = 'keeper'; l.give(['a'], { kind: 'go', room: 4 }); await l.run(5); assert.equal(l.state('a').order.detail, 'waiting to hear from them');      // the heartbeat will say
   l.lease = 'available'; await l.run(1); assert.equal(l.state('a').recent[0].detail, 'you no longer command them');
