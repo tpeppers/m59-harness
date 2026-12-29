@@ -78,7 +78,9 @@ pins the hook, the backfill and the board.
   (character, object id) in memory, dropped on a save after the read, on the prism leaving that
   pack, or after 12h. The fleet row's `pack_items` groups prisms by it (`label`, `sides`); a plain
   "prism" means not read yet. The /hero pack tab shows the count too. `m59-prism-sides.mjs`,
-  pinned by `m59-prism-sides-test.mjs`.
+  pinned by `m59-prism-sides-test.mjs`. **Which prism is bound where** is the "Prisms" table below
+  the packs, from the prism registry (`m59-prism-registry.mjs`, `node tools/m59-prisms.mjs`;
+  [shadow rift doc](m59-shadow-rift.md#which-prism-is-where--the-prism-registry)).
 
   **TWO BANKS, AND `/economy` SAYS WHICH.** Ko'catan's Hungry Vaults (room 2005, account
   `kocatan`) are a separate account from the one Jasper and Tos share

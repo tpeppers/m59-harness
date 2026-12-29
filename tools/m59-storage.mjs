@@ -336,7 +336,10 @@ export class StorageCache {
   // with no room (a caller that does not know it) leaves `by_room` as it was.
   writeVault(character, items = [], { at = null, account = null, room = null } = {}) {
     const rows = items.map(i => ({ name: String(i.name ?? ''), amount: Number(i.amount) || 1,
-                                   ...(i.fee != null ? { fee: Number(i.fee) } : {}) }));
+                                   ...(i.fee != null ? { fee: Number(i.fee) } : {}),
+                                   // THE ICON IS KEPT because it is the only thing in a withdrawal list that
+                                   // tells a 3-sided prism from a 7-sided one (m59-prism-registry.mjs).
+                                   ...(i.icon_rsc != null ? { icon_rsc: Number(i.icon_rsc) } : {}) }));
     const when = Number(at) || this.now();
     const prev = readJson(this.vaultPath(character));
     const byRoom = { ...(prev?.character === character ? prev.by_room ?? {} : {}) };

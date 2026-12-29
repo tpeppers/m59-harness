@@ -37,6 +37,36 @@ import { evictionOrder } from './m59-chest-eviction.mjs';
 import { GuildRegistry } from './m59-guild-registry.mjs';
 import { hallChoices, pickHall, hallLabel } from './m59-hall-select.mjs';
 import { packItemLabel } from './m59-prism-sides.mjs';
+import { loadRegistry, boundText, sidesText, holderText } from './m59-prism-registry.mjs';
+
+// WHICH PRISM IS BOUND WHERE (operator 2026-12-28), from substrate/prism-registry.json, which the
+// broker's prism sweep keeps (m59-prism-registry.mjs; `node tools/m59-prisms.mjs` prints the same).
+// Bound prisms one row each; the rest grouped by holder and side count. Every row is "as last seen".
+export function prismSection({ load = () => loadRegistry(), now = Date.now() } = {}) {
+  let reg;
+  try { reg = load(); } catch (e) { return `<h2>Prisms</h2><div class="dim">the prism registry will not read: ${esc(e.message)}</div>`; }
+  const rows = reg.list({ includeMissing: false, now });
+  if (!rows.length) return `<h2>Prisms</h2><div class="dim">no prism recorded yet — the broker's prism sweep fills this from packs, vaults and chests.</div>`;
+  const age = (t) => ago(t);
+  const bound = rows.filter(p => p.bound);
+  const groups = new Map();
+  for (const p of rows.filter(x => !x.bound)) {
+    const k = `${p.holder_key}|${p.sides ?? '?'}|${p.bound_known}`;
+    const g = groups.get(k) ?? { p, n: 0, newest: 0 };
+    g.n++; g.newest = Math.max(g.newest, p.observed_at ?? 0); groups.set(k, g);
+  }
+  const tr = (cells) => `<tr>${cells.map(c => `<td>${c}</td>`).join('')}</tr>`;
+  return `<h2>Prisms</h2>
+  <div class="sub" style="margin-top:-.4rem">Every prism we know of, as last observed. A binding is read
+    from a look at a carried prism (the room's name only), or recorded with its square by the shadow-rift
+    run that made it; a chest or vault reading gives the side count (from the icon) but never the binding.
+    Unbound prisms of one side count cannot be told apart. <code>node tools/m59-prisms.mjs</code>.</div>
+  <table class="t"><thead><tr><th>prism</th><th>sides</th><th>bound</th><th>where, last seen</th><th>seen</th></tr></thead><tbody>
+  ${bound.map(p => tr([esc(p.pid), esc(sidesText(p)), `<b>${esc(boundText(p))}</b>`, esc(holderText(p.holder)), esc(age(p.observed_at))])).join('')}
+  ${[...groups.values()].sort((a, b) => (a.p.sides ?? 99) - (b.p.sides ?? 99)).map(g =>
+     tr([`x${g.n}`, esc(sidesText(g.p)), esc(g.p.bound_known ? 'UNBOUND' : 'binding not read'), esc(holderText(g.p.holder)), esc(age(g.newest))])).join('')}
+  </tbody></table>`;
+}
 
 const { label: FLEET_LABEL } = resolveFleet();
 
@@ -334,6 +364,8 @@ export function renderInventory({ hours = 168, live = null, characters = null, h
     is usually that something would not fit. A character nobody is holding sorts LAST rather than
     as 0% — an unread pack is unknown, not empty. Nothing below is truncated.</div>
   <div class="packs">${packCards || '<div class="dim">no characters</div>'}</div>
+
+  ${prismSection()}
 
   <h2>Guild chests${showPicker ? ` — ${esc(here.name)}` : ''}</h2>
   ${showPicker ? `<nav class="halls" aria-label="which guild hall">

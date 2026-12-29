@@ -17,7 +17,9 @@
 //   " sides and is glowing fairly brightly."           (in the resources; AppendDesc's list skips it)
 //   " sides and glows extremely brightly."
 //
-// optionally followed by a Shadow Rift location sentence. So the only way to know is a `look_at`.
+// optionally followed by a Shadow Rift location sentence (parsePrismLook reads it: WHERE the prism is
+// bound; m59-prism-registry.mjs keeps which prism is where). The count is also in the icon
+// (sidesFromIconName); the binding is only in the look.
 //
 // WHY THIS IS NOT `substrate/item-looks.json`. That cache (m59-magicsort.mjs noteLook/lookFor) is
 // keyed by ITEM NAME, which is exactly what prisms share. A fact about ONE object needs the object
@@ -68,6 +70,46 @@ export function parsePrismSides(text) {
     glow = GLOWS.find(([t]) => t === tail)?.[1] ?? 'other';
   }
   return { sides, glow };
+}
+
+// WHERE A PRISM IS BOUND (shadow rift). prism.kod AppendDesc, after the count and its glow ending:
+//
+//   if IsList(plLocation): prism_desc_location_rsc + oRoom GetCapDef + oRoom GetName + "."
+//   prism_desc_location_rsc = "  If you peer closely you can see a miniature landscape inside the
+//                              prism, it appears to be "
+//
+// plLocation is [room num, row, col, fine row, fine col] (shadrift.kod GetPortalLocation, taken from
+// where the prism LAY on the first cast), but only the ROOM NAME reaches a client: the square is
+// known only to whoever watched the bind (the shadow-rift run report, m59-prism-registry.mjs). A
+// room's definite article is ARTICLE_NONE by default (room.kod viDefinite), so the sentence reads
+// "it appears to be East Jasper." -- the room's own name, which may itself start with "The" ("The
+// Streets of Tos") and may hold a comma ("Ko'catan, the Island Settlement"). No sentence = UNBOUND,
+// which is a fact (the look always appends it when plLocation is a list), not an unknown.
+const LOCATION_RE = /miniature landscape inside the prism, it appears to be (.+)\.\s*$/i;
+const LOCATION_LAZY_RE = /miniature landscape inside the prism, it appears to be ([^.]+)\./i;
+
+/**
+ * Everything a prism's LOOK text says: sides, glow (charge) and where it is bound.
+ * `bound` is null when the text carries no location sentence (UNBOUND), else {room_name}.
+ * Null when the text is not a prism description at all.
+ * @returns {{sides:number, glow:null|string, bound:null|{room_name:string}}|null}
+ */
+export function parsePrismLook(text) {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const base = parsePrismSides(flat);
+  if (!base) return null;
+  const m = LOCATION_RE.exec(flat) ?? LOCATION_LAZY_RE.exec(flat);
+  const name = m ? m[1].trim() : '';
+  return { ...base, bound: name ? { room_name: name } : null };
+}
+
+// THE ICON SAYS THE SIDES TOO (prism.kod SetNumSides: prism3.bgf / prism5.bgf / prism7.bgf), and an
+// icon travels in every object list -- pack, chest contents, a vault's withdrawal list -- where the
+// look text does not. By NAME when the reader holds the resource table (a live client: c.rsc.get),
+// which is authoritative; m59-prism-registry.mjs maps bare resource NUMBERS for cached readings.
+export function sidesFromIconName(name) {
+  const m = /^prism([357])\.bgf$/i.exec(String(name ?? '').trim());
+  return m ? Number(m[1]) : null;
 }
 
 /** "prism (5-sided)", or plain "prism" when the count is not known. */
@@ -178,7 +220,8 @@ export class PrismSideCache {
                w.last_error = text ? 'look text is not a prism description' : 'no look reply'; }
       return null;
     }
-    const e = { agent, id: Number(id), sides: parsed.sides, glow: parsed.glow, read_at: readAt };
+    const bound = parsePrismLook(text)?.bound ?? null;
+    const e = { agent, id: Number(id), sides: parsed.sides, glow: parsed.glow, bound, read_at: readAt };
     this.entries.set(k, e);
     this.wanted.delete(k);
     return e;

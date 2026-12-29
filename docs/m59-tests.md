@@ -2141,6 +2141,11 @@ the records it describes.
   glow ending, a non-prism text refused; prisms grouped by side count and an unread one as plain
   "prism"; the per-(character, id) cache dropping an entry on a save after the read, on the prism
   leaving the pack, and with age) and
+  `node tools/m59-prism-registry-test.mjs` (92 - which prism is bound where: parsePrismLook on all
+  five charge endings x bound/unbound x 3/5/7 sides and awkward room names; icon -> sides and the
+  prism.rsc reader; the matching rules (same object, binding, holder, move) with id renumbering
+  across a save and a recycled id; missing marks and the duplicate-then-merge of a bound prism;
+  vault/chest readings ingested once each; the /inventory section and the CLI list) and
   `node tools/m59-guild-registry-test.mjs` (58 — the data layer under those boards: a chest
   reading is refused without a hall ROOM NUMBER and filed under the hall it was read in, the
   same square in two halls is two chests, the flat layout reads as 714 whatever object id an old

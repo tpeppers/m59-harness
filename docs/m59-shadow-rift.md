@@ -114,6 +114,39 @@ shield gives the same +15 — pass `dukeRank=10`. With `orcShield=true` one is f
 vaults or halls for a primary that is known NOT to be a soldier (an unread one is not), and an
 orc shield already in the group is pooled only for such a primary at karma -50 or lower.
 
+## Which prism is where — the prism registry
+
+Operator, 2026-12-28: several 3-sided prisms are bound to different important places (East Jasper
+350 for shipping reagents to Wryn's Keep, Ko'catan 2009 <-> Tos 50), and a dozen more look alike.
+`substrate/prism-registry.json` (gitignored, written by the running fleet) keeps **one record per
+physical prism**: its sides, where it is bound (or UNBOUND, or "binding not read"), who holds it
+as last observed (a pack, a vault per depositor, a hall chest by square, the floor of a room), and
+when. `tools/m59-prism-registry.mjs` states the matching rule and its limits in its header.
+
+```bash
+node tools/m59-prisms.mjs --fleet prod                     # the list, writes nothing
+node tools/m59-prisms.mjs --fleet prod --refresh           # dry: which live packs would be looked at
+node tools/m59-prisms.mjs --fleet prod --refresh --apply   # look_at each carried prism (read-only), save
+```
+
+- **What says what.** The side count is in the look text AND in the icon (`prism3/5/7.bgf`,
+  resources 29118/29119/29120, read back from `prism.rsc` when `M59_ROOT` has one), so chest
+  readings and — since this change — vault readings (`icon_rsc` kept) know it. The binding is only
+  in the look text (`prism.kod` AppendDesc: "...it appears to be East Jasper."), and only the room
+  NAME: the server keeps the exact square (`shadrift.kod` GetPortalLocation) but never sends it. A
+  shadow-rift run is the one witness of the square, so its result records the prism on the floor of
+  the casting room, with `room` and `square` on a bind, linked to the pack it was dropped from.
+- **Who feeds it.** The broker's prism sweep (every held pack, every 30 s; the file is written when
+  a pack's prisms change or every 10 min, `M59_PRISM_REGISTRY_REFRESH_MS`), the cached vault and
+  chest readings (on the same 10-minute clock, and every time the CLI runs), the shadow-rift run,
+  and `--refresh --apply`.
+- **Identity without ids.** Ids are renumbered by every save, so a record is a serial `pid` and
+  observations are linked by: same id in the same save generation; the same binding; the same
+  holder; or a move from a holder read whole without it. Bound prisms are reliable; **unbound
+  prisms of one side count cannot be told apart** — the count per holder is right, one particular
+  unbound prism's history may not be. Every row is as last observed.
+- `/inventory` shows the same list under the packs.
+
 ## Still unverified
 
 Said at the top of the script, and worth knowing before you rely on it: that receiving mystic

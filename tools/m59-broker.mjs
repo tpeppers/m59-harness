@@ -135,7 +135,8 @@ import { addStashClaim, dibsFile as dibsBookFile } from './m59-dibs.mjs';
 import { SaveClock, IdRegistry, stampReply, judgeArgs, reresolveRefs, rewriteArgs,
          hhmmss } from './m59-idgen.mjs';
 import * as abilities from './m59-abilities.mjs';
-import { PrismSideCache, groupPackItems, isPrismName } from './m59-prism-sides.mjs';
+import { PrismSideCache, groupPackItems, isPrismName, sidesFromIconName } from './m59-prism-sides.mjs';
+import { updateRegistry as updatePrismRegistry, loadPrismIconMap } from './m59-prism-registry.mjs';
 import { RemainingRequiredToLearnNewSkills, PointsToNextLevelOfTarget, intellectToLearn } from '../compendium/tools/learn.mjs';
 import * as bankbook from './m59-bank.mjs';
 import * as hitbook from './m59-hits.mjs';
@@ -7650,6 +7651,7 @@ function startPrismSweep() {
         }
       }
       prismSides.prune(carried, seen);
+      notePrismRegistry(seen);
       const look = TOOLS.find(x => x.name === 'look_at');
       for (const w of prismSides.due({ limit: 2 })) {
         const s = sessions.get(w.agent);
@@ -7665,13 +7667,65 @@ function startPrismSweep() {
           const r = await look.run({ agent: w.agent, target: w.id });
           if (r?.id !== w.id) { prismSides.failed(w.agent, w.id, r?.note ?? 'look answered about another id'); continue; }
           const e = prismSides.record(w.agent, w.id, r.description, { readAt });
-          if (e) console.error(`[prisms] ${c.me?.name ?? w.agent}: prism ${w.id} has ${e.sides} sides`);
+          if (e) console.error(`[prisms] ${c.me?.name ?? w.agent}: prism ${w.id} has ${e.sides} sides, ` +
+                               (e.bound ? `bound to ${e.bound.room_name}` : 'UNBOUND'));
         } catch (err) { prismSides.failed(w.agent, w.id, err?.message ?? err); }
       }
     } catch { /* a board nicety; never fatal */ }
     finally { prismSweepBusy = false; }
   }, PRISM_SWEEP_MS);
   t.unref?.();
+}
+
+
+// WHICH PRISM IS WHERE (operator 2026-12-28), fed from the same pass: every held pack is a COMPLETE
+// reading of that character's prisms (sides from the look cache, else the icon by name; binding from
+// the look cache, else "not read"), and the cached vault and chest readings are taken when newer.
+// m59-prism-registry.mjs holds the matching rule. The file is written only when a pack's prism
+// signature changed, or every PRISM_REGISTRY_REFRESH_MS to refresh "last seen", and storage is
+// re-read on the same clock. Never fatal: a board nicety like the sweep it rides on.
+const PRISM_REGISTRY_REFRESH_MS = Number(process.env.M59_PRISM_REGISTRY_REFRESH_MS ?? 10 * 60_000);
+const prismRegistrySig = new Map();
+let prismRegistryAt = 0, prismIcons = null;
+function notePrismRegistry(seen) {
+  try {
+    const now = Date.now();
+    const readings = [];
+    let dirty = false;
+    for (const agent of seen) {
+      const s = sessions.get(agent), c = s?.client;
+      if (!c || !Array.isArray(c.inventory)) continue;
+      const name = c.me?.name ?? s?.name ?? agent;
+      const lastSaveAt = lastSaveAtOf(c);
+      const items = c.inventory.filter(o => isPrismName(c.rsc.get(o.nameRsc))).map(o => {
+        const e = prismSides.get(agent, o.id, { lastSaveAt });
+        return { id: o.id, sides: e?.sides ?? sidesFromIconName(c.rsc.get(o.iconRsc)) ?? null,
+                 ...(e ? { bound: e.bound ?? null, glow: e.glow ?? null } : {}) };
+      });
+      const sig = JSON.stringify([lastSaveAt, items]);
+      if (prismRegistrySig.get(name) !== sig) dirty = true;
+      readings.push({ name, agent, items, lastSaveAt, sig });
+    }
+    const due = now - prismRegistryAt >= PRISM_REGISTRY_REFRESH_MS;
+    if (!dirty && !due) return;
+    prismIcons ??= loadPrismIconMap().map;
+    // marked BEFORE the write, so a registry file that will not parse costs one log line per change
+    // or per refresh period rather than one every sweep
+    for (const r of readings) prismRegistrySig.set(r.name, r.sig);
+    if (due) prismRegistryAt = now;
+    updatePrismRegistry(reg => {
+      let changed = due;
+      for (const r of readings) {
+        // a character with no prisms and no record is not worth a holder row
+        if (!r.items.length && !reg.prisms.some(p => p.holder_key === `char:${r.name}`)) continue;
+        const res = reg.observeHolder({ kind: 'character', name: r.name, agent: r.agent }, r.items,
+                                      { at: now, generation: r.lastSaveAt, complete: true, source: 'pack' });
+        changed ||= res.changed;
+      }
+      if (due) changed = reg.ingestStorage(storage, { icons: prismIcons }).changed || changed;
+      return changed;
+    });
+  } catch (err) { console.error(`[prisms] registry not updated: ${err?.message ?? err}`); }
 }
 
 

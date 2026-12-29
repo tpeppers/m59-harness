@@ -2543,7 +2543,9 @@ export class M59Client {
           vaultman: describeObject(res.seller, this.lookup),
           vaultmanId: res.seller.id,
           items: res.items.map(o => ({ id: o.id, name: this.rsc.get(o.nameRsc), fee: o.cost,
-                                       amount: o.amount || undefined })),
+                                       amount: o.amount || undefined,
+                                       // a prism's side count is in its icon (m59-prism-registry.mjs)
+                                       icon_rsc: o.iconRsc ?? undefined })),
           at: Date.now(),
         };
         this.emit('vault-list', this.vaultList);

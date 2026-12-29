@@ -165,6 +165,8 @@ import { bandFor } from '../m59-keeperwhy.mjs';
 import { VAULTS } from '../m59-vaults.mjs';
 import { StorageCache } from '../m59-storage.mjs';
 import { readAnchor } from '../m59-dayclock.mjs';
+import { parsePrismLook } from '../m59-prism-sides.mjs';
+import { updateRegistry as updatePrismRegistry } from '../m59-prism-registry.mjs';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -779,7 +781,7 @@ async function lookPrism(call, agent, id) {
   const r = await call('look_at', { agent, target: id ?? 'prism' }, 30_000).catch(() => null);
   const text = String(r?.description ?? r?.desc ?? '');
   const sides = SIDES_WORD[(text.match(/this prism has (\w+)/i) ?? [])[1]?.toLowerCase()] ?? null;
-  const dest = (text.match(/it appears to be ([^.]+)/i) ?? [])[1] ?? null;
+  const dest = parsePrismLook(text)?.bound?.room_name ?? (text.match(/it appears to be ([^.]+)/i) ?? [])[1] ?? null;
   const glow = GLOW.find(([rx]) => rx.test(text))?.[1] ?? 0;
   return { text, sides, dest, glow, idOk: r ? (id == null || Number(r.id) === Number(id)) : false };
 }
@@ -807,6 +809,7 @@ async function ceremony(call, logi, p) {
     await sleep(20_000);
     prism = await findPrism(call, agents, room);
   }
+  const droppedBy = prism.where === 'pack' ? prism.holder : null;   // for the prism registry: where it came from
   if (prism.where === 'pack') {
     if (want) {
       await call('walk_to', { agent: prism.holder, col: want.col, row: want.row, arrive_within: 8, max_steps: 120 }, 120_000).catch(() => null);
@@ -1164,6 +1167,26 @@ async function ceremony(call, logi, p) {
     portal: portal ? { name: nameOf(portal), row: portal.row, col: portal.col } : null, prism_leads_to: gl.dest ?? pl.dest ?? null,
     heard: lines.filter(l => Object.values(SAID).some(rx => rx.test(l.text))).map(l => `${l.agent}: ${l.text}`).slice(-20) };
   log('result', { result, report });
+  // THE PRISM REGISTRY (m59-prism-registry.mjs): this run is the one witness of WHERE a prism was
+  // bound -- the client's look says only the room's name, the square is the one it lay on here.
+  // Recorded as a floor reading of this room (incomplete: only this prism), linked to the pack it
+  // was dropped from. A failure to record never fails the run.
+  try {
+    const roomName = String(lk?.room?.name ?? '') || null;
+    const sq = `r${prism.square.row}c${prism.square.col}`;
+    const glLook = parsePrismLook(gl.text);
+    let bound;
+    if (purpose === 'bind' && result?.ok && roomName) bound = { room_name: roomName, room, square: sq, bound_at: Date.now(), by: 'shadow-rift' };
+    else if (glLook) bound = glLook.bound;
+    else if (pl.dest) bound = { room_name: pl.dest };
+    let res = null;
+    const { reg } = updatePrismRegistry(rg => { res = rg.observeHolder({ kind: 'floor', room, square: sq },
+      [{ id: prism.id, sides: glLook?.sides ?? pl.sides ?? sides, ...(bound !== undefined ? { bound } : {}) }],
+      { complete: false, source: `shadow-rift ${purpose}`, from: droppedBy ? { kind: 'character', name: logi.names[droppedBy] ?? droppedBy } : null }); return true; });
+    const rec = reg.byPid(res?.created?.[0] ?? res?.linked?.[0]?.pid);
+    report.prism_registry = rec ? { pid: rec.pid, sides: rec.sides, bound: rec.bound ?? null } : null;
+    if (rec) console.log(`  prism registry: ${rec.pid} ${rec.sides ?? '?'}-sided on the floor of ${room} at ${sq}, ${rec.bound ? 'bound to ' + rec.bound.room_name : 'UNBOUND'}`);
+  } catch (e) { console.log(`  WARN prism registry not updated: ${e.message}`); }
   console.log(`  RESULT ${result?.ok ? 'OK' : 'FAILED'}: ${result?.fired ?? result?.why}; ${touches.length} touches gave ~${given} mana; portal ${report.portal ? 'seen at r' + report.portal.row + 'c' + report.portal.col : 'NOT seen'}; prism leads to ${report.prism_leads_to ?? '?'}. Nobody walks through: the prism stays on the portal square.`);
   // 12. HOLD (the island use): the casters stay in the room to keep the portal open -- confined, no logoffs, survival on.
   if (result?.ok && truthy(p.hold)) {

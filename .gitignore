@@ -19,6 +19,9 @@ node_modules/
 # snapshot of somebody's characters: the roster carries account passwords in
 # plain text, and the flight recordings are one server's history, not reference.
 /substrate/fleet-state.json
+# which prism is where: written by the broker's prism sweep, shadow-rift runs and m59-prisms.mjs
+/substrate/prism-registry.json
+/substrate/prism-registry.json.*.tmp
 # The broker's job board (m59-jobboard.mjs): runtime state of THIS machine's runs, rewritten continuously.
 /substrate/jobs-*.json
 /substrate/jobs-*.json.tmp-*
