@@ -114,11 +114,11 @@ const walksToCover = session => { const o = liveMoveOrder(session); return o?.ki
  * under way took the bot off its wall again and again (120 times in four minutes, 192 to 151 health, 2026-12-28).
  */
 export const keeperSaves = session => walksToCover(session) || isActiveRecoveryDecision(currentSurvivalDecision(session));
-/** Why it seeks a wall, for the words only: in full health, not ailing, not hit just now and under the 80 vigor that rest gives back, it is tired and in no danger. */
+/** Why it seeks a wall, for the words only: in full health, not ailing, not hit just now and not above the 80 vigor that rest gives back, it is tired and in no danger. */
 export function onlyTired(session, now = Date.now()) {
   try {
     const c = session?.client, v = c?.vitals?.(), h = v?.health, vigor = v?.vigor?.value, max = h?.max ?? h?.scale_max;
-    return Number.isFinite(vigor) && vigor < 80 && max > 0 && h.value >= max && !(c.ailments?.() ?? []).length && now - (session.damagedAt || 0) > 6_000 ? ', only tired' : '';
+    return Number.isFinite(vigor) && vigor <= 80 && max > 0 && h.value >= max && !(c.ailments?.() ?? []).length && now - (session.damagedAt || 0) > 6_000 ? ', only tired' : '';
   } catch { return ''; }
 }
 export function requireNotToCover(session, what) {

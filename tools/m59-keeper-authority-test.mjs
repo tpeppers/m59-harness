@@ -12,7 +12,7 @@ const end = source.indexOf('// WHO IS ACTUALLY STANDING HERE', start);
 assert.ok(start > 0 && end > start);
 // Async, as the real handler is: a commander's claim waits until the body is free.
 const AsyncFunction = (async () => {}).constructor;
-const dispatch = new AsyncFunction('name', 'args', 'autopilot', 'json', 'stateCache', 'isCommander',
+const dispatch = new AsyncFunction('name', 'args', 'autopilot', 'json', 'stateCache', 'isCommander', 'errands',
   `switch (name) { ${source.slice(start, end)} }`);
 const keeper = Object.assign(Object.create(Autopilot.prototype), {
   running: true, claims: new Map(), policy: {},
@@ -20,7 +20,7 @@ const keeper = Object.assign(Object.create(Autopilot.prototype), {
   note() {}, progress() {},
 });
 let result;
-const call = (name, args) => { dispatch(name, args, keeper, x => { result = x; }, { invalidate() {} }, isCommander); return result; };
+const call = (name, args) => { dispatch(name, args, keeper, x => { result = x; }, { invalidate() {} }, isCommander, { note() {}, released() {}, async end() { return {}; } }); return result; };
 assert.deepEqual(call('autopilot_claim', { by: 'director', faculties: ['work', 'mortality'],
   lease_ms: 120000 }).granted, ['work']);
 assert.ok(keeper.claims.get('work').until - Date.now() > 110000);
@@ -48,13 +48,13 @@ call('commander_claim', { by: 'rts', faculties: ['work'], leaseMs: 120000 });
 assert.ok(keeper.claims.get('work').until - Date.now() <= 30000, 'RTS keeps its shorter lease');
 { // A PERSON CALLS A BOT THAT IS SAVING ITS LIFE. He leads it from that moment; the walk is not ended. A routine trip is.
   const { keepsAlive, keeperOrigin, liveMoveOrder } = await import('./m59-move-origin.mjs');
-  const claim = new AsyncFunction('name', 'args', 'autopilot', 'json', 'stateCache', 'isCommander', 'session', 'errandHold', 'exceptionCancelRefusal', 'keepsAlive', 'liveMoveOrder',
+  const claim = new AsyncFunction('name', 'args', 'autopilot', 'json', 'stateCache', 'isCommander', 'session', 'errandHold', 'exceptionCancelRefusal', 'keepsAlive', 'liveMoveOrder', 'errands',
     `switch (name) { ${source.slice(start, end)} }`);
   const by = 'commander:1:lease_a', args = { by, faculties: ['work', 'movement', 'economy', 'social'], leaseMs: 20000, pauseOthers: true };
   const run = async (trip, order = null) => {
     const ended = [], s = { cancelMovement: () => ({}), moveOrder: order }, a = Object.assign(Object.create(Autopilot.prototype), { running: true, claims: new Map(), policy: {}, s, note() {}, progress() {}, clearSurvivalJam() {},
       inert: trip && { why: 'travelling to 61', travelling: true, origin: keeperOrigin(trip) }, cancelJourney(why) { ended.push(why); this.inert = null; } });
-    let out; const from = Date.now(); const done = claim('commander_claim', args, a, x => { out = x; }, { invalidate() {} }, isCommander, s, null, () => null, keepsAlive, liveMoveOrder);
+    let out; const from = Date.now(); const done = claim('commander_claim', args, a, x => { out = x; }, { invalidate() {} }, isCommander, s, null, () => null, keepsAlive, liveMoveOrder, { note() {} });
     return { a, s, ended, done, get out() { return out; }, ms: () => Date.now() - from };
   };
   const life = await run('survival_exit'); await life.done;
