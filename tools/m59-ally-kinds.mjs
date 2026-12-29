@@ -11,6 +11,7 @@ import { loadSpells } from './m59-spells.mjs';
 import { HEAL_COSTS } from './m59-recovery-heal.mjs';
 
 const STEP_TRIES = 3, SHOWS_MS = 6_000, REAIM_MS = 700, RECEIVE_MS = 60_000, TRADE_ASK_MS = 700, REACH = 3;
+const CAST_TRIES = 5;             // casts that failed by a blow or by chance, before it is said
 const TOO_HURT = 0.35, FIT_TO_GO = 0.45, FULL = 0.999, BUFF_LASTS_MS = 3 * 60_000;
 // The server's own no to a sentence (user.kod user_no_*). Anything else that is heard is not about it.
 const NOT_SAID = /you cannot speak|cannot send a message|not belong to a guild|no words escape/i;
@@ -336,8 +337,9 @@ export const moreOrders = {
       rec.step = null;
       if (st.state === 'completed') { this.helped.set(`${rec.agent}\0${o.leader.toLowerCase()}\0${spell}`, t); return this.finish(b, 'done', spell); }
       const why = this.words(rec, st.reason, 'the cast was broken off');
-      // A blow, a step: the long spells break off, and nothing was wrong with the order. Begun again, a few times.
-      if (/concentration is broken/i.test(st.reason ?? '') && (rec.broken = (rec.broken ?? 0) + 1) < STEP_TRIES) return this.set(rec, 'doing', 'the spell was broken off; again');
+      // A blow breaks a spell off, and any spell can simply fail: nothing was wrong with the order. Begun again, a few times.
+      const luck = /concentration is broken/i.test(st.reason ?? '') ? 'the spell was broken off; again' : /unsuccessful in casting/i.test(st.reason ?? '') ? 'the spell failed; again' : null;
+      if (luck && (rec.broken = (rec.broken ?? 0) + 1) < CAST_TRIES) return this.set(rec, 'doing', luck);
       // Already strengthened that way: the next one, not a failure.
       if (o.what === 'buff' && /already/i.test(why) && (rec.passed ??= new Set()).add(spell).size < 5) return;
       return this.finish(b, 'failed', why);
