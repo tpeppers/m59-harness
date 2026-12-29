@@ -273,6 +273,8 @@ const SUITES = [
    'no decision reads a "proven" spot; the room\'s nearest spot before any door; walk-blocked below the flee line logs off once and may leave the confinement one room (Beaker, 111, 2026-11-19)'],
   ['m59-body-held-square-test.mjs',
    'a monster standing on the next square\'s stand point is walked round into that square, not re-aimed at for ever (Rowlf, Ukgoth r19c35)'],
+  ['m59-narrow-passage-stand-test.mjs',
+   'a walk into a narrow passage goes round a monster on the next stand point, and a step after a side step starts from where the body is (587 r29c44..46)'],
   ['m59-track-midroom-test.mjs',
    'a journey that starts inside a room rides the track out by the same door, not the bare plan (Kardde\'s Canyon 49 -> 45)'],
   ['m59-edge-confinement-test.mjs',

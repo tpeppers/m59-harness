@@ -288,6 +288,8 @@ export function sessionWalkPrototype(deps) {
   async enterBodyHeldSquare(square,{avoidSquares=null,movementGeneration=this.movementGeneration,controlToken,
     beforeMutation=null,maxSteps=24}={}) {
     const c=this.need(),geo=this.world?.geometry;
+    // The failed detour before this may just have moved the body: read where it is instead of giving up.
+    if(c.self?.predicted)await this.confirmPosition?.();
     if(!geo?.collisionReady||!c.self||c.self.predicted||!Number.isInteger(square?.row)||!Number.isInteger(square?.col))
       return {arrived:false,reason:'object_blocked',detour_reason:'no geometry or own position'};
     if(this.movementWasCancelled(movementGeneration,controlToken))return this.cancelledMovement({steps:0});
@@ -1530,12 +1532,18 @@ export function sessionWalkPrototype(deps) {
             beforeMutation:()=>ownsStep()&&(typeof beforeMutation!=='function'||beforeMutation('move',{col,row})!==false) })
           .catch(() => null);
         if (!stepped?.sent) break;
+        // THE BODY IS THERE NOW. The server does not echo our own move, so without this the re-aim
+        // below, and the wire check of the leg after it, ask from the spot already left: refused, and
+        // the same small step sent again. Western border of the Twisted Wood (587), r29c45: 5 s a pass.
+        const on = stepped.target ?? via;
+        c.predictSelf({ x: on.x, y: on.y, col: Math.floor(on.x / KOD_FINENESS), row: Math.floor(on.y / KOD_FINENESS) });
         last = via;
       }
       // Re-aim from where the body ACTUALLY ended up, not from where it was sent: a leg that
       // clipped short leaves the next one starting somewhere else, and aiming from the intended
       // point is how a walk drifts off a proof it still believes in.
-      if (last) aim = this.aimInto(c.self ?? last, row, col);
+      // On the via point itself the next leg is the one `threadInto` proved, so its aim stands.
+      if (last && (c.self?.x !== last.x || c.self?.y !== last.y)) aim = this.aimInto(c.self ?? last, row, col);
     }
     // SLIDING STAYS ON FOR A FALL TOO. The flag that matters is `fall`, which is what lets
     // a body leave a ledge at all; `slide` only decides whether an endpoint the trace
@@ -3341,10 +3349,24 @@ export function sessionWalkPrototype(deps) {
           // A clipped body move is already a known, packet-bound point. Pour
           // around it now, before the read that used to consume the life window.
           const aim=ran.body_detour_target;
-          const fine=await this.walkFine(aim.x,aim.y,{maxSteps:Math.min(24,Math.max(0,maxSteps-pivotLegs)),
+          const avoid=new Set([...(avoidSquares??[]),...(this.hazardSquares?.()??[])]);
+          let fine=await this.walkFine(aim.x,aim.y,{maxSteps:Math.min(24,Math.max(0,maxSteps-pivotLegs)),
             exactArrival:true,arriveWithin:2,bodyDetour:true,movementGeneration,controlToken,
-            avoidSquares:new Set([...(avoidSquares??[]),...(this.hazardSquares?.()??[])])});
+            avoidSquares:avoid});
           pivotLegs+=fine.steps??0;
+          // THE BODY STANDS ON THE POINT: ask for the square, as the step walker below does. Without this
+          // the walk ended here on every order, no packet sent, and a follower stood 19 s beside an orc in
+          // the 587 passage (r29c45) that a journey then went round in one.
+          if(!fine.arrived&&!fine.cancelled&&!fine.left_room&&fine.reason==='object_blocked'
+              &&!this.movementWasCancelled(movementGeneration,controlToken)&&typeof this.enterBodyHeldSquare==='function'){
+            // The leg may end far behind the body: the next square of the plan is the one to get into.
+            const here=plan.steps.findIndex(q=>q.row===c.self?.row&&q.col===c.self?.col);
+            const into=plan.steps[here+1]??{row:Math.floor(aim.y/KOD_FINENESS),col:Math.floor(aim.x/KOD_FINENESS)};
+            const held=await this.enterBodyHeldSquare({row:into.row,col:into.col},
+              {avoidSquares:avoid,movementGeneration,controlToken,beforeMutation,maxSteps:Math.min(24,Math.max(0,maxSteps-pivotLegs))});
+            pivotLegs+=held?.steps??0;
+            if(held?.arrived||held?.cancelled||held?.left_room)fine=held;
+          }
           if(fine.cancelled || this.movementWasCancelled(movementGeneration,controlToken))
             return this.cancelledMovement({steps:pivotLegs});
           if(fine.left_room || isTerminalMovementReason(fine.reason))return {...fine,arrived:false,steps:pivotLegs};

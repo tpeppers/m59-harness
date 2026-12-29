@@ -366,6 +366,12 @@ through a nested shelter order.
   clear of the body, `Session.enterBodyHeldSquare` walks it and says `via: 'body_held_square'`, a
   cancelled walk sends nothing, and a square behind the pocket's walls stays `object_blocked`.
   walkTo's `aroundBlockedWaypoint` calls it when the fine walk to the stand point is object_blocked.
+- `m59-narrow-passage-stand-test.mjs` (7): **a walk does not stand still in a narrow passage.** Real
+  587 geometry, the squares r29c44..46 where followers stood up to 19 s with the order "coming". A
+  monster on the next stand point is walked round from the leg walker too (`enterBodyHeldSquare` for
+  the next square of the plan, after confirming a predicted position), nothing is sent through a
+  monster or past a full passage, and the step after a `threadInto` side step is judged from where
+  the side step put the body.
 
 - `m59-move-origin-test.mjs` (18): **who ordered a move and who cancelled it**, and the movement
   incident log (`docs/m59-boundary.md`, provenance; `docs/m59-routing.md`, the incident log). A
