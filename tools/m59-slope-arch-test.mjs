@@ -14,6 +14,7 @@ process.env.M59_RUNTIME_PROFILE = 'lab'; process.env.M59_EXIT_DEBUG = '0';
 const { Session } = await import('./m59-game.mjs');
 const { attachStepMasks } = await import('./m59-routes.mjs');
 const { sharedRoomGeometry } = await import('./m59-roo.mjs');
+const { OF, MOVEON } = await import('./m59-parse.mjs');
 const map = JSON.parse(readFileSync(fileURLToPath(new URL('../substrate/m59-map.json', import.meta.url)), 'utf8'));
 attachStepMasks(map);
 const geo = sharedRoomGeometry(map.rooms[2501]);
@@ -58,6 +59,29 @@ await test('a wall is answered at once, and an order that changes ends the wait'
   const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => later(() => { now += ms; f(...a); }, 10);
   try { assert.equal((await gone.s.queueValidatedMove(1108, 2656, { slide: false })).sent, false); } finally { globalThis.setTimeout = real; }
   assert.ok(now - began <= 200); assert.equal(gone.packets.length, 0);
+});
+const beast = (c, row, col) => c.room.objects.set(9, { id: 9, flags: OF.ATTACKABLE | MOVEON.NO, ...geo.standPointWire(row, col), row, col, nameRsc: 'troll' });
+await test('a body under attack does not wait: it is refused at once', async () => {
+  for (const attack of [b => { b.s.damagedAt = now - 1000; }, b => beast(b.c, 41, 20)]) {
+    const b = body(41, 18, 0); b.s.collisionVertical = high(); attack(b);
+    const began = now; await b.s.queueValidatedMove(1108, 2656, { slide: false });
+    assert.equal(now, began, 'no wait'); assert.ok(b.c.self.col >= 17 && !(b.c.self.x === 1108), 'and not through the arch');
+  }
+  const b = body(41, 18, 0); b.s.collisionVertical = high(); const began = now;
+  const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => later(() => { now += ms; if (now - began >= 300) beast(b.c, 41, 20); f(...a); }, 0);
+  try { await b.s.queueValidatedMove(1108, 2656, { slide: false }); } finally { globalThis.setTimeout = real; }
+  assert.ok(now - began >= 300 && now - began <= 500, `an attacker that comes near ends it: ${now - began} ms`);
+});
+await test('a fleeing body with another way takes it, without a pause', async () => {
+  // Hurt on the way down, and sent back up to the hall: the way that is open.
+  const b = body(41, 18, 200); b.s.collisionVertical = high(); b.s.damagedAt = now; beast(b.c, 39, 19);
+  const began = now, out = await b.s.walkTo(36, 36, { maxSteps: 100 });
+  assert.equal(out.arrived, true, JSON.stringify(out).slice(0, 200)); assert.ok(now - began <= b.packets.length * 200 + 1500, `${now - began} ms for ${b.packets.length} packets`);
+});
+await test('a fleeing body whose only way is the arch still gets out', async () => {
+  const b = body(35, 43, 300); let asked = 0, out; const began = now;
+  do { b.s.damagedAt = now; out = await b.s.walkTo(1, 31, { maxSteps: 900 }); asked++; now += 500; } while (!out.arrived && asked < 12);
+  assert.equal(out.arrived, true, JSON.stringify(out).slice(0, 200)); console.log(`         ${asked} order(s), ${(now - began) / 1000} s, ${b.packets.length} packets`);
 });
 rmSync(scratch, { recursive: true, force: true });
 console.log(`${n} passed, 0 failed`);

@@ -28,7 +28,7 @@
 
 import { readFileSync } from 'node:fs';
 import { KOD_FINENESS } from './m59-client.mjs';
-import { OF, blocksMovement } from './m59-parse.mjs';
+import { OF, blocksMovement, flaggedAggressor } from './m59-parse.mjs';
 import { isTerminalMovementReason } from './m59-movement.mjs';
 // `physics as fallPhysics` — the ALIAS matters: m59-falljump.mjs exports it as `physics`,
 // and the name the method bodies use is the alias m59-game.mjs gave it.
@@ -313,6 +313,12 @@ export function sessionWalkPrototype(deps) {
    * against the height of that moment. 'stale' when the order or the body changed. A wall that refuses a landed body too is answered at once.
    */
   async waitForHeight(x,y,{slide=true,roomId}={}) {
+    // NEVER BESIDE AN ATTACKER. Hit in the last 5 s, or a monster within 3 squares: the step is refused as it
+    // always was, at once, and the walker looks for another way. One that comes near ends a wait begun in peace.
+    const pressed=()=>Date.now()-(this.damagedAt??0)<5000||[...(this.client?.room?.objects?.values?.()??[])].some(o=>
+      o.id!==this.client.selfId&&((o.flags&OF.PLAYER)?flaggedAggressor(o.flags):o.flags&OF.ATTACKABLE)
+      &&Math.max(Math.abs(o.x-this.client.self?.x),Math.abs(o.y-this.client.self?.y))<=3*KOD_FINENESS);
+    if(pressed())return false;
     const c=this.client,generation=this.movementGeneration,from=c?.self&&{x:c.self.x,y:c.self.y};
     const asked=landed=>{const v=this.validateFineTarget(x,y,{slide,landed});return !!v?.available&&v.moved&&!v.blocked&&!v.slid;};
     if(!from||!verticalMotionRange(this.collisionVertical,roomId)||!asked(true))return false;
@@ -323,6 +329,7 @@ export function sessionWalkPrototype(deps) {
       await new Promise(resolve=>setTimeout(resolve,Math.max(1,Math.min(100,until-Date.now()))));
       if(this.client!==c||c.room?.id!==roomId||this.movementGeneration!==generation
         ||c.self?.x!==from.x||c.self?.y!==from.y)return 'stale';
+      if(pressed())return false;
     }
   }
 

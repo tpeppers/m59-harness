@@ -3273,6 +3273,7 @@ Three faults in it (`m59-vertical-motion.mjs`):
   Now a flight keeps its one window, and the ground walked since is aged beside it.
 - **"Not yet" was taken for "no".** The walker crossed the way off. `waitForHeight`, at the one place moves
   are sent, waits (5 s at most) when a landed body could make the step, then proves it again as before.
+  Not under attack: hit in the last 5 s, or with a monster within 3 squares, nobody waits.
 
 Nothing is assumed that the client would not do: `m59-vertical-motion-test.mjs` runs the client's own fall
 over random ground and the bound is never under it. A body that may be too high is still refused.
