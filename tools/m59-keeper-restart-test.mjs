@@ -16,7 +16,7 @@ import {
   DEFAULT_KEEPER_RSS_MB, DEFAULT_MARGIN_MB, carriedTravel, stillTheSameWalk,
 } from './m59-keeper-restart.mjs';
 import { rtsJobReport } from './m59-rts-safety.mjs';
-import { brokerLacksHandoff, describeRestartRow, describeRestartTotal } from './m59-war-restart.mjs';
+import { brokerLacksHandoff, describeRestartRow, describeRestartTotal, refuseUnknownFlags } from './m59-war-restart.mjs';
 
 const TOOLS = dirname(fileURLToPath(import.meta.url));
 const src = f => readFileSync(join(TOOLS, f), 'utf8');
@@ -262,6 +262,20 @@ ok(!brokerLacksHandoff(Error('fetch failed')), 'an unreachable broker is a failu
   const service = src('m59-service.mjs');
   ok(/skipPiloted: has\('--skip-piloted'\)/.test(service) && /arg\('--defer-max-minutes'\)/.test(service),
      'restart-keepers takes --skip-piloted and --defer-max-minutes');
+}
+
+// ---- a flag the war restart does not know stops it before anything is contacted
+{
+  eq(refuseUnknownFlags(['--fleet', 'prod', '--agents', 't1,t8', '--skip-piloted', '--defer-max-minutes', '240',
+    '--concurrency', '4', '--timeout', '120', '--mode', 'logoff', '--wait-seconds', '9']), null, 'every documented flag is known');
+  eq(refuseUnknownFlags(['--fleet=prod']), null, '--fleet=prod is the fleet flag too');
+  const why = refuseUnknownFlags(['--fleet', 'lab', '--url', 'http://127.0.0.1:8977']);
+  ok(/unknown option --url/.test(why) && /nothing was restarted/.test(why) && /M59_CONTROL_URL/.test(why),
+     '--url is refused, and the refusal says what does choose the broker');
+  ok(/unknown option --agent\b/.test(refuseUnknownFlags(['--agent', 't1'])), 'a typo that would mean EVERY keeper is refused');
+  const cli = src('m59-war-restart.mjs').split('process.argv[1]').at(-1);
+  ok(cli.indexOf('refuseUnknownFlags(argv)') > 0 && cli.indexOf('refuseUnknownFlags(argv)') < cli.indexOf('await restartKeepers('),
+     'the command line asks before it restarts');
 }
 
 console.log(`m59-keeper-restart-test: ${n} assertions passed`);

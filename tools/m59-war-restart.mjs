@@ -43,6 +43,17 @@ import { callerHeaders } from './m59-caller.mjs';
 const argv = process.argv.slice(2);
 const opt = k => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : null; };
 
+// A FLAG THIS TOOL DOES NOT KNOW IS REFUSED, NOT IGNORED. `--url <lab broker>` was accepted in silence and the run went
+// to the live broker on 8901 (2026-12-29, caught before the call). null = every flag is known; otherwise why not.
+const KNOWN_FLAGS = new Set(['fleet', 'agents', 'concurrency', 'timeout', 'mode', 'wait-seconds', 'skip-piloted', 'defer-max-minutes']);
+export function refuseUnknownFlags(args) {
+  const bad = args.filter(a => a.startsWith('--') && a.length > 2)
+    .filter(a => !KNOWN_FLAGS.has(a.slice(2)) && !a.startsWith('--fleet='));
+  if (!bad.length) return null;
+  return `m59-war-restart: unknown option ${bad.join(', ')} -- nothing was restarted. Known: ${[...KNOWN_FLAGS].map(f => `--${f}`).join(' ')}.` +
+    (bad.some(a => /^--(url|control-url|port)\b/.test(a)) ? ' The broker is chosen by M59_CONTROL_URL, never by a flag.' : '');
+}
+
 export async function warRestart({ agents = null, concurrency = 1, timeoutS = 90, fleet = fleetName(),
   url = resolveControlUrl().url, fleetState = null, skipPiloted = false, deferMaxMinutes = null } = {}) {
   if (!url) throw Error(resolveControlUrl().why ?? 'war_restart: control URL required');
@@ -150,6 +161,8 @@ export async function restartKeepers({ agents = null, concurrency = null, timeou
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    const refusal = refuseUnknownFlags(argv);
+    if (refusal) throw Error(refusal);
     const r = await restartKeepers({ agents: opt('agents')?.split(',').map(s => s.trim()).filter(Boolean) ?? null,
       concurrency: opt('concurrency') != null ? Number(opt('concurrency')) : null,
       timeoutS: Number(opt('timeout') ?? 90), mode: opt('mode'), waitS: Number(opt('wait-seconds') ?? 150),
