@@ -38,7 +38,7 @@ export const ORDER_KINDS = Object.freeze([
  * What clients are told this harness can do (`order_kinds`). A kind stands here once it was seen to work on a real server,
  * not when it is only accepted. M59_ALLY_ALL_KINDS=1 lists the rest too, for labs and for clients being built.
  */
-const PROVEN = new Set([]);
+const PROVEN = new Set(['retreat', 'stance', 'say']);
 export const LISTED_KINDS = Object.freeze(ORDER_KINDS.filter(k => process.env.M59_ALLY_ALL_KINDS === '1' || !MORE_KINDS.includes(k) || PROVEN.has(k)));
 export const LIVE_STATES = Object.freeze(['queued', 'accepted', 'doing', 'stuck']);
 export const MAX_QUEUE = 8;
