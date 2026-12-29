@@ -384,7 +384,9 @@ test('what the harness says is put into a sentence, and Meridian\'s own words ar
     ['', 'it could not be done'], ['You are too tired to cast blink!', 'You are too tired to cast blink!'], ['the mace is too heavy', 'the mace is too heavy']]) assert.equal(plain(raw), said, raw);
   assert.match(castRefusal("Hey!  You almost hit Kermit!  Good thing your safety was on!"), /^their safety stopped it: Hey! You almost/);
   assert.equal(castRefusal("You don't have the reagents to cast ~Ibless~I!"), "You don't have the reagents to cast bless!"); assert.equal(castRefusal('Your eyes pulse briefly.'), null);
-  for (const s of ['This spell risks turning you into an outlaw. You are not yet ready for conflict against other players.', 'You are not allowed to attack other players in this world.', "You can't make an antisocial cast; you don't want to attack innocents."]) assert.equal(castRefusal(s), s);
+  for (const s of ['This spell risks turning you into an outlaw. You are not yet ready for conflict against other players.', 'You are not allowed to attack other players in this world.', "You can't make an antisocial cast; you don't want to attack innocents.",
+    'You are not yet experienced enough to fight other players.', 'Your guardian angel tells you, "You are not ready to cast offensive spells on other players."', 'Your guardian angel tells you, "Stranger has attacked someone else too recently. Do not interfere."',
+    "The incantation is on the tip of your tongue, but you can't get it off!", 'Your hands are too full to cast spells that would affect others.', 'An unseen force rips the words of the spell from your throat before you can fully utter them.']) assert.equal(castRefusal(s), s);
   assert.match(plain('no route from 27 to 101 in the graph; an illusion wall closes room 27'), /^an illusion closes/); assert.equal(plain('no route from 27 to 101 in the graph'), 'there is no way there on foot');
   assert.equal(attackRefusal("You can't attack the ~Ipoor~I cow!"), "You can't attack the poor cow!"); assert.equal(attackRefusal('You hit the rat.'), null);
 });
