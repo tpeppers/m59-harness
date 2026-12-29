@@ -368,6 +368,11 @@ through a nested shelter order.
   clear of the body, `Session.enterBodyHeldSquare` walks it and says `via: 'body_held_square'`, a
   cancelled walk sends nothing, and a square behind the pocket's walls stays `object_blocked`.
   walkTo's `aroundBlockedWaypoint` calls it when the fine walk to the stand point is object_blocked.
+- `m59-long-leg-detour-test.mjs` (4): **a long leg around a body is walked to its end.** Real 150
+  geometry and the points recorded live on 2026-12-29. The detour's 24 fine steps end 4 squares short
+  of a bend 27 squares off; `walkTo` plans on from there instead of giving the walk up. A `walkFine`
+  that is at the same place with the same stride a third time, no body on its line, ends as "ran out
+  of steps" (it sent 390 packets in 6.5 minutes against the wall in front of the door r31c69).
 - `m59-narrow-passage-stand-test.mjs` (7): **a walk does not stand still in a narrow passage.** Real
   587 geometry, the squares r29c44..46 where followers stood up to 19 s with the order "coming". A
   monster on the next stand point is walked round from the leg walker too (`enterBodyHeldSquare` for

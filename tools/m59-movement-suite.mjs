@@ -275,6 +275,8 @@ const SUITES = [
    'a monster standing on the next square\'s stand point is walked round into that square, not re-aimed at for ever (Rowlf, Ukgoth r19c35)'],
   ['m59-narrow-passage-stand-test.mjs',
    'a walk into a narrow passage goes round a monster on the next stand point, and a step after a side step starts from where the body is (587 r29c44..46)'],
+  ['m59-long-leg-detour-test.mjs',
+   'a detour round a body on a leg longer than its 24 steps is walked on, and a fine walk that circles at a wall stops (King\'s Road 150, live 2026-12-29)'],
   ['m59-track-midroom-test.mjs',
    'a journey that starts inside a room rides the track out by the same door, not the bare plan (Kardde\'s Canyon 49 -> 45)'],
   ['m59-edge-confinement-test.mjs',

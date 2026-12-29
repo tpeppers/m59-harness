@@ -2094,6 +2094,7 @@ export function sessionWalkPrototype(deps) {
     const BODY_BLOCK_STREAK = 3;
     let bodyStreak = 0, bodyStart = null, baseReason = null, baseBlockedId = null;
     let bodyDetours = 0;
+    const circled = new Map();
 
     walkSteps: for (let i = 0; i < maxSteps; i++) {
       const castWait=await waitForCast();if(castWait)return {...castWait,steps:i,log};
@@ -2412,6 +2413,15 @@ export function sessionWalkPrototype(deps) {
           if (off !== 0) log.push({ step: i, slid: Number(off.toFixed(2)), to: r.position });
           break;
         }
+      }
+      // GOING ROUND IN A CIRCLE. Each step gains on the step before it, so nothing above notices a walk that
+      // rocks along a wall with its goal behind it: King's Road (150), 390 packets in 6.5 minutes over the
+      // same twenty points. The same place with the same stride and no body on the line leads to the same
+      // next step, so the third time there the rest of the budget is only more of it.
+      if (progressed && baseReason !== 'object_blocked' && c.self) {
+        const key = `${c.self.x},${c.self.y},${stride}`, times = (circled.get(key) ?? 0) + 1;
+        circled.set(key, times);
+        if (times >= 3) { log.push({ step: i, circled: key }); break; }
       }
 
       if (!progressed) {
@@ -3350,6 +3360,7 @@ export function sessionWalkPrototype(deps) {
           // around it now, before the read that used to consume the life window.
           const aim=ran.body_detour_target;
           const avoid=new Set([...(avoidSquares??[]),...(this.hazardSquares?.()??[])]);
+          const toAim=()=>c.self?Math.hypot(c.self.x-aim.x,c.self.y-aim.y):Infinity,wasOff=toAim();
           let fine=await this.walkFine(aim.x,aim.y,{maxSteps:Math.min(24,Math.max(0,maxSteps-pivotLegs)),
             exactArrival:true,arriveWithin:2,bodyDetour:true,movementGeneration,controlToken,
             avoidSquares:avoid});
@@ -3370,7 +3381,12 @@ export function sessionWalkPrototype(deps) {
           if(fine.cancelled || this.movementWasCancelled(movementGeneration,controlToken))
             return this.cancelledMovement({steps:pivotLegs});
           if(fine.left_room || isTerminalMovementReason(fine.reason))return {...fine,arrived:false,steps:pivotLegs};
-          if(!fine.arrived) {
+          // PAST THE BODY AND OUT OF STEPS IS NOT A FAILED DETOUR. A proved leg can be longer than 24 steps:
+          // in 150 it ended 4 squares short of its bend, the walk was given up, and leaveVia then felt its way
+          // straight at the door behind the wall for 6.5 minutes. Plan on from here instead.
+          const onward=!fine.arrived&&fine.reason==='ran out of steps'&&wasOff-toAim()>=KOD_FINENESS
+            &&replan(c.self.row,c.self.col).found;
+          if(!fine.arrived&&!onward) {
             const why=fine.reason??'optimized body detour did not reach its waypoint';
             if(await this.shelterPolicy?.onFallback?.({movementGeneration,controlToken,why}))
               return this.cancelledMovement({steps:pivotLegs});
