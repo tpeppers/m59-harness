@@ -44,6 +44,12 @@ function stage() {
   const see = () => provider.entries(ctx), go = async () => { await see(); const r = await provider.run('seat.take', { who: 't2' }, ctx); await provider.people.get(77).opening; return r; };
   return { s, ctx, client, provider, see, go, said: () => (desk.notices ?? []).map(n => n.text).join(' | '), pass: ms => { t += ms; }, seat: () => provider.people.get(77).seat };
 }
+test('switched off: no row, and loading the code leaves nothing running', () => {
+  const at = f => JSON.stringify(new URL(f, import.meta.url).href), out = execFileSync(process.execPath, ['--input-type=module', '-e', `const n = () => process.getActiveResourcesInfo().filter(r => /Timeout|Immediate|TCP|Pipe.*Server|Process/.test(r)).length; await import(${at('./m59-ally-desk.mjs')}); const was = n();
+    await import(${at('./m59-seat-door.mjs')}); const { provider } = await import(${at('./plans/seat.mjs')}); const ctx = { fleet: 'nobody', substrate: ${JSON.stringify(join(box, 'substrate'))}, dir: '.', desk: {}, agents: [], client: { pid: 1, agent: 't1' } };
+    const rows = await provider.entries(ctx); console.log(JSON.stringify([rows, n() - was]));`], { encoding: 'utf8', windowsHide: true });
+  assert.equal(out.trim(), '[[],0]');
+});
 test('no rows while the door is off; one while it is on', async () => { const x = stage(); x.s.on = false; assert.deepEqual(await x.see(), []); x.s.on = true; const rows = await x.see(); assert.deepEqual(rows.map(r => r.id), ['seat.take']); assert.deepEqual(rows[0].args[0].options.map(o => o.value), ['t2']); });
 test('in, and back by the row; the window closes and the lease went to the door only', async () => {
   const x = stage(); assert.equal((await x.go()).ok, true); assert.ok(x.seat(), x.said()); assert.equal(x.s.windows[0].given.ticket, TICKET); assert.equal(x.s.windows[0].env.M59_SEAT, '1', 'the client knows it is a second body'); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_fixture_token_0001' }]); assert.ok(!x.said().includes(TICKET));

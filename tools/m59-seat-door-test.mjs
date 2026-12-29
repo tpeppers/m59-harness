@@ -103,7 +103,11 @@ if (!process.argv.includes('--rules')) {
     reader = new BrokerReader({ brokerUrl: `http://127.0.0.1:${rig.port}`, expectedFleet: rig.fleet, ordersEnabled: true, controlServer: { host: '127.0.0.1', port: rig.game.port }, allowedAgents: rig.agents, controlToken: TOKEN });
     gateway = createGatewayServer({ reader, map: rig.map }); await new Promise(r => gateway.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${gateway.address().port}`;
     await until(() => rig.agents.every(a => rig.game.people[a].session), 60_000, 'the bots'); assert.equal((await get('/v1/link')).seats, false);
-    const r = await post('/v1/seat/lend', await lead('t1')); assert.deepEqual([r.status, r.body.code], [409, 'off']); await doorOn();
+    const r = await post('/v1/seat/lend', await lead('t1')); assert.deepEqual([r.status, r.body.code], [409, 'off']);
+    // Switched off, as the live fleet is: nothing of it runs, nothing of it is on disk, and every request is told so.
+    for (const what of ['state', 'return']) { const v = await post(`/v1/seat/${what}`, { seat_id: 'x' }); assert.deepEqual([v.status, v.body.code], [409, 'off']); }
+    assert.equal(existsSync(seatFile(rig.fleet, rig.tree)), false); assert.ok(!processes().some(p => /m59-seat-door\.mjs/.test(p.CommandLine ?? '') && p.CommandLine.includes(rig.tmp)));
+    assert.doesNotMatch(readFileSync(rig.file('broker.log'), 'utf8'), /seat door/i); await doorOn();
   });
   test('the gateway: its key, no web page, no bot one does not lead', async () => {
     const l = await lead('t2'); assert.equal((await post('/v1/seat/lend', l, { authorization: 'Bearer wrong' })).status, 401); assert.equal((await post('/v1/seat/lend', l, { origin: 'http://evil.example' })).status, 403);
