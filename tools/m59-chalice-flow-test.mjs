@@ -385,6 +385,15 @@ try {
     kermit.townTrip = null;
     const before = Object.fromEntries(Object.keys(cargo).map(k =>
       [k, loialP.client.inventory.filter(x => world.nameOf(x) === k).reduce((a, x) => a + x.amount, 0)]));
+    // A person leads the carrier for longer than the cargo keeps, and then lets go.
+    const age = Date.now() - kermit._holderCargo.at, tries = kermit._holderCargo.tries, stood = kermitP.room;
+    kermit.commanderLeads = () => true;
+    let waited = 0; for (let i = 0; i < 12; i++) if (await kermit.chaliceDeliverCargo() === false) waited++;
+    ok(waited === 12, 'while a person leads, the delivery waits');
+    ok(kermit._holderCargo?.tries === tries && kermitP.room === stood, 'the cargo is kept, nothing is counted against it, and the carrier stays');
+    if (kermit._holderCargo) { kermit._holderCargo.ledSince = Date.now() - 2 * 3600_000; kermit._holderCargo.at -= 2 * 3600_000; }
+    kermit.commanderLeads = () => false;
+    await kermit.chaliceDeliverCargo(); ok(!kermit._holderCargo || Date.now() - kermit._holderCargo.at < age + 60_000, 'nor did it grow old meanwhile');
     await runUntil(() => !kermit._holderCargo, [async () => { await kermit.chaliceDeliverCargo(); }], { limit: 20 });
     ok(!kermit._holderCargo, 'the restock was delivered');
     ok(Object.keys(cargo).every(k => loialP.client.inventory.filter(x => world.nameOf(x) === k)

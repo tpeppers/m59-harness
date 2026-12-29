@@ -909,6 +909,9 @@ export class ChalicePart {
   async chaliceDeliverCargo() {
     const cfg = this.chaliceCfg, cargo = this._holderCargo;
     if (!cfg || !cargo || this.townTrip) return false;
+    // A PERSON LEADS THIS BOT: the delivery waits and is picked up again. That time is neither a try nor its age.
+    if (this.commanderLeads?.()) { cargo.ledSince ??= Date.now(); return false; }
+    if (cargo.ledSince) { cargo.at += Date.now() - cargo.ledSince; cargo.ledSince = null; }
     const store = this.chaliceStore();
     const give = Object.fromEntries(Object.entries(cargo.items)
       .map(([k, n]) => [k, Math.min(n, this.reagentOnHand(k))]).filter(([, n]) => n > 0));
