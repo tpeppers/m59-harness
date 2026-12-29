@@ -204,8 +204,17 @@ export const errandOrders = {
     if (r?.error) throw new Error(r.error);
     for (const x of list(r?.sold)) { const had = run.sold.find(y => y.name === x.name); if (had) had.amount += x.amount; else run.sold.push({ name: x.name, amount: x.amount }); }
     run.got += Number(r?.total_received) || 0;
-    if (!r?.more) return true;
-    stop.skip = list(r.resume?.skip_names);
+    // What this counter would not take is offered at the next one that deals in it. With none left it is said, never silent.
+    const no = (stop.no ??= new Set()); for (const x of list(r?.refused)) no.add(String(x).replace(/ \(\d+ < \d+\)$/, ''));
+    if (r?.more) { stop.skip = list(r.resume?.skip_names); return; }
+    if (!list(r?.sold).length && !no.size && !run.sold.length) for (const n of place.takes ?? []) no.add(n);
+    const been = (run.been ??= new Set()).add(`${place.room}\0${place.merchant}`);
+    for (const name of no) {
+      const other = run.stops.slice(1).some(x => x.what === 'sell' && x.at[0].takes?.includes(name)) || been.size >= MAX_STOPS ? null
+        : this.io.market.buyers([name], s.room).find(x => !been.has(`${x.room}\0${x.merchant}`));
+      if (other) run.stops.splice(1, 0, { what: 'sell', at: [other], skip: [] }); else run.notes.push(`${place.merchant} would not take ${name}`);
+    }
+    return true;
   },
   async counter_bank(b, rec, s, world, stop, place) {
     this.set(rec, 'doing', `paying in with ${place.merchant}`);

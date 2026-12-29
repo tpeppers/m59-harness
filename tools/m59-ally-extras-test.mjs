@@ -312,6 +312,14 @@ test('errand: buys, pays the rest in, comes back; too little money is said befor
   w.give(['a'], { kind: 'errand', what: 'bank', leader: 'Anna' }); assert.match((await w.end('a', 120)).join(), /done,paid in 100/); assert.ok(apart(w.bots.a, w.anna) <= 3);
   w.noWay = true; w.bots.a.purse = 900; w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 1 }); assert.match((await w.end('a', 120)).join(), /failed,.*not allowed to go there \(Shop\)/);
 });
+test('errand: what a counter will not take is offered at the next one; with none left it is said which and where', async () => {
+  const w = setup({ pack: { mace: 1 } }), call = w.orders.io.call, asked = []; let two = true;
+  w.thing(81, 'Quintor', 5, 8, { room: BANK, can: ['buy'] });
+  w.orders.io.market.buyers = names => names.includes('mace') ? [{ merchant: 'Frisconar', cls: 'x', room: SHOP, room_name: 'Shop', hops: 1, takes: ['mace'] }, ...(two ? [{ merchant: 'Quintor', cls: 'y', room: BANK, room_name: 'Bank', hops: 2, takes: ['mace'] }] : [])] : [];
+  w.orders.io.call = async (tool, a) => { if (a.do !== 'sell') return call(tool, a); asked.push(a.merchant); return a.merchant === 81 ? call(tool, a) : { sold: [], refused: ['mace'], total_received: 0, more: false, resume: { skip_names: ['mace'] } }; };
+  w.give(['a'], { kind: 'errand', what: 'sell' }); assert.deepEqual(await w.end('a', 200), ['done', 'sold 1 mace for 40']); assert.deepEqual(asked, [70, 81]);
+  two = false; w.bots.a.pack.mace = 1; w.give(['a'], { kind: 'errand', what: 'sell' }); assert.deepEqual(await w.end('a', 200), ['failed', 'Frisconar would not take mace']);
+});
 test('errand: a body that is still ending its walk at the counter is asked again, not given up', async () => {
   const w = setup({ pack: { mace: 1 } }), call = w.orders.io.call; let busy = 3;
   w.orders.io.call = async (tool, a) => { if (a.do === 'sell' && busy-- > 0) throw new Error('busy: tactical travel to room 7'); return call(tool, a); };
