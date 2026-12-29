@@ -71,6 +71,7 @@ P <room resource> <room security> <col> <row> <facing|->       facing: 0-359, 0 
 
 ```
 OK <kinds for bots, comma> <kinds for people, comma>           always one: the orders this harness knows
+AT <room number|->                                             always one: the room you stand in
 BY <agent> <stance|-> <shape|-> <place|-> <purse|-> <room|-> <col|-> <row|-> <object id|-> <name%|->
                                                                one after each BX row
 BQ <agent> <n> <kind> <title%> <room|-> <col|-> <row|-> <object id|-> <name%|->
@@ -81,11 +82,13 @@ TK <id%> <agent> <at> <from%> <text%>                          what a bot said t
 
 - `OK` is the contract's `order_kinds`, the kinds the harness itself uses. A kind that is not in the list: do not offer it, for bots by
   the first list and for people by the second. "Heal me" in the menu is `cast` underneath, "safety on" and "safety off" are `safety`.
+- `AT` is the number that `room` in `BY`, `BQ` and `V` is to be compared with. `-` when the harness cannot tell, and never a guess: Hazar and Raza
+  share their room files, so there it is `-` until the broker itself says which of the two you are in.
 - `BY`: `stance` is `passive`, `defensive` or `aggressive`; `-` for a person and for a bot nobody leads. `shape` is `line`,
   `column` or `wedge`, and `place` its number in the formation, from 1. `purse` is in shillings.
 - **The last five fields of `BY` and `BQ` say where an order goes, for a marker.** With an object id: that creature, person or
   item, called `name`. Without one: the square `col`,`row` of `room`, or only a room when the square is `-`. All five `-`: nothing to mark.
-  The current order's kind and state are in `BX`. Draw a mark only when `room` is `-` or the player's room; ids change on a save, so take them new from every file.
+  The current order's kind and state are in `BX`. Draw a mark only when `room` is `-` or the number in `AT`; ids change on a save, so take them new from every file.
 - `V`: `kind` is `hurt`, `dead`, `lost` or `stuck`. The same `id` stays in the file while it is one of the last 20: show each id once.
   After the client starts, show only those whose `at` is later than the start. An alert is not told a second time in an `S` row.
   `B`'s alert field goes on saying how it is now.
