@@ -315,6 +315,11 @@ test('a bot a person plays, or has just given back, does not call for help', () 
   const stuck = (now, people = []) => allyRoster(world, orders, { now, people: new Set(people) })[0].alerts.some(x => x.kind === 'stuck');
   assert.equal(stuck(1_000_000), true); assert.equal(stuck(1_010_000, ['a']), false); assert.equal(stuck(1_015_000), false); assert.equal(stuck(1_041_000), true);
 });
+test('a bot whose keeper is being replaced does not call for help', () => {
+  const world = { agents: ['a'], looks: { a: { room: { num: 1, name: 'Tos' }, you: { object_id: 1, col: 2, row: 2 }, vitals: {} } }, fleet: { fleet: [{ agent: 'a', stalled: 'keeper stopped (mode goap)' }] }, control: {} };
+  assert.deepEqual([[], ['a']].map(coming => allyRoster({ ...world, coming })[0].alerts.map(x => x.kind)), [['stuck'], []]);
+  world.fleet.fleet[0].stalled = 'not in game'; assert.deepEqual(allyRoster(world)[0].alerts, [], 'that is lost, or on its way');
+});
 test('formation without a direction: the way the leader walked, north when nobody saw him walk', async () => {
   const w = setup(); w.bot('b', 11, 11); w.give(['a'], { kind: 'follow', leader: 'Anna' }); await w.run(2); for (let i = 0; i < 6; i++) { w.anna.col++; await w.run(1); } assert.equal(w.orders.facingOf('anna'), 0); assert.equal(w.orders.facingOf('Bob'), 90);
   w.give(['a', 'b'], { kind: 'formation', leader: 'Anna', shape: 'column', col: 30, row: 20 }); await w.run(40); assert.deepEqual(['a', 'b'].map(a => [w.bots[a].col, w.bots[a].row]), [[30, 20], [28, 20]]); assert.equal(w.bots.a.facing, 0);
@@ -414,6 +419,16 @@ test('alerts: a bot whose own process went quiet is lost within three seconds, t
   for (let t = 1000; t <= 5000; t += 500) w.note([row], t, { t4: t - 100 }); assert.deepEqual(w.list(), []);
   for (let t = 5500; t <= 9000; t += 500) w.note([row], t, { t4: 4900 }); assert.deepEqual(w.list().map(e => [e.kind, e.at]), [['lost', 7000]]);
   w.note([row], 9500, { t4: 9400 }); w.note([row], 40_000, { t4: 9400 }); assert.equal(w.list().length, 1, 'nobody looked for half a minute: that is not silence');
+});
+test('alerts: one on the way back is not lost: a keeper replaced, a seat that ended, a new broker; one that never comes is', () => {
+  const row = { agent: 't4', character: 'Bot t4', driver: 'bot', room: { num: 101, name: 'Tos' }, health: { value: 90, max: 100 }, alerts: [] }, gone = { ...row, driver: 'offline', room: null, health: null, alerts: [{ kind: 'lost', text: 'no contact' }] };
+  const feed = (w, r, from, to, contact, more) => { for (let t = from; t <= to; t += 500) w.note([r], t, { t4: contact === 'now' ? t : contact }, more); return w.list().length; };
+  let w = createAlerts(); feed(w, row, 1000, 5000, 'now');
+  assert.equal(feed(w, row, 5500, 15_000, 5000, { coming: ['t4'] }) + feed(w, gone, 15_500, 40_000, 5000, { coming: ['t4'] }) + feed(w, row, 40_500, 41_500, 5000), 0, 'its old silence is not counted when it is back');
+  assert.equal(feed(w, row, 42_000, 50_000, 'now'), 0); assert.equal(feed(w, row, 50_500, 53_000, 50_000), 1, 'and the next drop is told as ever');
+  w = createAlerts(); feed(w, row, 1000, 5000, 'now'); assert.equal(feed(w, gone, 5500, 90_000, 5000, { coming: ['t4'] }), 0); assert.equal(feed(w, gone, 90_500, 100_000, 5000, { coming: ['t4'] }), 1, 'not for ever');
+  w = createAlerts(); feed(w, row, 1000, 5000, 'now', { broker: 1 }); assert.equal(feed(w, gone, 5500, 25_000, null, { broker: 2 }), 0); feed(w, row, 25_500, 27_000, 'now', { broker: 2 });
+  assert.equal(feed(w, gone, 27_500, 30_000, 27_000, { broker: 2 }), 1, 'found, and then lost');
 });
 test('talk: which words are orders, and whom they are for', () => {
   for (const [said, kind] of [['Follow me!', 'follow'], ['please follow me', 'follow'], ['stop', 'stand_down'], ['As you were.', 'stand_down'], ['hold here', 'hold'], ['attack my target', 'attack'], ['heal me please', 'heal'], ['rest', 'rest'], ['Retreat!!', 'retreat'],

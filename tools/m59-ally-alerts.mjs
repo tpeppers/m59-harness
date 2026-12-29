@@ -6,37 +6,45 @@
 //   hurt   below 30 % health; again only after it was above 50 %
 //   dead   health at nothing, or found in the Underworld; again only after it lived somewhere else
 //   lost   was seen, and is not seen for a second; again only after it was seen again
+//          Not while the harness says it is coming back: its keeper is being replaced, or a person has just let go of it.
 //   stuck  an order says it is stuck, or the harness says somebody must look; again after 20 s without
 //
 // The first look at anybody raises nothing but `hurt`: a gateway that starts while a bot is offline has not seen it lost.
 export const HURT_BELOW = 0.30, HURT_OVER = 0.50, UNDERWORLD = 1;
 const KEEP = 20, LOST_AFTER_MS = 1_000, UNSTUCK_MS = 20_000, SILENT_MS = 2_000;
+// How long somebody on the way back is waited for: a stop, the 45 s rejoin sweep and a login. After that it is lost all the same.
+const COMING_MS = 90_000;
 
 export function createAlerts({ keep = KEEP } = {}) {
-  const known = new Map(), events = []; let last = null;
+  const known = new Map(), events = []; let last = null, from = null;
   const raise = (row, kind, at, text, room = row.room) => {
     events.push({ id: `${row.agent}-${kind}-${at}`, agent: row.agent, kind, at,
       room: room ? { num: room.num ?? null, name: room.name ?? null } : null, text });
     if (events.length > keep) events.splice(0, events.length - keep);
   };
   return {
-    /** `contact`: { agent: when its own process last answered }, asked anew on every read (the broker's contact_at). */
-    note(rows, now = Date.now(), contact = null) {
+    /** `contact`: { agent: when its own process last answered }, asked anew on every read (the broker's contact_at).
+     *  `coming`: who is on the way back, by the broker. `broker`: its pid; a new one has to find its bots first. */
+    note(rows, now = Date.now(), contact = null, { coming = null, broker = null } = {}) {
       const watched = last !== null && now - last < SILENT_MS; last = now;       // silence counts while somebody asks
+      if (broker && from && broker !== from) for (const k of known.values()) k.finding = true;
+      from = broker ?? from;
       for (const row of rows ?? []) {
-        const k = known.get(row.agent) ?? { seen: false, hurt: false, dead: false, stuck: null, lost: false, room: null };
+        const k = known.get(row.agent) ?? { seen: false, hurt: false, dead: false, stuck: null, lost: false, room: null, finding: false, waited: null, fresh: 0 };
         known.set(row.agent, k);
         const who = row.character ?? row.agent, where = r => r?.name ? ` in ${r.name}` : '';
         const has = kind => (row.alerts ?? []).find(a => a.kind === kind);
         // The roster keeps showing the last picture for many seconds after a connection died. The bot itself has gone quiet.
-        const at = contact?.[row.agent], silent = row.driver === 'bot' && watched && Number.isFinite(at) && now - at > SILENT_MS;
+        const back = !!coming?.includes(row.agent); if (back || row.driver === 'person') k.fresh = now;      // its silence counts from when it is back
+        const said = contact?.[row.agent], at = Number.isFinite(said) ? Math.max(said, k.fresh) : null, silent = row.driver === 'bot' && watched && Number.isFinite(at) && now - at > SILENT_MS;
         if (silent && k.seen && !k.lost) k.since ??= at;
         if (silent || row.driver === 'offline' || (row.driver !== 'person' && has('lost'))) {
+          if (!k.lost && (back || k.finding) && now - (k.waited ??= now) < COMING_MS) { k.since = null; continue; }
           k.since ??= now;
           if (k.seen && !k.lost && now - k.since >= LOST_AFTER_MS) { k.lost = true; raise(row, 'lost', now, `no contact with ${who}, last seen${where(k.room) || ' a moment ago'}`, k.room); }
           continue;
         }
-        k.since = null; k.lost = false; k.seen = true;
+        k.since = k.waited = null; k.lost = k.finding = false; k.seen = true;
         const h = row.health && row.health.max > 0 ? row.health.value / row.health.max : null;
         const dead = row.room?.num === UNDERWORLD || (h !== null && h <= 0);
         if (dead && !k.dead) { raise(row, 'dead', now, `${who} has died${row.room?.num === UNDERWORLD ? where(k.room) : where(row.room)}`, row.room?.num === UNDERWORLD ? k.room : row.room); k.dead = true; k.hurt = true; }

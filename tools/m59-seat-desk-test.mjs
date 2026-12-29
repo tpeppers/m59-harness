@@ -52,7 +52,7 @@ test('switched off: no row, and loading the code leaves nothing running', () => 
 });
 test('no rows while the door is off; one while it is on', async () => { const x = stage(); x.s.on = false; assert.deepEqual(await x.see(), []); x.s.on = true; const rows = await x.see(); assert.deepEqual(rows.map(r => r.id), ['seat.take']); assert.deepEqual(rows[0].args[0].options.map(o => o.value), ['t2']); });
 test('in, and back by the row; the window closes and the lease went to the door only', async () => {
-  const x = stage(); assert.equal((await x.go()).ok, true); assert.ok(x.seat(), x.said()); assert.equal(x.s.windows[0].given.ticket, TICKET); assert.equal(x.s.windows[0].env.M59_SEAT, '1', 'the client knows it is a second body'); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_fixture_token_0001' }]); assert.ok(!x.said().includes(TICKET));
+  const x = stage(); assert.deepEqual(await x.go(), { ok: true, message: 'Test Sable: a second window opens in a few seconds.' }); assert.ok(x.seat(), x.said()); assert.equal(x.s.windows[0].given.ticket, TICKET); assert.equal(x.s.windows[0].env.M59_SEAT, '1', 'the client knows it is a second body'); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_fixture_token_0001' }]); assert.ok(!x.said().includes(TICKET));
   assert.deepEqual((await x.see()).map(r => [r.id, !!r.disabled]), [['seat.take', true], ['seat.back', false]]); assert.equal((await x.provider.run('seat.back', {}, x.ctx)).ok, true); await until(() => !x.seat()); assert.deepEqual(x.s.returned, ['s1']); assert.equal(x.s.windows[0].ended, true);
 });
 test('a bot led already: the desk\'s lease is used, and never released from here', async () => {
@@ -63,7 +63,7 @@ test('a bot led already: the desk\'s lease is used, and never released from here
 test('asked again right after coming back: on its way, not lost; later the real reason, and another reason at any time', async () => {
   const x = stage(), again = async why => { Object.assign(x.s, { granted: false, why }); await x.go(); return x.said().split(' | ').at(-1); };
   await x.go(); await x.provider.run('seat.back', {}, x.ctx); await until(() => !x.seat());
-  assert.equal(await again('keeper is not answering'), 't2: coming back, a moment.'); assert.match(await again('this character is being led by Somebody; try again when they let go'), /led by Somebody/);
+  assert.equal(await again('keeper is not answering'), 'Test Sable: coming back, a moment.'); assert.match(await again('this character is being led by Somebody; try again when they let go'), /led by Somebody/);
   x.pass(13_000); assert.match(await again('keeper is not answering'), /lost contact/);
 });
 test('the group Allies stands above the scripts', async () => {

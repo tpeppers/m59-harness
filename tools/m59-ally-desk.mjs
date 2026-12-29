@@ -162,6 +162,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
   makeAlerts = createAlerts,
   dispatchAlly = dispatchAllyRequest,
   brokerUrl = `http://127.0.0.1:${Number(process.env.M59_PLAN_BROKER_PORT || process.env.M59_BROKER_PORT || 8901)}`, autoTick = true } = {}) {
+  const played = new Map();                 // agent -> when a person last played it. Not in `orders`: there are none before the first order
   const people = new Map();                 // the person's own agent -> what they lead and what they were told
   let reader = null, orders = null, map = null, agentsKey = '', timer = null, counter = 0;
   const readMap = loadMap ?? (() => JSON.parse(readFileSync(movementMapFile(), 'utf8')));
@@ -278,7 +279,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
 
   // ONE EVENT FOR ONE HAPPENING, and what the bots he leads said to him: two lists of twenty (protocol 5).
   const alertsOf = p => p.client?.version >= 5 ? p.alerts ??= makeAlerts() : null;
-  const noteAlerts = p => { try { alertsOf(p)?.note(p.rows.filter(r => r.driver !== 'person' || r.health), now()); } catch (e) { log(`[allies] alerts: ${why(e)}`); } };
+  const noteAlerts = p => { try { alertsOf(p)?.note(p.rows.filter(r => r.driver !== 'person' || r.health), now(), p.world?.contact_at, { coming: p.world?.coming, broker: p.world?.health?.pid }); } catch (e) { log(`[allies] alerts: ${why(e)}`); } };
   function hearTalk(p) {
     for (const l of list(orders?.talk?.list?.())) if (p.held.has(l.agent) && !p.heard.has(l.id)) { p.heard.add(l.id); p.talk = [...p.talk, l].slice(-20); }
     if (p.heard.size > 400) p.heard = new Set([...p.heard].slice(-100));
@@ -315,7 +316,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     if (!p.world) refuse('this broker is too old to lead bots through');
     p.ownRoom = Number(list(p.world.people).find(x => x.agent === p.agent)?.room?.num) || null;
     p.world.people = list(p.world.people).filter(x => x.agent !== p.agent);
-    p.rows = allyRoster(p.world, orders, { agents: mates });
+    p.rows = allyRoster(p.world, orders, { agents: mates, played, now: now() });
     p.problem = null; noteAlerts(p); seated(p); heardFrom(p);
   }
   // THE BARS, BETWEEN TWO READS. The full read asks every keeper of the fleet for its whole state, so it stays at
@@ -326,12 +327,14 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     p.barsAt = now();
     p.bars = reader.allyVitals(agents).then(got => {
       if (!got || !p.world || got.broker_pid !== p.world.health?.pid) return;
-      let any = false;
+      let any = false; p.world.coming = got.coming ?? p.world.coming; p.world.contact_at ??= {};
       for (const [agent, v] of Object.entries(got.vitals)) {
+        p.world.contact_at[agent] = v.seen_at;
         const look = p.world.looks?.[agent]; if (!look || look.error || !(v.seen_at > (p.world.seen_at?.[agent] ?? 0))) continue;
         look.vitals = { ...look.vitals, health: v.health, mana: v.mana, vigor: v.vigor }; (p.world.seen_at ??= {})[agent] = v.seen_at; any = true;
       }
-      if (any && p.rows.length) { p.rows = allyRoster(p.world, orders, { agents: p.agents.filter(a => a !== p.agent) }); noteAlerts(p); }
+      if (any && p.rows.length) p.rows = allyRoster(p.world, orders, { agents: p.agents.filter(a => a !== p.agent), played, now: now() });
+      noteAlerts(p);                                    // also when nothing came: who has stopped answering is told by this
     }).catch(() => {}).finally(() => { p.bars = null; });
   }
   // What the people who were asked made of it: told once, when it is over.

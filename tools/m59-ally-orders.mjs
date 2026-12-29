@@ -927,7 +927,7 @@ const vigorPart = v => Number.isFinite(v?.value) ? { value: v.value, max: 200 } 
 /** One row for each ally: who, where, how they are, what they are doing, and what is wrong. */
 // A picture older than this says nothing about how somebody is now.
 export const OLD_VITALS_MS = 10_000;
-export function allyRoster(world, orders = null, { agents = world.agents ?? [], people = new Set(), now = Date.now() } = {}) {
+export function allyRoster(world, orders = null, { agents = world.agents ?? [], people = new Set(), now = Date.now(), played = orders?.played } = {}) {
   const asked = new Map(list(world.people).map(p => [p.agent, p]));
   const rows = agents.map(agent => {
     const look = world.looks?.[agent], row = list(world.fleet?.fleet).find(r => r?.agent === agent) ?? {};
@@ -942,13 +942,14 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
     const health = part(v.health);
     const mine = orders?.state(agent) ?? { order: null, queued: [], recent: [] };
     const o = p ? { order: p.order ?? null, queued: [], recent: [...list(p.recent), ...mine.recent].slice(0, 5) } : mine;
-    const alerts = []; if (person) orders?.played?.set(agent, now);
+    const alerts = []; if (person) played?.set(agent, now);
     if (!seen) alerts.push({ kind: 'lost', text: 'no contact' });
     if (health && health.max > 0 && health.value <= 0) alerts.push({ kind: 'dead', text: 'has died' });
     else if (health && health.max > 0 && health.value / health.max <= LOW_HEALTH) alerts.push({ kind: 'hurt', text: 'badly hurt' });
     if (o.order?.state === 'stuck') alerts.push({ kind: 'stuck', text: o.order.detail ?? 'stuck' });
     // Nobody who is played by a person needs help, and what stood still under his hands says nothing about the bot after him.
-    else if (!person && (row.stalled || row.needs_operator) && now - (orders?.played?.get(agent) ?? -Infinity) > STILL_MS) alerts.push({ kind: 'stuck', text: 'needs help' });
+    // Nor does one whose keeper is being replaced. "not in game" is told as `lost`, not as this as well.
+    else if (!person && !list(world.coming).includes(agent) && ((row.stalled && !/^not in game/.test(row.stalled)) || row.needs_operator) && now - (played?.get(agent) ?? -Infinity) > STILL_MS) alerts.push({ kind: 'stuck', text: 'needs help' });
     return { agent, character: row.character ?? null, driver: person ? 'person' : seen ? 'bot' : 'offline',
       room: seen ? { num: look.room.num, name: look.room.name ?? null } : null, at: seen ? sq(look.you) : null,
       object_id: seen ? look.you?.object_id ?? null : null,

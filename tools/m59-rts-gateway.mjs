@@ -2124,7 +2124,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
         if (!world) throw orderError(503, 'the ally roster needs the broker aggregate endpoint');
         const people = new Set(Object.keys(world.native_clients?.clients ?? {}));
         const rows = allyRoster(asked.length ? { ...world, people: (world.people ?? []).filter(p => asked.includes(p.agent)) } : world, allies, { people });
-        allies?.alerts.note(rows, Date.now(), world.contact_at);
+        allies?.alerts.note(rows, Date.now(), world.contact_at, { coming: world.coming, broker: world.health?.pid });
         return sendJson(res, 200, { schema: ALLY_ORDERS_SCHEMA, broker_pid: world.health?.pid ?? null, observed_at: world.observed_at ?? null,
           // What /v1/commander/acquire wants back, so a client needs no second place to learn it.
           binding: { fleet: reader.expectedFleet, broker_pid: world.health?.pid ?? null,

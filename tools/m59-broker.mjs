@@ -64,6 +64,7 @@ import { REAGENT_COOP_SCHEMA, coopConfig } from './m59-reagent-coop.mjs';
 import { ChatControls } from './m59-chat-controls.mjs';
 import { DeskChat } from './m59-desk-chat.mjs';
 import { chaliceStoreFor } from './m59-chalice.mjs';
+import { carryFile, readCarry } from './m59-keeper-carry.mjs';
 import { DormancyStore, DORMANCY_ENV, encodeDormancy, normalizeDormancy, dormancyVerdict, withLogoff,
          PENALTY_MARGIN_MS } from './m59-dormancy.mjs';
 import { normalizePractice } from './m59-deskpractice.mjs';
@@ -21910,6 +21911,21 @@ function dormantCached(agent) {
 const changingHands = agent => ridealong.transitions.has(agent) || pendingSuccessors.activating(agent) ||
   keeperSpawning.has(agent) || (keeperHandoffs.has(agent) && !sessions.get(agent)?.inGame);
 
+// ON THE WAY BACK, AND NOT LOST: a keeper being replaced, a body a person has just let go of, or a keeper that was told to
+// stop and wrote down its orders for the next one (/stop and the 45 s sweep). One that died wrote nothing, and is lost.
+const cameToStop = new Map();     // agent -> when that was seen: the next keeper takes the note away before it is in the game
+function comingBack(agent) {
+  const now = Date.now(), s = sessions.get(agent);
+  if (changingHands(agent) || keeperHandoffs.has(agent) || now - (releasedAt.get(agent) ?? 0) < RETURNING_MS) return true;
+  if (!(s instanceof KeeperProxy) || leftOnPurpose.has(agent)) return false;
+  if (now - (s._vitalsAt || 0) < 500) { cameToStop.delete(agent); return false; }       // it answers
+  if (!cameToStop.has(agent)) {
+    const told = readCarry(carryFile(STATE_FILE, agent), { agent, character: rosterEntry(agent)?.credentials?.character, maxAgeMs: 10_000 });
+    if (told) cameToStop.set(agent, told.at);
+  }
+  return now - (cameToStop.get(agent) ?? 0) < 75_000;
+}
+
 // How this broker knows a character's client: the names it wrote in its files have to match these.
 function clientIdentity(agent) {
   const c = rosterEntry(agent)?.credentials ?? {};
@@ -22339,6 +22355,7 @@ async function brokerRtsRead(url) {
     seen_at: Object.fromEntries(agents.map(agent => [agent, bars[agent]?.seen_at ?? stateSeen(agent)])),
     // When each bot's own process last said that it is alive in the game. It is asked on every such read.
     contact_at: Object.fromEntries(agents.map(agent => [agent, sessions.get(agent)?._vitalsAt || null])),
+    coming: agents.filter(comingBack),
     paused_work: Object.fromEntries(agents.map(agent => [agent, commanderKeeper(agent)?._state?.autopilot_status?.paused?.name ?? null])),
     ...(url.searchParams.has('people') ? { people: personOrders.allyRows() } : {}),
     native_clients: nativeClients,
@@ -22461,7 +22478,7 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
       if (!brokerRtsReadAuthorized(req)) return reply(brokerLoopbackRequest(req) ? 401 : 403, { error: 'authorized loopback read required', code: 'forbidden' });
       const names = new URL(req.url, 'http://127.0.0.1').searchParams.getAll('agent').map(cleanRtsReadAgent);
       if (!names.length || names.length > RTS_READ_MAX_AGENTS || names.some(n => !n)) return reply(400, { error: 'name the agents', code: 'bad-request' });
-      return reply(200, { broker_pid: process.pid, vitals: await quickVitals([...new Set(names)]) });
+      return reply(200, { broker_pid: process.pid, vitals: await quickVitals([...new Set(names)]), coming: names.filter(comingBack) });
     }
     if (req.method === 'GET' &&
         (req.url === '/rts/v1/read' || req.url.startsWith('/rts/v1/read?'))) {

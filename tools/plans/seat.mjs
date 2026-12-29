@@ -77,8 +77,9 @@ export function createSeatProvider({ seats = null, openClient = waitingClient, h
     if (p.busy) return { ok: false, message: 'One moment, that is being done.' };
     const no = away(p); if (no) return { ok: false, message: `Not now: ${no}.` };
     if (!agent || agent === ctx.client.agent) return { ok: false, message: 'Name one bot.' };
-    p.busy = true; p.opening = open(p, ctx, agent).catch(e => tell(p, `${agent}: ${whileComingBack(agent, e.message, now())}.`, false)).finally(() => { p.busy = false; });
-    return { ok: true, message: `${agent}: a second window opens in a few seconds.` };
+    const name = ctx.agents.find(a => a.agent === agent)?.character ?? agent;
+    p.busy = true; p.opening = open(p, ctx, agent).catch(e => tell(p, `${name}: ${whileComingBack(agent, e.message, now())}.`, false)).finally(() => { p.busy = false; });
+    return { ok: true, message: `${name}: a second window opens in a few seconds.` };
   }
   // Behind the pass that asked: the client needs seconds to load, and the desk serves every window here.
   async function open(p, ctx, agent) {

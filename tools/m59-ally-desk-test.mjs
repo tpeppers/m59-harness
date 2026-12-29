@@ -274,6 +274,19 @@ function five(answer = () => ({})) {
   return Object.assign(w, { sent, lines, states, async say(line) { sync(); return w.run('ally.line', { line }); }, async menu(args) { sync(); return w.run('ally.order', args); }, last: () => sent.at(-1) });
 }
 
+test('a bot that drops offline is told within three seconds, while the list still shows it; one on the way back is not', async () => {
+  let quiet = null, coming = [], t = Date.now();
+  const x = four(() => {}, { fetchImpl: async (url, init) => { const u = new URL(url), r = await x.broker.fetch(url, init); if (!u.pathname.startsWith('/rts/v1/') || u.pathname.endsWith('detail')) return r;
+    const v = await r.json(), at = Object.fromEntries(Object.keys(v.looks ?? v.vitals).map(a => [a, a === 't2' && quiet ? quiet : t])); v.coming = coming; if (v.looks) v.contact_at = at; else for (const a in v.vitals) v.vitals[a].seen_at = at[a]; return { ok: true, status: 200, json: async () => v }; } });
+  x.client.version = 5; const go = async ms => { for (let i = 0; i < ms; i += 500) { x.tick(500); t += 500; await x.pass(); } }, lost = () => (x.st.sheet?.alerts ?? []).filter(e => e.kind === 'lost').map(e => e.agent);
+  await go(4000); quiet = t; coming = ['t2']; await go(8000); assert.deepEqual(lost(), []); coming = []; quiet = null; await go(3000); assert.deepEqual(lost(), []);
+  quiet = t; await go(3000); assert.deepEqual(lost(), ['t2']); await go(3000); assert.deepEqual(lost(), ['t2'], 'once'); x.end();
+});
+test('a bot given back does not call for help, though nobody was ever given an order', async () => {
+  const w = four(); const read = w.broker.read.bind(w.broker); w.broker.read = a => { const v = read(a); for (const r of v.fleet.fleet) if (r.agent === 't2') r.stalled = 'keeper stopped (mode goap)'; return v; };
+  const help = () => w.st.allies.find(r => r.agent === 't2').alert; w.broker.seated = 't2'; await w.pass(); await w.pass(); w.broker.seated = null; w.tick(2500); await w.pass(); await w.pass(); assert.ok(!/needs help/.test(help()), help());
+  for (let i = 0; i < 16; i++) { w.tick(2100); await w.pass(); } assert.match(help(), /needs help/, 'after half a minute it is meant'); w.end();
+});
 test('protocol 5: the words of the new orders', () => {
   const p = s => { const { who, kind, ...rest } = parseOrderLine(s, ['Kermit', 'Miss Piggy', 'tanks'], { version: 5 }); return [who.join('+'), kind, rest]; };
   for (const [line, ...want] of [
