@@ -70,12 +70,38 @@ test('an order runs on its own, and the roster tells how it goes', async () => {
   assert.equal(r.status, 202); assert.equal(r.orders[0].state, 'accepted');
   let row; for (let i = 0; i < 40; i++) { await new Promise(r => setTimeout(r, 100)); const body = await (await fetch(base + '/v1/allies')).json(); assert.deepEqual([body.binding.server_host, body.binding.server_port, body.binding.broker_pid], [GAME.host, GAME.port, body.broker_pid]); row = body.allies.find(a => a.agent === 't1'); assert.ok(!JSON.stringify(body).includes(LEASE)); if (!row.order) break; }
   assert.deepEqual([row.recent[0].state, row.recent[0].detail, row.character, row.driver], ['done', 'arrived', 'Bot t1', 'bot']);
-  assert.equal(calls[0].name, 'move_intent'); assert.equal(calls[0].arguments.lease_token, LEASE); assert.equal(calls[0].arguments.server_host, GAME.host);
+  const [walk] = calls.filter(c => c.name !== 'chat'); assert.equal(walk.name, 'move_intent'); assert.equal(walk.arguments.lease_token, LEASE); assert.equal(walk.arguments.server_host, GAME.host);
 });
 
 test('the contract says what may be ordered', async () => {
   const c = await (await fetch(base + '/v1/contract')).json();
   assert.ok(c.capabilities.includes('ally-standing-orders')); assert.ok(c.command_endpoints.ally_order_kinds.includes('follow'));
+});
+
+// ---- a lease for each bot
+const L1 = 'm59l_lease_of_t1_only', L2 = 'm59l_lease_of_t2_only';
+const lead = () => { for (const [t, a] of [[L1, 't1'], [L2, 't2']]) reader.noteLease('acquire', { lease_token: t, owner: 'Anna', broker_pid: 1234, agents: [{ agent: a, character: `Bot ${a}`, granted: true }] }, null); };
+const many = (leases, o = { kind: 'go', room: 200, col: 3, row: 3 }, more = {}) => ({ broker_pid: 1234, agents: ['t1', 't2'], leases, order: o, ...more });
+test('a lease for each bot: one entry each, both or neither is refused, and a lease never orders another bot', async () => {
+  lead(); await new Promise(r => setTimeout(r, 1200)); calls = [];
+  for (const body of [many({ t1: L1 }), many({ t1: L1, t2: L2, t3: L2 }), many({ t1: L1, t2: L2 }, undefined, { lease_token: L1 }), many(undefined), many([L1, L2])]) { const r = await post('/v1/ally/orders', body); assert.deepEqual([r.status, r.code], [400, 'bad-request'], JSON.stringify(body)); }
+  const crossed = await post('/v1/ally/orders', many({ t1: L2, t2: L1 })); assert.deepEqual([crossed.status, crossed.code], [409, 'lease']);
+  assert.equal((await post('/v1/ally/orders', order({ kind: 'rest' }, { lease_token: L2 }))).status, 409, 'nor alone, as lease_token');
+  assert.equal((await post('/v1/ally/orders', order({ kind: 'rest' }, { lease_token: 'm59l_made_up_by_somebody' }))).status, 409, 'nor one that nobody here has seen, while t1 is led');
+  const half = await post('/v1/ally/orders', many({ t1: L2, t2: L2 })); assert.equal(half.status, 202, JSON.stringify(half)); assert.deepEqual([half.orders.map(o => o.agent), half.refused.map(r => [r.agent, r.code])], [['t2'], [['t1', 'lease']]]);
+  await new Promise(r => setTimeout(r, 1500)); const steps = calls.filter(c => c.arguments.lease_token); assert.ok(steps.length > 0); assert.ok(steps.every(c => c.arguments.agent === 't2' && c.arguments.lease_token === L2), JSON.stringify(steps));
+});
+test('places keep the order of the list when somebody is refused; pick changes one bot only', async () => {
+  lead(); const f = await post('/v1/ally/orders', many({ t1: L2, t2: L2 }, { kind: 'formation', leader: 'Anna', shape: 'line', col: 3, row: 3 })); assert.equal(f.status, 202, JSON.stringify(f));
+  const row = (await get('/v1/allies')).allies.find(a => a.agent === 't2'); assert.deepEqual(row.formation, { shape: 'line', place: 2 });
+  const p = await post('/v1/ally/orders', many({ t1: L1, t2: L1 }, { kind: 'rest' }, { pick: 'one' })); assert.deepEqual([p.status, p.picked, p.orders.length], [202, 't1', 1], JSON.stringify(p));
+  assert.equal((await get('/v1/allies')).allies.find(a => a.agent === 't2').formation.place, 2, 'the other keeps its order');
+  const no = await post('/v1/ally/orders', many({ t1: L1, t2: L2 }, { kind: 'support', leader: 'Anna', what: 'heal' }, { pick: 'one' })); assert.deepEqual([no.status, no.code, no.error], [409, 'nobody-can', 'two know no healing spell']);
+  assert.equal((await post('/v1/ally/orders', many({ t1: L1, t2: L2 }, { kind: 'rest' }, { pick: 'two' }))).status, 400);
+  await post('/v1/ally/orders', many({ t1: L1, t2: L2 }, { kind: 'stand_down' }));
+});
+test('the kinds, the alerts and the talk are in the roster and the link', async () => {
+  const a = await get('/v1/allies'), l = await get('/v1/link'); assert.ok(a.order_kinds.includes('go')); assert.ok(!a.order_kinds.includes('errand'), 'accepted, but not listed before it was seen to work'); assert.deepEqual(l.order_kinds, a.order_kinds); assert.equal(a.orders, true); assert.ok(Array.isArray(a.alert_events) && Array.isArray(a.talk));
 });
 
 test('a new target for those who assist', async () => { assert.equal((await post('/v1/ally/focus', { lease_token: LEASE, target: null })).assisting, 0); });
@@ -84,6 +110,7 @@ test('people are asked, bots are driven, and one call is one or the other', asyn
   const to = (agents, o, more = {}) => ({ broker_pid: 1234, agents, order: o, ...more });
   const r = await post('/v1/ally/orders', to([PERSON.agent], { kind: 'follow', leader: 'Anna' }, { from: 'Anna' }));
   assert.equal(r.status, 202, JSON.stringify(r)); assert.deepEqual([r.orders[0].state, r.asked], ['asked', [PERSON.agent]]); assert.equal(asks.at(-1)[1].from, 'Anna');
+  const line = await post('/v1/ally/orders', to([PERSON.agent], { kind: 'formation', leader: 'Anna', shape: 'line', first_place: 3 })); assert.equal(line.status, 202); assert.equal(asks.at(-1)[1].order.first_place, 3); assert.equal((await post('/v1/ally/orders', to([PERSON.agent], { kind: 'give', leader: 'Anna', item: 'herb' }))).status, 202);
   const mixed = await post('/v1/ally/orders', to(['t1', PERSON.agent], { kind: 'follow', leader: 'Anna' }, { lease_token: LEASE })); assert.deepEqual([mixed.status, mixed.code], [400, 'mixed']);
   const no = await post('/v1/ally/orders', to([PERSON.agent], { kind: 'rest' })); assert.deepEqual([no.status, no.code], [400, 'bad-order']);
   assert.equal((await post('/v1/ally/orders', to(['p-ffffffffffff'], { kind: 'rest' }, { lease_token: LEASE }))).status, 403);

@@ -24,11 +24,22 @@ import { randomBytes } from 'node:crypto';
 import { exitTakenFrom } from './m59-follow.mjs';
 import { leaderWord } from './m59-faculty-claim.mjs';
 import { plain } from './m59-plain-words.mjs';
+import { createAlerts } from './m59-ally-alerts.mjs';
+import { createTalkLog, spokenOrders } from './m59-ally-talk.mjs';
+import { errandOrders } from './m59-ally-errand.mjs';
+import { MORE_FIELDS, MORE_KINDS, MORE_SHAPES, PERSON_SHAPES, SIDE_KINDS, moreOrders, moreRules, purseOf, titleOf, whereTo } from './m59-ally-kinds.mjs';
+import { stanceOrders } from './m59-ally-stance.mjs';
 
 export const ALLY_ORDERS_SCHEMA = 'm59-ally-orders/1';
 export const ORDER_KINDS = Object.freeze([
-  'go', 'hold', 'follow', 'assist', 'attack', 'attack_all', 'take', 'take_all', 'cast', 'rest', 'bring', 'safety', 'stand_down',
+  'go', 'hold', 'follow', 'assist', 'attack', 'attack_all', 'take', 'take_all', 'cast', 'rest', 'bring', 'safety', 'stand_down', ...MORE_KINDS,
 ]);
+/**
+ * What clients are told this harness can do (`order_kinds`). A kind stands here once it was seen to work on a real server,
+ * not when it is only accepted. M59_ALLY_ALL_KINDS=1 lists the rest too, for labs and for clients being built.
+ */
+const PROVEN = new Set([]);
+export const LISTED_KINDS = Object.freeze(ORDER_KINDS.filter(k => process.env.M59_ALLY_ALL_KINDS === '1' || !MORE_KINDS.includes(k) || PROVEN.has(k)));
 export const LIVE_STATES = Object.freeze(['queued', 'accepted', 'doing', 'stuck']);
 export const MAX_QUEUE = 8;
 
@@ -50,7 +61,7 @@ const STALE_ROOM_MS = 5_000;     // the fleet still names this room though the l
 const STILL_MS = 30_000;         // on a journey and within ROAM squares of one spot for this long: said
 const STILL_END_MS = 90_000;     // and for this long: that journey is stopped, and set out on again
 const ROAM = 4;                  // a walker that circles moves all the time and gets nowhere
-const LIMIT_MS = { go: 45 * 60_000, attack: 3 * 60_000, take: 2 * 60_000, cast: 60_000, bring: 45 * 60_000 };
+const LIMIT_MS = { go: 45 * 60_000, attack: 3 * 60_000, take: 2 * 60_000, cast: 60_000, bring: 45 * 60_000, support: 10 * 60_000, equip: 60_000, unequip: 60_000, use: 60_000, eat: 60_000, errand: 60 * 60_000 };
 const OFFER_MS = 60_000;         // how long an offer stays open for the player to take
 const TRADE_SHOWS_MS = 4_000;    // a new offer is on the table by then
 const GIVE_NEAR = 3;
@@ -100,17 +111,19 @@ const SHAPES = {
   bring: [['item', 'leader'], ['amount']],
   safety: [['on'], []],
   stand_down: [[], []],
+  ...MORE_SHAPES,
 };
 const FIELD = {
   room: v => whole(v), col: v => whole(v, 1, 4096), row: v => whole(v, 1, 4096),
   target_id: v => whole(v, 1, 0xffffffff), leader: v => words(v), name: v => words(v),
-  target_name: v => words(v), spell: v => words(v, 120), item: v => words(v), amount: v => whole(v, 1, 100_000), on: v => typeof v === 'boolean',
+  target_name: v => words(v), spell: v => words(v, 120), item: v => words(v), amount: v => whole(v, 1, 100_000), on: v => typeof v === 'boolean', ...MORE_FIELDS,
 };
 
-export function checkOrder(order) {
+/** `person`: the few shapes only a person is asked (m59-person-orders.mjs has the last word on those). */
+export function checkOrder(order, { person = false } = {}) {
   if (!order || typeof order !== 'object' || Array.isArray(order)) refuse('bad-order', 'an order is an object', 400);
   const { kind, ...fields } = order;
-  const shape = SHAPES[kind];
+  const shape = person && PERSON_SHAPES[kind] || SHAPES[kind];
   if (!shape) refuse('bad-order', `order kind must be one of: ${ORDER_KINDS.join(', ')}`, 400);
   const [needed, optional] = shape;
   const extra = Object.keys(fields).find(k => !needed.includes(k) && !optional.includes(k));
@@ -122,6 +135,8 @@ export function checkOrder(order) {
   if ((fields.col === undefined) !== (fields.row === undefined)) refuse('bad-order', `${kind}: col and row go together`, 400);
   if (kind === 'assist' && (fields.target_id === undefined) !== (fields.target_name === undefined))
     refuse('bad-order', 'assist: target_id and target_name go together', 400);
+  const wrong = moreRules(kind, fields);
+  if (wrong) refuse('bad-order', wrong, 400);
   return { kind, ...fields };
 }
 
@@ -168,12 +183,21 @@ export class AllyOrders {
    * io.exits(room)           -> {exits, rows, cols} from the static map, for "which door did he take"
    * io.hazard(room)          -> a reason never to go there, or null
    * io.everybody()           -> the same read without naming anybody: where a leader is who has no order here (optional)
+   * io.hears(agent, since)   -> {seq, heard_by, messages}: what it heard after that; the newest place for null (optional)
+   * io.leads()               -> [{agent, lease, pid, owner}]: leases taken through here, for spoken orders (optional)
+   * io.havens(room), io.safe(room), io.shelter(room), io.roomName(room) -> safe rooms by nearness; is it one; spots
+   *                             in it that nothing reaches; its name (optional: without them retreat needs a room)
+   * io.monster(name)         -> true for one of Meridian's monsters (optional: without it no stance strikes)
+   * io.market                -> createMarket() of m59-ally-errand.mjs (optional: without it no errands)
    * io.progress(here, name, to, crossed) -> how far a traveller is, for the client's line (optional)
    */
   constructor(io, { now = Date.now, log = () => {} } = {}) {
     this.io = io; this.now = now; this.log = log;
     this.agents = new Map();       // agent -> { current, queue, past, lease }
     this.claims = new Map();       // item id -> { rec, at }: who is fetching it, or just did
+    this.ears = new Map(); this.answers = [];      // agent -> where in its hearing we are; answers that wait for their order
+    this.targets = new Map(); this.headings = new Map(); this.helped = new Map();
+    this.alerts = createAlerts(); this.talk = createTalkLog();
     this.ticking = false; this.lastReadError = null; this.failedReads = 0;
   }
 
@@ -181,30 +205,34 @@ export class AllyOrders {
     if (!this.agents.has(agent)) this.agents.set(agent, { current: null, queue: [], past: [], aside: [] });
     return this.agents.get(agent);
   }
-  get active() { return [...this.agents.values()].some(b => b.current || b.aside.length); }
+  get active() { return [...this.agents.values()].some(b => b.current || b.aside.length || b.stance || b.guard) || this.answers.length > 0 || !!this.io.hears && this.leads().size > 0; }
 
   /** One sentence to one or more bots. Returns a receipt for each. */
-  submit({ id, agents, order, lease_token: lease, broker_pid: pid, mode = 'replace' }) {
+  submit({ id, agents, order, lease_token: one, leases = null, broker_pid: pid, mode = 'replace' }) {
     const checked = checkOrder(order);
     if (!words(id, 80)) refuse('bad-order', 'an order needs an id', 400);
     if (!['replace', 'queue'].includes(mode)) refuse('bad-order', 'mode is replace or queue', 400);
-    if (!words(lease, 200) || lease.length < 8) refuse('bad-order', 'an order needs the commander lease_token', 400);
+    const leaseOf = agent => leases ? leases[agent] : one;
+    if (list(agents).some(a => !words(leaseOf(a), 200) || leaseOf(a).length < 8) || !words(one ?? 'by-agent', 200)) refuse('bad-order', 'an order needs the commander lease_token', 400);
     if (!whole(pid)) refuse('bad-order', 'an order needs broker_pid', 400);
     if (!Array.isArray(agents) || !agents.length || agents.length > 40 || new Set(agents).size !== agents.length ||
         agents.some(a => !/^[A-Za-z0-9_-]{1,64}$/.test(a ?? ''))) refuse('bad-order', 'agents must be 1-40 different names', 400);
     if (mode === 'queue')
       for (const agent of agents) if (this.book(agent).queue.length >= MAX_QUEUE) refuse('queue-full', `${agent} already has ${MAX_QUEUE} orders waiting`);
     const at = this.now();
-    return agents.map(agent => {
+    return agents.map((agent, index) => {
+      const lease = leaseOf(agent);
       const rec = { id, agent, kind: checked.kind, order: { ...checked }, lease, pid, state: 'accepted', detail: null,
                     at, changed_at: at, step: null, tries: 0, seen_at: at, count: 0, skip: new Map() };
+      if (checked.kind === 'formation') { rec.place = (checked.first_place ?? 1) + index; rec.facing = checked.facing ?? this.facingOf(checked.leader); }
       const b = this.book(agent);
+      b.lead = { agent, lease, pid, leader: checked.leader ?? (b.lead?.lease === lease ? b.lead.leader : null) };
       // A switch, not a task: whatever they are doing goes on.
-      if (checked.kind === 'safety') { b.aside.push(rec); return this.view(rec); }
+      if (SIDE_KINDS.includes(checked.kind)) { b.aside.push(rec); return this.view(rec); }
       if (checked.kind === 'stand_down') {
         for (const q of b.queue.splice(0)) this.end(b, q, 'cancelled', 'stood down');
         if (b.current) this.retire(b, 'cancelled', 'stood down');
-        rec.stopping = b.stopping ?? null;
+        rec.stopping = b.stopping ?? null; b.stance = null;
         b.current = rec;
       } else if (mode === 'queue' && b.current) {
         this.set(rec, 'queued'); b.queue.push(rec);
@@ -221,6 +249,7 @@ export class AllyOrders {
   focus({ lease_token: lease, target }) {
     if (target !== null && !(whole(target?.id, 1, 0xffffffff) && words(target?.name) && Object.keys(target).length === 2))
       refuse('bad-order', 'target is {id, name} or null', 400);
+    if (target) this.targets.set(lease, target); else this.targets.delete(lease);
     let n = 0;
     for (const b of this.agents.values()) {
       const rec = b.current;
@@ -256,12 +285,14 @@ export class AllyOrders {
     b.current = null; this.end(b, rec, state, detail);
   }
   finish(b, state, detail) {
+    // One of several places to try (retreat, errand): that it cannot be reached is not yet the end of the order.
+    if (state === 'failed' && b.current?.oneOfMany) { b.current.refusal = detail; b.current.tries = STEP_TRIES; return; }
     this.retire(b, state, detail);
     // A failed step in a queue stops the queue: the next order usually assumed the last one worked.
     if (state === 'failed' || state === 'lease-ended')
       for (const q of b.queue.splice(0)) this.end(b, q, 'cancelled', `the order before it ${state === 'failed' ? 'failed' : 'lost its lease'}`);
     const next = b.queue.shift();
-    if (next) { this.set(next, 'accepted'); next.seen_at = this.now(); b.current = next; }
+    if (next) { this.set(next, 'accepted'); next.seen_at = next.began = this.now(); b.current = next; }
   }
 
   view(rec) {
@@ -269,20 +300,21 @@ export class AllyOrders {
              since: rec.at, changed_at: rec.changed_at, ...(rec.count ? { count: rec.count } : {}),
              ...(rec.order.name ?? rec.order.item ? { name: rec.order.name ?? rec.order.item } : {}), ...(rec.order.amount ? { amount: rec.order.amount } : {}), ...(rec.kind === 'safety' ? { on: rec.order.on } : {}),
              ...(rec.progress && LIVE_STATES.includes(rec.state) ? { progress: rec.progress } : {}), ...(rec.order.leader ? { leader: rec.order.leader } : {}),
-             ...(rec.order.room ? { room: rec.order.room } : {}) };
+             ...(rec.order.room ? { room: rec.order.room } : {}), title: titleOf(rec.order, r => this.io.roomName?.(r) ?? null), to: whereTo(rec) };
   }
   /** What a client may show. No lease or control token is ever in it. */
   state(agent) {
     const b = this.agents.get(agent);
-    if (!b) return { order: null, queued: [], recent: [] };
-    return { order: b.current ? this.view(b.current) : null, queued: b.queue.map(r => this.view(r)), recent: b.past.slice(0, 5).map(r => this.view(r)) };
+    if (!b) return { order: null, queued: [], recent: [], stance: null, formation: null };
+    return { stance: b.stance?.value ?? null, formation: b.current?.kind === 'formation' ? { shape: b.current.order.shape, place: b.current.place } : null, order: b.current ? this.view(b.current) : null, queued: b.queue.map(r => this.view(r)), recent: b.past.slice(0, 5).map(r => this.view(r)) };
   }
 
   async tick() {
     if (this.ticking) return;
     this.ticking = true;
     try {
-      const names = [...this.agents].filter(([, b]) => b.current || b.stopping || b.aside.length).map(([a]) => a);
+      this.answer(); this.listen().catch(error => this.log(`[ally] listening: ${error?.message ?? error}`));
+      const names = [...this.agents].filter(([, b]) => b.current || b.stopping || b.aside.length || b.stance || b.guard).map(([a]) => a);
       if (!names.length) return;
       let world;
       try { world = await this.io.read(names); this.lastReadError = null; this.failedReads = 0; }
@@ -313,7 +345,7 @@ export class AllyOrders {
 
   async one(agent, world) {
     const b = this.agents.get(agent), t = this.now();
-    for (const rec of b.aside.splice(0)) await this.switchSafety(b, rec, world.control?.[agent]?.lease_state === 'active' && world.health?.pid === rec.pid);
+    for (const rec of b.aside.splice(0)) await this.sideOrder(b, rec, world.control?.[agent]?.lease_state === 'active' && world.health?.pid === rec.pid);
     if (b.stopping) {
       if (!b.stopping.asked) {
         b.stopping.asked = true;
@@ -327,6 +359,7 @@ export class AllyOrders {
       if (t - b.stopping.at < 700) return;      // the packet already on its way
       b.stopping = null;
     }
+    if (await this.sideline(b, agent, world)) return;
     const rec = b.current;
     if (!rec) return;
     if (world.health?.pid !== rec.pid) return this.finish(b, 'lease-ended', 'the harness restarted');
@@ -342,7 +375,7 @@ export class AllyOrders {
     if (rec.room !== s.room) { if (rec.room !== undefined && rec.going) rec.crossed = (rec.crossed ?? 0) + 1; rec.room = s.room; if (rec.going) this.way(rec, s, rec.going); }
     if (rec.dropStep) { rec.dropStep = false; if (await this.stopStep(b, rec)) return; }
     const limit = LIMIT_MS[rec.kind];
-    if (limit && t - rec.at > limit) return this.finish(b, 'failed', 'it took too long');
+    if (limit && t - (rec.began ?? rec.at) > limit) return this.finish(b, 'failed', 'it took too long');
     if (!rec.step && t < (rec.safeUntil ?? 0)) return;
     await this[`do_${rec.kind}`](b, rec, s, world);
   }
@@ -501,6 +534,13 @@ export class AllyOrders {
   }
 
   // ---------------------------------------------------------------- the orders
+  /** What goes beside the current order: a switch, or a sentence. */
+  async sideOrder(b, rec, led) {
+    if (rec.kind === 'safety') return this.switchSafety(b, rec, led);
+    if (!led) return this.end(b, rec, 'lease-ended', 'you no longer command them');
+    if (rec.kind === 'stance') return this.setStance(b, rec);
+    void this.sayWords(b, rec);
+  }
   /** Meridian's own safety, on or off. Done is what the server said; the broker takes OFF only under this lease. */
   async switchSafety(b, rec, led) {
     if (!led) return this.end(b, rec, 'lease-ended', 'you no longer command them');
@@ -821,20 +861,19 @@ export class AllyOrders {
     if (t - rec.lostAt > 30_000) this.finish(b, 'failed', 'cannot reach you');
   }
 
-  async do_rest(b, rec, s) {
-    if (rec.resting) { this.set(rec, 'doing', 'resting'); return; }
-    if (rec.step) {
-      const st = await this.stepState(rec);
-      if (st.state === 'running') return;
-      rec.step = null;
-      if (st.state === 'failed') { rec.tries++; rec.refusal = this.words(rec, st.reason, 'cannot sit down here'); return; }
-      rec.resting = true; this.set(rec, 'doing', 'resting'); return;
-    }
-    if (rec.tries >= STEP_TRIES) return this.finish(b, 'failed', rec.refusal);
-    this.set(rec, 'doing', 'sitting down');
-    await this.start(b, rec, 'context_intent', { room: s.room, action: 'rest_here', col: s.me.col, row: s.me.row }, { what: 'rest', room: s.room });
+  refuseOrder(code, message) { refuse(code, message); }
+  /** Which way somebody last walked, or 90 (north) when nobody here saw it. The places of people go by the same number. */
+  facingOf(name) { return this.headings.get(String(name ?? '').trim().toLowerCase())?.facing ?? 90; }
+  /** toRoom, for one of several places: a failure is left in rec.refusal and rec.tries for the caller. */
+  async tryRoom(b, rec, s, world, room, name) {
+    rec.oneOfMany = true;
+    try { return await this.toRoom(b, rec, s, world, room, name); } finally { rec.oneOfMany = false; }
   }
+  roomOfName(world, name) { return roomOf(world, name); }
+  leadName(owner) { const w = leaderWord(owner); return w === 'C&C' ? null : w; }
 }
+// The second lot of orders, in modules of their own: m59-ally-kinds, -stance, -errand, -talk.
+Object.assign(AllyOrders.prototype, moreOrders, stanceOrders, errandOrders, spokenOrders);
 
 // ---------------------------------------------------------------- the roster a client shows
 const part = v => Number.isFinite(v?.value) ? { value: v.value, max: Number.isFinite(v.max) ? v.max : null } : null;
@@ -874,7 +913,8 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
       command: control.lease_state ?? 'blocked', ...(control.blocked_reason ? { cannot_command: plain(control.blocked_reason, 'they cannot be led just now') } : {}),
       seen_at: at, age_ms: age, askable: p?.askable === true, shared: person ? p?.shared ?? { pack: false, vault: false, abilities: false, vitals: false } : null,
       paused_work: world.paused_work?.[agent] ?? null,
-      order: o.order, queued: o.queued, recent: o.recent, alerts };
+      order: o.order, queued: o.queued, recent: o.recent, alerts,
+      stance: person ? null : mine.stance ?? null, formation: mine.formation ?? null, purse: person ? null : purseOf(world, agent) };
   });
   // Everybody else who takes orders or shares something: a fleet character played by a person, a bridge player.
   for (const p of list(world.people)) {

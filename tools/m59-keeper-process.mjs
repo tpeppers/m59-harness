@@ -1,6 +1,7 @@
 import {cooperativeReconnectRefusal,cooperativeWaitActive} from './m59-cooperative-logoff.mjs';
 import{executeDeliveryCacheDrop}from'./m59-delivery-cache.mjs';
 import{receiveDeliveryNotice,deliveryNoticesOf}from'./m59-delivery-notices.mjs';
+import { allyKeeperAct } from './m59-ally-act.mjs';
 import { isCommander, ledBy } from './m59-faculty-claim.mjs';
 import { classifyCast } from './m59-castoutcomes.mjs';
 import { isVaultmanName, vaultsSaid, isBankerLine } from './m59-vaults.mjs';
@@ -2224,6 +2225,13 @@ const server = createServer(async (req, res) => {
               // packet, its room only at the start (checkTacticalBinding).
               packet => requireKeeperRtsAuthority(args.action === 'travel'
                 ? { ...args, room: session.world?.room?.num, room_object_id: session.client?.room?.id } : args, packet)));
+            return;
+          }
+          // Whoever leads this bot answers a trade offered to it, or turns it (m59-ally-act.mjs). In this process, so
+          // that the offer cannot change between the look and the answer.
+          case 'ally_act': {
+            json(await allyKeeperAct(args, { client: session.client, submit: (kind, fn) => session.pacer.submit(kind, fn),
+              check: () => requireKeeperRtsAuthority({ ...args, room: session.world?.room?.num }, args.op) }));
             return;
           }
           case 'rts_tactical_status': {

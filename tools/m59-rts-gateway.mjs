@@ -25,10 +25,14 @@ import { rtsCastArityOk } from './m59-rts-safety.mjs';
 import { perf } from './m59-perf.mjs';
 import { callerHeaders } from './m59-caller.mjs';
 import { plain } from './m59-plain-words.mjs';
-import { ALLY_ORDERS_SCHEMA, AllyOrders, ORDER_KINDS, allyRoster, checkOrder } from './m59-ally-orders.mjs';
-import { journeyProgress, placesOf, safeSpotsOf } from './m59-ally-data.mjs';
+import { createMarket } from './m59-ally-errand.mjs';
+import { ALLY_ORDERS_SCHEMA, AllyOrders, LISTED_KINDS, allyRoster, checkOrder } from './m59-ally-orders.mjs';
+import { journeyProgress, placesOf, routeBetween, safeSpotsOf } from './m59-ally-data.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 import { hazardReason } from './m59-map.mjs';
+import { isNoCombatRoom, noCombatRooms } from './m59-hazards.mjs';
+import { isInn } from './m59-flee-to-inns.mjs';
+import { creatureByName, loadSpawns } from './m59-spawns.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 export const BROKER_RTS_READ_SCHEMA = 'm59-broker-rts-read/v1';
@@ -283,7 +287,7 @@ export class BrokerReader {
       const h = await r.json();
       if (!r.ok || !Number.isInteger(h?.pid)) throw new Error('the harness is not well');
       if (h.fleet !== this.expectedFleet) throw new Error('another fleet answers there now');
-      return { state: 'up', broker_pid: h.pid, fleet: h.fleet, at: this.now() };
+      return { state: 'up', broker_pid: h.pid, fleet: h.fleet, at: this.now(), order_kinds: LISTED_KINDS };
     } catch (error) { throw coded(503, 'no-link', /timeout|abort/i.test(`${error?.name} ${error?.message}`) ? 'no answer from the harness' : /fetch failed/i.test(error?.message ?? '') ? 'the harness is not running' : String(error?.message ?? error).slice(0, 160)); }
   }
 
@@ -313,7 +317,18 @@ export class BrokerReader {
     if (!key) return;
     const rows = Array.isArray(result?.agents) ? result.agents.filter(r => r?.granted !== false).map(({ agent, character }) => ({ agent, character })) : [];
     if (action === 'release' || !rows.length) this.leases.delete(key);
-    else this.leases.set(key, { rows, until: this.now() + 30_000 });
+    else this.leases.set(key, { rows, until: this.now() + 30_000, owner: result?.owner ?? this.leases.get(key)?.owner ?? null, pid: result?.broker_pid ?? null });
+  }
+  /** Every bot led through this gateway, with the lease that leads it. Never shown to anybody. */
+  leads() { const t = this.now(), out = []; for (const [lease, l] of this.leases) if (l.until >= t) for (const r of l.rows) out.push({ agent: r.agent, character: r.character, lease, owner: l.owner, pid: l.pid }); return out; }
+  /**
+   * Does this lease lead this bot? True or false; null when nobody here knows, and the broker decides at the first step.
+   * A lease never seen here is not the one that leads a bot whose lease was: it may not even replace that bot's order.
+   */
+  leaseCovers(lease, agent) {
+    const t = this.now(), l = this.leases.get(lease);
+    if (l && l.until >= t) return l.rows.some(r => r.agent === agent);
+    return this.leads().some(x => x.agent === agent) ? false : null;
   }
   leasedHere(agent) { for (const [k, l] of this.leases) if (l.until < this.now()) this.leases.delete(k); else if (l.rows.some(r => r.agent === agent)) return true; return false; }
   async handBack(agents) {
@@ -1505,7 +1520,27 @@ export function createAllyOrders(reader, { sceneStore = null, map = null, now = 
       return r ? { rows: r.rows, cols: r.cols, exits: [...(r.goExits ?? []).filter(e => !e.locked), ...(r.edgeExits ?? [])] } : null;
     },
     hazard: room => hazardReason(room),
+    ...allySurroundings(map),
+    leads: () => reader.leads?.() ?? [],
+    hears: async (agent, since) => { const r = await reader.order('chat', { agent, since: since ?? 0, limit: since === null ? 1 : 20, include_self: false }); return { seq: r?.seq?.[agent], messages: since === null ? [] : r?.messages ?? [] }; },
   }, { now, log });
+}
+
+/** What the order book asks about places and creatures, from the map and the tables alone. The desk uses the same. */
+export function allySurroundings(map) {
+  const name = room => map?.rooms?.[String(room)]?.name ?? null;
+  const refuges = () => [...noCombatRooms().keys()].filter(r => !hazardReason(r) && isInn(r));
+  let spawns;
+  return {
+    roomName: name,
+    safe: room => isNoCombatRoom(room) && !hazardReason(room),
+    // Inns before other quiet rooms: an inn is always open and there is somewhere to sit.
+    havens: room => [refuges(), [...noCombatRooms().keys()].filter(r => !hazardReason(r) && !isInn(r) && name(r))]
+      .flatMap(rooms => rooms.map(r => ({ r, way: r === room ? [r] : routeBetween(map, room, r) })).filter(x => x.way).sort((a, b) => a.way.length - b.way.length).map(x => x.r)).slice(0, 12),
+    shelter: room => (safeSpotsOf(map, { room }).spots ?? []).filter(p => p.exposure === 0).map(({ col, row }) => ({ col, row })),
+    monster: who => { spawns ??= loadSpawns(fileURLToPath(new URL('../substrate/m59-spawns.json', import.meta.url))) ?? {}; return creatureByName(spawns, who) !== null; },
+    market: createMarket(map),
+  };
 }
 
 function allyAgents(reader, value) {
@@ -1525,29 +1560,53 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
     return reader.personOrders('me', body.leaving === true ? { leaving: true, agent: body.agent } : { me: body.me });
   }
   if (operation === 'orders') {
-    assertExactKeys(body, ['order_id', 'broker_pid', 'agents', 'order', 'lease_token', 'mode', 'from'], 'ally order');
+    assertExactKeys(body, ['order_id', 'broker_pid', 'agents', 'order', 'lease_token', 'leases', 'pick', 'mode', 'from'], 'ally order');
     const agents = allyAgents(reader, body.agents ?? null);
+    if (body.pick !== undefined && body.pick !== 'one') throw coded(400, 'bad-request', 'pick is "one"');
     // PEOPLE ARE ASKED, BOTS ARE DRIVEN. One call is one or the other, so that an answer means one thing.
     const people = await peopleAmong(reader, agents);
     if (people.size && people.size < agents.length) throw coded(400, 'mixed', 'bots and people take separate orders; send two');
     if (people.size) {
       if (body.mode !== undefined && !['replace', 'queue'].includes(body.mode)) throw coded(400, 'bad-order', 'mode is replace or queue');
-      const order = checkOrder(body.order), done = [], refused = [];
-      for (const agent of agents) {
+      if (body.pick) throw coded(400, 'bad-request', 'pick is for bots; ask the person you mean');
+      const order = checkOrder(body.order, { person: true }), done = [], refused = [];
+      for (const [n, agent] of agents.entries()) {
         try {
           if (body.mode === 'queue' && people.get(agent).order) throw coded(409, 'queue-full', 'a person takes one order at a time');
-          done.push((await reader.personOrders('ask', { id, agent, order, from: body.from ?? null })).order);
+          done.push((await reader.personOrders('ask', { id, agent, order: order.kind === 'formation' ? { ...order, first_place: (order.first_place ?? 1) + n } : order, from: body.from ?? null })).order);
         } catch (error) { refused.push({ agent, code: error.code ?? 'failed', error: plain(error.message), status: error.status }); }
       }
       if (!done.length) throw coded(refused[0].status ?? 409, refused[0].code, refused[0].error);
       return { schema: ALLY_ORDERS_SCHEMA, order_id: id, orders: done, asked: done.map(o => o.agent), ...(refused.length ? { refused: refused.map(({ status, ...r }) => r) } : {}) };
     }
-    const lease = opaqueCapability(body.lease_token, 'lease_token');
+    const named = body.leases !== undefined;
+    if (named === (body.lease_token !== undefined)) throw coded(400, 'bad-request', 'an order carries lease_token, or leases with one for each bot; not both');
+    if (named && (!body.leases || typeof body.leases !== 'object' || Array.isArray(body.leases) || Object.keys(body.leases).length !== agents.length || agents.some(a => !Object.hasOwn(body.leases, a))))
+      throw coded(400, 'bad-request', 'leases has exactly one entry for each of agents');
+    const leases = Object.fromEntries(agents.map(a => [a, opaqueCapability(named ? body.leases[a] : body.lease_token, 'lease_token')]));
+    checkOrder(body.order);
     // Refused here, with a reason, rather than a tick later: wrong roster, server, or no lease.
-    const state = await reader.controlState(agents, { requireIdleKeeper: false, requireCommanderLease: true });
+    const state = await reader.controlState(agents, { requireIdleKeeper: false, requireCommanderLease: !named && !body.pick });
     if (state.health.pid !== body.broker_pid) throw orderError(409, 'the broker restarted; acquire a new lease');
-    return { schema: ALLY_ORDERS_SCHEMA, order_id: id, orders: allies.submit({ id, agents, order: body.order,
-      lease_token: lease, broker_pid: body.broker_pid, ...(body.mode === undefined ? {} : { mode: body.mode }) }) };
+    const refused = [];
+    for (const agent of agents) {
+      // A lease of another bot is not this one's. The broker says so again at every step.
+      if (state.control?.[agent]?.lease_state === 'active' && reader.leaseCovers(leases[agent], agent) !== false) continue;
+      if (!named && !body.pick) throw coded(409, 'lease', `your lease does not cover ${agent}`);
+      refused.push({ agent, code: 'lease', error: 'you do not lead them' }); delete leases[agent];
+    }
+    const extra = { broker_pid: body.broker_pid, ...(body.mode === undefined ? {} : { mode: body.mode }) };
+    if (body.pick) {
+      const { agent } = await allies.pick({ agents, order: body.order, leases, world: state });
+      return { schema: ALLY_ORDERS_SCHEMA, order_id: id, picked: agent, orders: allies.submit({ id, agents: [agent], order: body.order, leases, ...extra }) };
+    }
+    const good = agents.filter(a => leases[a]);
+    if (!good.length) throw coded(409, 'lease', refused[0].error);
+    // Places in a formation go by the list as it was sent: one who is refused leaves his empty.
+    const orders = body.order.kind === 'formation' && refused.length
+      ? good.flatMap(a => allies.submit({ id, agents: [a], order: { ...body.order, first_place: (body.order.first_place ?? 1) + agents.indexOf(a) }, leases, ...extra }))
+      : allies.submit({ id, agents: good, order: body.order, leases, ...extra });
+    return { schema: ALLY_ORDERS_SCHEMA, order_id: id, orders, ...(refused.length ? { refused } : {}) };
   }
   if (operation === 'focus') {
     assertExactKeys(body, ['order_id', 'target', 'lease_token'], 'ally focus');
@@ -2044,11 +2103,13 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
         const world = await reader.allyState(agents);
         if (!world) throw orderError(503, 'the ally roster needs the broker aggregate endpoint');
         const people = new Set(Object.keys(world.native_clients?.clients ?? {}));
+        const rows = allyRoster(asked.length ? { ...world, people: (world.people ?? []).filter(p => asked.includes(p.agent)) } : world, allies, { people });
+        allies?.alerts.note(rows);
         return sendJson(res, 200, { schema: ALLY_ORDERS_SCHEMA, broker_pid: world.health?.pid ?? null, observed_at: world.observed_at ?? null,
           // What /v1/commander/acquire wants back, so a client needs no second place to learn it.
           binding: { fleet: reader.expectedFleet, broker_pid: world.health?.pid ?? null,
             server_host: reader.controlServer?.host ?? null, server_port: reader.controlServer?.port ?? null },
-          orders: reader.ordersEnabled, allies: allyRoster(asked.length ? { ...world, people: (world.people ?? []).filter(p => asked.includes(p.agent)) } : world, allies, { people }) });
+          orders: reader.ordersEnabled, order_kinds: LISTED_KINDS, alert_events: allies?.alerts.list() ?? [], talk: allies?.talk.list() ?? [], allies: rows });
       }
       if (url.pathname === '/v1/link') return sendJson(res, 200, await reader.link());
       if (url.pathname === '/v1/ally/detail') {
@@ -2117,7 +2178,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
             allies: 'GET /v1/allies',
             ally_reads: ['/v1/ally/detail?agent=', '/v1/safe-spots?room=', '/v1/places?q=&from=', '/v1/link'],
             scripts: ['GET /v1/scripts', 'GET /v1/scripts/item?id=', 'GET /v1/scripts/runs', 'POST /v1/scripts/run', 'POST /v1/scripts/stop'],
-            ally_order_kinds: ORDER_KINDS,
+            ally_order_kinds: LISTED_KINDS,
             bearer_required: true,
             browser_origins: false,
             idempotency: 'order_id exact-payload dedupe',

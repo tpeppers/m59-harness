@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { COMMANDER_ACTS, asCommander, commanderAct, commanderArgs } from './m59-ally-act.mjs';
 import { plannedAbilityRow, stageBarrier } from './m59-learners.mjs';
 import { loadLearnQuestRecord, questExclusiveAbilities, questsDoneInQuestbook, loadQuestbookRuns, questDoneJudge,
          gateTeachers, questGateBlocker } from './m59-learn-quests.mjs';
@@ -2879,6 +2880,7 @@ async function keeperAction(agent, index, name, args, { timeoutMs = 60_000, befo
     // A spectate keeper driving the body takes the order; otherwise the normal keeper, as ever.
     const target = await verifiedKeeperOrderTarget(agent, index);
     beforeSend?.(target);
+    args = commanderArgs(agent, args);          // a counter visited for whoever leads this bot (m59-ally-act.mjs)
     const res = await fetch(`http://127.0.0.1:${target.port}/action`, {
       method: 'POST',
       headers: keeperIdentityHeaders(target.identity),
@@ -10936,6 +10938,26 @@ const TOOLS = [
       for (const o of spare) { if (!left) break; const n = o.amount > 0 ? Math.min(o.amount, left) : 1; items.push(o.amount > 0 ? { id: o.id, amount: n } : o.id); left -= n; }
       said(await trade({ op: 'offer', to_id: to, items }));
       return { held, sent: amount, started_at: Date.now() };
+    },
+  },
+  {
+    name: 'commander_act',
+    description: 'Under a commander lease: what the leader of a bot may have it do at a counter or in a trade window. prices, buy, sell and bank run the ' +
+      'shop, sell_all and bank tools with their own rules (loadout, never-sell, purse, weight); plan is sale_plan; offer_status, offer_take and offer_cancel answer ' +
+      'a trade offered to it, always with nothing, and only when the offer is exactly the one named; face turns it. Nothing here attacks, and nothing here gives anything away.',
+    schema: { type: 'object', properties: {
+      agent: { type: 'string' }, do: { type: 'string', enum: [...COMMANDER_ACTS] }, merchant: { type: 'number', description: 'live object id of the person at the counter' },
+      items: { type: 'array', items: { type: 'object' } }, max_offers: { type: 'number' }, max_stack: { type: 'number' }, skip_names: { type: 'array', items: { type: 'string' } },
+      revision: { type: 'number' }, with_id: { type: 'number' }, degrees: { type: 'number' },
+      lease_token: { type: 'string' }, server_host: { type: 'string' }, server_port: { type: 'number' },
+    }, required: ['agent', 'do', 'lease_token', 'server_host', 'server_port'] },
+    run: async (a, caller) => {
+      const s = session(a.agent);
+      if (!(s instanceof KeeperProxy)) throw new Error('this needs a keeper process');
+      const check = () => requireControlSession(s, caller, a.server_host, a.server_port, a.lease_token);
+      const owner = check().lease.record.owner;
+      return asCommander({ agent: s.name, owner, check }, () => commanderAct(a, { tool: (name, args) => byName.get(name).run(args, caller),
+        keeper: args => keeperAction(s.name, s._index, 'ally_act', { ...args, commander_owner: owner, server_host: a.server_host, server_port: a.server_port }) }));
     },
   },
   {

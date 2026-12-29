@@ -1,0 +1,320 @@
+#!/usr/bin/env node
+// The second lot of lasting orders (retreat, support, equip, use, eat, errand, receive, formation, stance, say, rest until
+// recovered), `pick`, alerts and talk, in a small pretend world on a hand-wound clock. Offline.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { AllyOrders, allyRoster, checkOrder } from './m59-ally-orders.mjs';
+import { formationSquare, headingOf, idealPlace } from './m59-ally-formation.mjs';
+import { createAlerts } from './m59-ally-alerts.mjs';
+import { addressed, heardOrder } from './m59-ally-talk.mjs';
+import { actProblem, allyKeeperAct, asCommander, commanderAct, commanderArgs } from './m59-ally-act.mjs';
+import { safeRoomFrom } from './m59-ally-kinds.mjs';
+import { createMarket, tooPoor } from './m59-ally-errand.mjs';
+
+const PID = 77, INN = 9, SHOP = 7, BANK = 8, apart = (a, b) => Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row));
+class World {
+  constructor() {
+    this.t = 1_000_000; this.calls = []; this.objects = []; this.bots = {}; this.lost = new Set(); this.refuse = {}; this.wall = () => false; this.chat = {}; this.n = 0; this.people = [];
+    this.price = 10; this.orders = new AllyOrders({
+      fleet: 'lab', server: { host: '127.0.0.1', port: 5959 },
+      read: async agents => this.read(agents), everybody: async () => this.read(Object.keys(this.bots)),
+      call: async (tool, args) => this.call(tool, args), walkable: (room, c, r) => c <= 60 && r <= 60 && !this.wall(c, r), exits: () => null,
+      hazard: room => room === 666 ? 'it kills people' : null, roomName: r => ({ 1: 'Tos', 7: 'Shop', 8: 'Bank', 9: 'Inn' })[r] ?? null,
+      safe: r => [INN, SHOP, BANK].includes(r), havens: () => [INN, SHOP], shelter: () => [{ col: 12, row: 10 }], monster: name => !/^[A-Z]/.test(name),
+      hears: async (agent, since) => { const all = this.chat[agent] ?? []; return { seq: all.length, messages: since === null ? [] : all.slice(since) }; },
+      market: { sellers: want => want === 'elderberry' ? [{ merchant: 'Frisconar', cls: 'TosApothecary', room: SHOP, room_name: 'Shop', price: this.price, exact: true, hops: 1 }] : [],
+        buyers: names => names.includes('mace') ? [{ merchant: 'Frisconar', cls: 'x', room: SHOP, room_name: 'Shop', hops: 1, takes: ['mace'] }] : [],
+        banks: () => [{ merchant: 'Skivlat', cls: 'bank', room: BANK, room_name: 'Bank', hops: 2 }] },
+    }, { now: () => this.t });
+    this.thing(70, 'Frisconar', 5, 8, { room: SHOP, can: ['buy', 'attack'] }); this.thing(80, 'Skivlat', 5, 8, { room: BANK, can: ['buy'] });
+  }
+  bot(agent, col, row, extra = {}) { return this.bots[agent] = { agent, id: 100 + Object.keys(this.bots).length, name: `Bot-${agent}`, col, row, room: 1, hp: 100, mana: 50, job: null, pack: {}, worn: new Set(), spells: [], purse: 0, ...extra }; }
+  thing(id, name, col, row, extra = {}) { const o = { id, name, col, row, room: 1, is_player: false, can: ['attack'], life: 3, ...extra }; this.objects.push(o); return o; }
+  leader(col, row, extra = {}) { return this.anna = this.thing(50, 'Anna', col, row, { is_player: true, can: ['attack'], ...extra }); }
+  rows(b) { return Object.entries(b.pack).map(([name, amount], i) => ({ id: b.id * 100 + i, name, amount, equipped: b.worn.has(name), role: /bread|apple/.test(name) ? 'food' : /mace|sword/.test(name) ? 'weapon' : 'other' })); }
+  read(agents) {
+    const looks = {}, control = {}, inventory = {}, spells = {}, commerce = {};
+    for (const a of agents) {
+      const b = this.bots[a]; control[a] = { lease_state: this.lost.has(a) ? 'available' : 'active', owner: 'Anna' };
+      inventory[a] = this.rows(b); spells[a] = b.spells.map((name, id) => ({ id, name, targets: 1 })); commerce[a] = { purse: { amount: b.purse } };
+      looks[a] = { room: { num: b.room, name: this.orders.io.roomName(b.room) }, room_wire: { room_resource_id: 9, room_security_u32: 5 }, you: { object_id: b.id, col: b.col, row: b.row },
+        vitals: { health: { value: b.hp, max: 100 }, mana: { value: b.mana, max: 50 }, vigor: { value: 80 } },
+        objects: [...this.objects, ...Object.values(this.bots).filter(x => x !== b).map(x => ({ id: x.id, name: x.name, col: x.col, row: x.row, room: x.room, is_player: true, can: ['attack'] }))].filter(o => o.room === b.room).map(({ life, room, ...o }) => ({ ...o })) };
+    }
+    return { looks, control, inventory, spells, commerce, health: { pid: PID }, agents, people: this.people, fleet: { fleet: agents.map(a => ({ agent: a, character: this.bots[a].name, room_num: this.bots[a].room })) } };
+  }
+  call(tool, a) {
+    this.calls.push([tool, a]); const b = this.bots[a.agent];
+    if (tool === 'cancel_action') { if (b.job?.token === a.control_token) { b.last = { ...b.job, state: 'cancelled' }; b.job = null; } return {}; }
+    if (tool === 'tactical_status') { const j = b.job?.token === a.control_token ? { ...b.job, state: 'running' } : b.last; if (j?.token !== a.control_token) throw new Error('gone'); return { state: j.state, reason: j.reason }; }
+    if (tool === 'say') return a.to === 'Nobody' ? { spoken: null, unknown: ['Nobody'] } : { spoken: a.text, echoed: a.text, messages: [] };
+    if (tool === 'loadout') return { loadout: {}, against: { buy: this.short ?? [] } };
+    assert.equal(a.lease_token, `lease-of-${a.agent}`, 'each bot is driven under its own lease and no other');
+    if (tool === 'commander_act') return this.act(a, b);
+    if (a.retarget && b.job?.kind === 'move') b.job = null;
+    if (b.job) throw new Error(`${a.agent} is busy: ${b.job.kind}`);
+    const why = this.refuse[a.action ?? tool]; if (why) throw new Error(why);
+    b.job = { token: a.control_token, kind: a.action ?? 'move', a }; return { started_at: this.t };
+  }
+  act(a, b) {
+    if (a.do === 'face') { b.facing = a.degrees; return {}; }
+    if (a.do === 'prices') return { items: [{ name: 'elderberry', cost: this.price }] };
+    if (a.do === 'buy') { const { name, amount } = a.items[0]; b.pack[name] = (b.pack[name] ?? 0) + amount; b.purse -= amount * this.price; return { received: [{ name, arrived: amount }] }; }
+    if (a.do === 'plan') return { ok: true, rows: this.rows(b).filter(i => i.name === 'mace').map(i => ({ ...i, state: 'sell', queued: true, sale_amount: i.amount })) };
+    if (a.do === 'sell') { const n = b.pack.mace; delete b.pack.mace; b.purse += 40; return { sold: [{ name: 'mace', amount: n, price: 40 }], total_received: 40, more: false }; }
+    if (a.do === 'bank') { const n = b.purse; b.purse = 0; return { amount: n, banker_said: n ? ['ok'] : [] }; }
+    if (a.do === 'offer_status') return { trade: this.offer ? { ...this.offer } : null, pack: { ...b.pack } };
+    if (a.do === 'offer_cancel') { this.turned = this.offer; this.offer = null; return { cancelled: true }; }
+    if (a.do === 'offer_take') { this.taken = a; this.offer.answered = true; return { taken: true, pack: { ...b.pack } }; }
+  }
+  over(b, state = 'completed', reason = null) { b.last = { ...b.job, state, reason }; b.job = null; }
+  step() {
+    this.t += 250;
+    if (this.t % 1000 === 0) for (const b of Object.values(this.bots)) {
+      const j = b.job; if (!j) continue;
+      const go = (c, r) => { const nc = b.col + Math.sign(c - b.col), nr = b.row + Math.sign(r - b.row); if (!this.wall(nc, nr) && !b.stuck) { b.col = nc; b.row = nr; } };
+      if (j.kind === 'move') { go(j.a.col, j.a.row); if (b.col === j.a.col && b.row === j.a.row) this.over(b); }
+      if (j.kind === 'travel') { j.n = (j.n ?? 0) + 1; if (this.noWay) this.over(b, 'failed', 'tactical: outside the keeper confinement'); else if (j.n >= 3) { b.room = j.a.target.destination_room; b.col = 5; b.row = 5; this.over(b); } }
+      if (j.kind === 'attack') { const o = this.objects.find(x => x.id === j.a.target.object_id); if (!o) this.over(b); else if (apart(o, b) > 1) go(o.col, o.row); else if (--o.life <= 0) { this.objects = this.objects.filter(x => x !== o); this.over(b); } }
+      if (['cast', 'rest_here', 'stand', 'item_use', 'item_unuse', 'item_eat', 'eat_best', 'prepare'].includes(j.kind)) {
+        const it = this.rows(b).find(i => i.id === j.a.item);
+        if (j.kind === 'rest_here') b.sits = true; if (['stand', 'cast'].includes(j.kind)) b.sits = false;
+        if (!this.deaf) { if (j.kind === 'item_use') b.worn.add(it.name); if (j.kind === 'item_unuse') b.worn.delete(it.name); if (j.kind === 'prepare') for (const i of this.rows(b)) if (i.role === 'weapon') b.worn.add(i.name);
+          if (j.kind === 'item_eat' && --b.pack[it.name] === 0) delete b.pack[it.name]; if (j.kind === 'eat_best') { const f = this.rows(b).find(i => i.role === 'food'); if (--b.pack[f.name] === 0) delete b.pack[f.name]; } }
+        this.over(b, this.no ? 'failed' : 'completed', this.no ?? null);
+      }
+    }
+    for (const b of Object.values(this.bots)) if (b.sits && this.t % 1000 === 0) { b.hp = Math.min(100, b.hp + 5); b.mana = Math.min(50, b.mana + 5); }
+  }
+  async run(seconds, until = () => false) { for (let i = 0; i < seconds * 4; i++) { this.step(); if (i % 2) { await this.orders.tick(); for (let k = 0; k < 12; k++) await null; } if (until()) return; } }
+  give(agents, order, extra = {}) { return this.orders.submit({ id: `o-${++this.n}`, agents, order, leases: Object.fromEntries(agents.map(a => [a, `lease-of-${a}`])), broker_pid: PID, ...extra }); }
+  state(a) { return this.orders.state(a); }
+  async end(a, seconds = 60) { await this.run(seconds, () => !this.state(a).order); const r = this.state(a).recent[0]; return r && [r.state, r.detail]; }
+  sent(kind) { return this.calls.filter(([t, a]) => (a.do ?? a.action ?? t) === kind); }
+  say(text, { from = 'Anna', channel = 'say', to = Object.keys(this.bots) } = {}) { for (const a of to) (this.chat[a] ??= []).push({ channel, name: from, text: `${from} says, "${text}"` }); }
+}
+const setup = (extra = {}) => { const w = new World(); w.bot('a', 10, 10, extra); w.leader(14, 10); return w; };
+
+test('the new shapes are closed too', () => {
+  for (const ok of [{ kind: 'retreat' }, { kind: 'support', leader: 'A', what: 'heal' }, { kind: 'equip', what: 'best' }, { kind: 'eat' }, { kind: 'errand', what: 'buy', item: 'x', amount: 2, bank_rest: true }, { kind: 'receive', leader: 'A', shillings: 5 },
+    { kind: 'formation', leader: 'A', shape: 'line', facing: 0, first_place: 3 }, { kind: 'stance', stance: 'passive' }, { kind: 'say', text: 'hi', to: 'A' }, { kind: 'rest', until: 'recovered' }]) assert.equal(checkOrder(ok).kind, ok.kind);
+  for (const bad of [{ kind: 'support', leader: 'A', what: 'hurt' }, { kind: 'equip' }, { kind: 'equip', item: 'x', what: 'best' }, { kind: 'errand', what: 'buy', item: 'x' }, { kind: 'errand', what: 'sell', item: 'x' }, { kind: 'errand', what: 'rob' },
+    { kind: 'receive', leader: 'A', amount: 5 }, { kind: 'formation', leader: 'A', shape: 'ring' }, { kind: 'formation', leader: 'A', shape: 'line', facing: 360 }, { kind: 'formation', leader: 'A', shape: 'line', col: 3 }, { kind: 'formation', leader: 'A', shape: 'line', first_place: 0 },
+    { kind: 'stance', stance: 'angry' }, { kind: 'say', text: 'x'.repeat(201) }, { kind: 'say', text: 'a\nb' }, { kind: 'rest', until: 'monday' }, { kind: 'give', leader: 'A', item: 'x' }]) assert.throws(() => checkOrder(bad), { code: 'bad-order' }, JSON.stringify(bad));
+  assert.equal(checkOrder({ kind: 'give', leader: 'A', item: 'x' }, { person: true }).kind, 'give');
+});
+
+test('equip: the server shows it worn; not carried, cursed and "it did not go on" are said', async () => {
+  const w = setup({ pack: { mace: 1, 'ring of lethargy': 1 } }); w.give(['a'], { kind: 'equip', item: 'mace' });
+  assert.deepEqual(await w.end('a'), ['done', 'wearing the mace']);
+  w.give(['a'], { kind: 'unequip', item: 'mace' }); assert.deepEqual(await w.end('a'), ['done', 'the mace is off']);
+  w.give(['a'], { kind: 'equip', item: 'long sword' }); assert.deepEqual(await w.end('a'), ['failed', 'has no long sword']);
+  const n = w.sent('item_use').length; w.give(['a'], { kind: 'equip', item: 'ring of lethargy' }); assert.match((await w.end('a'))[1], /cursed/); assert.equal(w.sent('item_use').length, n);
+  w.deaf = true; w.give(['a'], { kind: 'equip', item: 'mace' }); assert.deepEqual(await w.end('a'), ['failed', 'the mace did not go on']);
+  w.deaf = false; w.give(['a'], { kind: 'equip', what: 'best' }); assert.deepEqual(await w.end('a'), ['done', 'wearing mace']);
+});
+
+test('eat: only when it left the pack; use: what the server says against it is told', async () => {
+  const w = setup({ pack: { 'loaf of bread': 2, apple: 1, flask: 1 } });
+  w.give(['a'], { kind: 'eat', item: 'apple' }); assert.deepEqual(await w.end('a'), ['done', 'ate apple']);
+  w.give(['a'], { kind: 'eat' }); assert.deepEqual(await w.end('a'), ['done', 'ate loaf of bread']);
+  w.give(['a'], { kind: 'eat', item: 'flask' }); assert.deepEqual(await w.end('a'), ['failed', 'flask is not food']);
+  w.deaf = true; w.give(['a'], { kind: 'eat' }); assert.match((await w.end('a')).join(), /failed.*did not eat/);
+  w.give(['a'], { kind: 'use', item: 'flask' }); assert.deepEqual(await w.end('a'), ['done', 'used the flask']);
+  w.no = "You can't use that here."; w.give(['a'], { kind: 'use', item: 'flask' }); assert.deepEqual(await w.end('a'), ['failed', "You can't use that here."]);
+});
+
+test('support: comes within reach, casts on the leader; without spell, mana or herbs it says which', async () => {
+  const w = setup({ spells: ['minor heal'], pack: { herb: 3 } }); w.anna.col = 20;
+  w.give(['a'], { kind: 'support', leader: 'Anna', what: 'heal' }); assert.deepEqual(await w.end('a'), ['done', 'minor heal']);
+  assert.equal(w.sent('cast')[0][1].target, 50); assert.ok(apart(w.bots.a, w.anna) <= 3);
+  for (const [change, why] of [[{ spells: [] }, 'knows no healing spell'], [{ mana: 1 }, 'has no mana'], [{ pack: {} }, 'has no herb']]) {
+    Object.assign(w.bots.a, { spells: ['minor heal'], mana: 50, pack: { herb: 3 } }, change);
+    w.give(['a'], { kind: 'support', leader: 'Anna', what: 'heal' }); assert.deepEqual(await w.end('a'), ['failed', why]);
+  }
+  assert.equal(w.sent('cast').length, 1);
+});
+
+test('pick: the nearest that can; the others keep their order; nobody can says why for each', async () => {
+  const w = setup({ spells: [] }); w.bot('b', 30, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('c', 20, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('d', 15, 10, { spells: ['minor heal'], pack: { herb: 5 } });
+  const all = ['a', 'b', 'c', 'd'], leases = Object.fromEntries(all.map(a => [a, `lease-of-${a}`])); delete leases.d;      // d is not led by us
+  const order = { kind: 'support', leader: 'Anna', what: 'heal' };
+  assert.equal((await w.orders.pick({ agents: all, order, leases })).agent, 'c');
+  w.bots.b.mana = 0; w.bots.c.mana = 0;
+  await assert.rejects(w.orders.pick({ agents: all, order, leases }), e => e.code === 'nobody-can' && e.status === 409 && e.message === 'one knows no healing spell, two have no mana, one is not led by you');
+});
+
+test('receive: exactly what was agreed, with nothing given; the pack decides', async () => {
+  const offer = (items, more = {}) => ({ role: 'recipient', with_id: 50, with_name: 'Anna', revision: 4, items, ...more }), berries = n => [{ id: 9, name: 'elderberry', amount: n }];
+  const w = setup(), want = { kind: 'receive', leader: 'Anna', item: 'elderberry', amount: 10 };
+  w.give(['a'], want); await w.run(3); assert.match(w.state('a').order.detail, /waiting for you to offer 10 elderberry/);
+  w.offer = offer(berries(10)); await w.run(2); assert.match(w.state('a').order.detail, /accept it on your side/); assert.deepEqual(w.taken.items, berries(10));
+  w.offer = null; w.bots.a.pack.elderberry = 10; assert.deepEqual(await w.end('a'), ['done', 'got 10 elderberry']);
+  // A different amount, or something beside it: turned down.
+  for (const items of [berries(9), [...berries(10), { id: 3, name: 'mace', amount: 1 }]]) { w.taken = null; w.offer = offer(items); w.give(['a'], want); const [s, d] = await w.end('a'); assert.equal(s, 'failed'); assert.match(d, /not 10 elderberry; nothing changed hands/); assert.ok(w.turned); assert.equal(w.taken, null); }
+  // A stranger's gift is not the leader's.
+  w.offer = offer(berries(10), { with_name: 'Mallory' }); w.give(['a'], want); await w.run(3); assert.equal(w.offer, null); assert.equal(w.taken, null); assert.equal(w.state('a').order.state, 'doing');
+  // Taken, and then called off by the player.
+  w.offer = offer(berries(10)); await w.run(2); w.offer = null; assert.match((await w.end('a')).join(), /failed.*called off; nothing changed hands/);
+  w.give(['a'], { kind: 'receive', leader: 'Anna', shillings: 100 }); w.offer = offer([{ id: 2, name: 'shillings', amount: 100 }]); await w.run(2); w.offer = null; w.bots.a.pack.shillings = 100; assert.deepEqual(await w.end('a'), ['done', 'got 100 shillings']);
+  w.give(['a'], want); assert.match((await w.end('a', 70)).join(), /offered nothing for a minute/);
+});
+
+test('rest until recovered; an attack ends it; poison with nobody near does not', async () => {
+  const w = setup({ hp: 60, mana: 10 }); w.give(['a'], { kind: 'rest', until: 'recovered' });
+  await w.run(4); assert.ok(w.bots.a.sits); assert.equal(w.state('a').order.detail, 'resting');
+  w.bots.a.hp -= 8; await w.run(1); assert.equal(w.state('a').order.detail, 'resting');
+  assert.deepEqual(await w.end('a'), ['done', 'recovered']); assert.equal(w.bots.a.sits, false); assert.ok(w.bots.a.hp === 100 && w.bots.a.mana === 50);
+  w.bots.a.hp = 60; w.give(['a'], { kind: 'rest' }); await w.run(4); w.thing(5, 'giant rat', 11, 10); await w.run(1); assert.ok(w.state('a').order);
+  w.bots.a.hp -= 12; assert.deepEqual(await w.end('a', 5), ['failed', 'attacked while resting']); assert.equal(w.bots.a.sits, false);
+});
+
+test('retreat: to the nearest safe room, says so, and stays out of the next fight', async () => {
+  const w = setup(); w.thing(5, 'giant rat', 11, 10, { life: 99 }); w.give(['a'], { kind: 'stance', stance: 'aggressive' }); w.give(['a'], { kind: 'attack', room: 1, target_id: 5, name: 'giant rat' }); await w.run(3); assert.equal(w.bots.a.job.kind, 'attack');
+  w.give(['a'], { kind: 'retreat' }); await w.run(3); assert.equal(w.bots.a.job?.kind, 'travel');
+  await w.run(8); assert.equal(w.bots.a.room, INN); assert.deepEqual([w.state('a').order.state, w.state('a').order.detail], ['doing', 'safe in Inn']);
+  const n = w.sent('attack').length; w.thing(6, 'giant rat', 6, 5, { room: INN }); await w.run(10); assert.equal(w.sent('attack').length, n); assert.equal(w.state('a').order.detail, 'safe in Inn');
+  w.give(['a'], { kind: 'retreat', room: 666 }); assert.match((await w.end('a')).join(), /failed,they will not go there: it kills people/);
+});
+test('retreat: too badly hurt to travel, it takes shelter; where it may not go is said', async () => {
+  const w = setup({ hp: 20 }); w.give(['a'], { kind: 'retreat' }); await w.run(8); assert.deepEqual([w.bots.a.col, w.bots.a.row], [12, 10]); assert.equal(w.sent('travel').length, 0); assert.match(w.state('a').order.detail, /sheltering/);
+  w.bots.a.hp = 80; await w.run(8); assert.equal(w.bots.a.room, INN);
+  const v = setup(); v.noWay = true; v.give(['a'], { kind: 'retreat' }); assert.match((await v.end('a')).join(), /failed,they are not allowed to go there \(Inn, Shop\)/);
+});
+
+test('formation squares: places from 1, facing, blocked ones replaced, and the same for everybody', () => {
+  const at = { col: 20, row: 20 }, p = (shape, place, facing = 90, more = {}) => { const q = formationSquare({ shape, place, at, facing, ...more }); return [q.col, q.row]; };
+  assert.deepEqual([1, 2, 3].map(n => p('line', n)), [[20, 20], [18, 20], [16, 20]]);          // facing north, the right end is the east one
+  assert.deepEqual([1, 2, 3].map(n => p('column', n)), [[20, 20], [20, 22], [20, 24]]);
+  assert.deepEqual([1, 2, 3, 4].map(n => p('wedge', n)), [[20, 20], [22, 22], [18, 22], [24, 24]]);
+  assert.deepEqual([1, 2].map(n => p('column', n, 0)), [[20, 20], [18, 20]]);
+  for (let f = 0; f < 360; f++) for (const shape of ['line', 'column', 'wedge']) assert.equal(new Set([1, 2, 3, 4, 5, 6, 7, 8].map(n => p(shape, n, f).join())).size, 8, `${shape} ${f}`);
+  const walkable = (c, r) => !(c === 18 && r === 20), q = formationSquare({ shape: 'line', place: 2, at, walkable }); assert.equal(q.moved, true); assert.equal(apart(q, { col: 18, row: 20 }), 1);
+  assert.equal(formationSquare({ shape: 'line', place: 2, at, walkable: () => false }), null);
+  for (const shape of ['line', 'column', 'wedge']) for (let n = 1; n < 9; n++) assert.notDeepEqual(idealPlace({ shape, place: n, leader: at }), at);
+  let h = headingOf(null, at); assert.equal(h.facing, 90); h = headingOf(h, { col: 21, row: 20 }); assert.equal(h.facing, 90); h = headingOf(h, { col: 23, row: 20 }); assert.equal(h.facing, 0); assert.equal(headingOf(h, { col: 23, row: 25 }).facing, 270);
+});
+test('formation: each to its own place, turned that way; round a leader it moves with him', async () => {
+  const w = setup(); w.bot('b', 11, 11); w.bot('c', 12, 12); w.bot('d', 13, 13);
+  w.give(['c', 'a', 'd', 'b'], { kind: 'formation', leader: 'Anna', shape: 'line', facing: 90, col: 30, row: 20 }); await w.run(40);
+  assert.deepEqual(['c', 'a', 'd', 'b'].map(a => [w.bots[a].col, w.bots[a].row]), [[30, 20], [28, 20], [26, 20], [24, 20]]);
+  assert.deepEqual(w.state('a').formation, { shape: 'line', place: 2 }); assert.match(w.state('a').order.detail, /in place 2/); assert.equal(w.bots.a.facing, 90); assert.deepEqual(w.state('a').order.to, { room: 1, col: 28, row: 20 });
+  w.give(['a', 'b'], { kind: 'formation', leader: 'Anna', shape: 'column', first_place: 3 }); assert.equal(w.state('b').formation.place, 4);
+  await w.run(40); for (let i = 0; i < 12; i++) { w.anna.col++; await w.run(1); } await w.run(12);
+  const { col, row } = w.anna; assert.ok(apart(w.bots.a, { col: col - 6, row }) <= 1, `${w.bots.a.col},${w.bots.a.row}`); assert.ok(apart(w.bots.b, { col: col - 8, row }) <= 1);
+});
+
+test('formation without a direction: the way the leader walked, north when nobody saw him walk', async () => {
+  const w = setup(); w.bot('b', 11, 11); w.give(['a'], { kind: 'follow', leader: 'Anna' }); await w.run(2); for (let i = 0; i < 6; i++) { w.anna.col++; await w.run(1); } assert.equal(w.orders.facingOf('anna'), 0); assert.equal(w.orders.facingOf('Bob'), 90);
+  w.give(['a', 'b'], { kind: 'formation', leader: 'Anna', shape: 'column', col: 30, row: 20 }); await w.run(40); assert.deepEqual(['a', 'b'].map(a => [w.bots[a].col, w.bots[a].row]), [[30, 20], [28, 20]]); assert.equal(w.bots.a.facing, 0);
+});
+test('the safe room: where one stands when it is safe, else the nearest not tried yet', () => {
+  const io = { safe: r => r === 9, havens: () => [9, 7] }; assert.equal(safeRoomFrom(9, io), 9); assert.equal(safeRoomFrom(1, io), 9); assert.equal(safeRoomFrom(1, io, [9]), 7); assert.equal(safeRoomFrom(1, io, [9, 7]), null); assert.equal(safeRoomFrom(1, {}), null);
+});
+
+test('stance: a switch beside the order; none strikes a player or a shopkeeper; defensive answers; passive does not', async () => {
+  const w = setup(); w.thing(5, 'giant rat', 15, 10, { life: 3 }); w.thing(6, 'Mallory', 11, 10, { is_player: true }); w.thing(7, 'Skivlat', 9, 10);
+  w.give(['a'], { kind: 'hold' }); w.give(['a'], { kind: 'stance', stance: 'passive' }); await w.run(2); assert.equal(w.state('a').stance, 'passive'); assert.equal(w.state('a').order.kind, 'hold');
+  w.objects.find(o => o.id === 5).col = 11; w.objects.find(o => o.id === 5).row = 11; w.bots.a.hp = 80; await w.run(8); assert.equal(w.sent('attack').length, 0);
+  w.give(['a'], { kind: 'stance', stance: 'defensive' }); await w.run(8); assert.equal(w.sent('attack').length, 0, 'nobody has struck since');
+  w.bots.a.hp = 70; await w.run(10); assert.deepEqual([...new Set(w.sent('attack').map(([, a]) => a.target.object_id))], [5]); assert.equal(w.objects.some(o => o.id === 5), false);
+  await w.run(5); assert.equal(w.state('a').order.detail, 'holding here'); assert.deepEqual([w.bots.a.col, w.bots.a.row], [10, 10]);
+  w.give(['a'], { kind: 'stand_down' }); await w.run(2); assert.equal(w.state('a').stance, null);
+  w.give(['a'], { kind: 'stance', stance: 'aggressive' }); w.thing(8, 'giant rat', 16, 10); await w.run(12); assert.equal(w.objects.some(o => o.id === 8), false);
+  assert.ok(w.sent('attack').every(([, a]) => a.target.name === 'giant rat')); w.lost.add('a'); await w.run(2); assert.equal(w.state('a').stance, null);
+});
+test('stance: looks after the leader, and starts nothing when badly hurt; hold without a stance answers a blow', async () => {
+  const w = setup(); w.give(['a'], { kind: 'stance', stance: 'defensive' }); w.give(['a'], { kind: 'follow', leader: 'Anna' }); await w.run(6); const rat = w.thing(5, 'giant rat', 22, 10);
+  await w.run(3); assert.equal(w.sent('attack').length, 0); for (let c = 21; c >= 15; c--) { rat.col = c; await w.run(1); } await w.run(6); assert.equal(w.objects.includes(rat), false); await w.run(4); assert.equal(w.state('a').order.detail, 'with you');
+  const v = setup({ hp: 30 }); v.thing(5, 'giant rat', 11, 10); v.give(['a'], { kind: 'stance', stance: 'aggressive' }); await v.run(5); assert.equal(v.sent('attack').length, 0);
+  const u = setup(); u.thing(5, 'giant rat', 11, 10); u.give(['a'], { kind: 'hold' }); await u.run(3); assert.equal(u.sent('attack').length, 0); u.bots.a.hp = 90; await u.run(10); assert.equal(u.objects.some(o => o.id === 5), false);
+});
+
+test('say: goes beside the order; nobody by that name is said', async () => {
+  const w = setup(); w.orders.io.leads = () => [{ agent: 'a', character: 'Bot-a', lease: 'lease-of-a', pid: PID, owner: 'Anna' }]; w.give(['a'], { kind: 'hold' }); w.give(['a'], { kind: 'say', text: 'hello', to: 'Anna' }); await w.run(2);
+  assert.deepEqual([w.state('a').recent[0].kind, w.state('a').recent[0].state, w.state('a').order.kind], ['say', 'done', 'hold']); assert.equal(w.orders.talk.list().at(-1).text, 'hello');
+  w.give(['a'], { kind: 'say', text: 'hello', to: 'Nobody' }); await w.run(2); assert.match(w.state('a').recent[0].detail, /nobody called Nobody/);
+});
+
+test('errand: buys, pays the rest in, comes back; too little money is said before a step is taken', async () => {
+  const w = setup({ purse: 500 }); w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 20, bank_rest: true });
+  assert.deepEqual(await w.end('a', 120), ['done', 'bought 20 elderberry for 200; paid in 300']); assert.equal(w.bots.a.room, 1); assert.ok(apart(w.bots.a, { col: 10, row: 10 }) <= 1); assert.deepEqual([w.bots.a.pack.elderberry, w.bots.a.purse], [20, 0]);
+  w.bots.a.purse = 120; w.price = 20; const n = w.sent('travel').length; w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 20 });
+  assert.deepEqual(await w.end('a'), ['failed', 'it costs 400 and they have 120']); assert.equal(w.sent('travel').length, n);
+  w.bots.a.pack.mace = 2; w.give(['a'], { kind: 'errand', what: 'sell' }); assert.deepEqual(await w.end('a', 120), ['done', 'sold 2 mace for 40']);
+  w.short = [{ item: 'elderberry', short: 3 }]; w.give(['a'], { kind: 'errand', what: 'restock' }); assert.deepEqual(await w.end('a', 120), ['done', 'bought 3 elderberry for 60']);
+  w.give(['a'], { kind: 'errand', what: 'bank', leader: 'Anna' }); assert.match((await w.end('a', 120)).join(), /done,paid in 100/); assert.ok(apart(w.bots.a, w.anna) <= 3);
+  w.noWay = true; w.bots.a.purse = 900; w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 1 }); assert.match((await w.end('a', 120)).join(), /failed,.*not allowed to go there \(Shop\)/);
+});
+test('the market: from the real tables, nearest first, never through a room that kills', async () => {
+  const { readFileSync } = await import('node:fs'); const m = createMarket(JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url))), { seen: { shops: {} } });
+  const s = m.sellers('elderberries', 52); assert.equal(s[0].room, 53); assert.ok(s.every((x, i) => !i || x.hops >= s[i - 1].hops)); assert.deepEqual(m.sellers('no such thing', 52), []);
+  assert.equal(m.banks(52)[0].room, 54); assert.match(tooPoor([{ name: 'elderberry', amount: 20 }], 120, m, 52), /^it costs about \d+ and they have 120$/); assert.equal(tooPoor([{ name: 'elderberry', amount: 1 }], null, m, 52), null);
+});
+
+test('queue: three in order, each with its own time, and what comes next is shown', async () => {
+  const w = setup(); w.thing(5, 'giant rat', 40, 10); w.give(['a'], { kind: 'go', room: 1, col: 30, row: 10 });
+  w.give(['a'], { kind: 'go', room: 1, col: 38, row: 10 }, { mode: 'queue' }); w.give(['a'], { kind: 'attack', room: 1, target_id: 5, name: 'giant rat' }, { mode: 'queue' }); await w.run(1);
+  assert.deepEqual(w.state('a').queued.map(q => [q.kind, q.title, q.to]), [['go', 'Go to Tos', { room: 1, col: 38, row: 10 }], ['attack', 'Attack the giant rat', { object_id: 5, name: 'giant rat' }]]);
+  w.t += 200_000; await w.run(60, () => !w.state('a').order); assert.deepEqual(w.state('a').recent.map(r => r.state), ['done', 'done', 'done'], JSON.stringify(w.state('a').recent));
+});
+
+test('alerts: each once, hurt again only after it was well, and what was never seen is not lost', () => {
+  const w = createAlerts(), row = (agent, hp, more = {}) => ({ agent, character: `Bot ${agent}`, driver: 'bot', room: { num: 101, name: 'Tos' }, health: { value: hp, max: 100 }, alerts: [], ...more }), gone = { driver: 'offline', health: null, room: null, alerts: [{ kind: 'lost' }] };
+  const kinds = () => w.list().map(e => `${e.agent}-${e.kind}`);
+  w.note([row('t4', 100), row('t9', null, { ...gone })], 1000); w.note([row('t4', 29), row('t9', null, gone)], 5000); assert.deepEqual(kinds(), ['t4-hurt']); assert.deepEqual(w.list()[0], { id: 't4-hurt-5000', agent: 't4', kind: 'hurt', at: 5000, room: { num: 101, name: 'Tos' }, text: 'Bot t4 is badly hurt in Tos' });
+  for (const [hp, n] of [[25, 1], [45, 1], [28, 1], [51, 1], [29, 2]]) { w.note([row('t4', hp)], 6000 + n * hp); assert.equal(kinds().length, n, `${hp}`); }
+  w.note([row('t4', null, gone)], 9000); w.note([row('t4', null, gone)], 10500); w.note([row('t4', null, gone)], 12500); assert.deepEqual(kinds().slice(2), ['t4-lost']);
+  w.note([row('t4', 90)], 13000); w.note([row('t4', 60, { room: { num: 1, name: 'Underworld' } })], 14000); w.note([row('t4', 60, { room: { num: 1, name: 'Underworld' } })], 15000); assert.deepEqual(kinds().slice(3), ['t4-dead']); assert.equal(w.list().at(-1).room.num, 101);
+  const stuck = { alerts: [{ kind: 'stuck', text: 'lost sight of you' }] }; w.note([row('t5', 90, stuck)], 16000); w.note([row('t5', 90, stuck)], 17000); assert.deepEqual(kinds().slice(4), ['t5-stuck']);
+  for (let i = 0; i < 40; i++) { w.note([row('t6', 10)], 20000 + i * 10); w.note([row('t6', 90)], 20005 + i * 10); } assert.equal(w.list().length, 20); assert.equal(new Set(w.list().map(e => e.id)).size, 20);
+});
+
+test('talk: which words are orders, and whom they are for', () => {
+  for (const [said, kind] of [['Follow me!', 'follow'], ['please follow me', 'follow'], ['stop', 'stand_down'], ['As you were.', 'stand_down'], ['hold here', 'hold'], ['attack my target', 'attack'], ['heal me please', 'heal'], ['rest', 'rest'], ['Retreat!!', 'retreat'],
+    ['do not follow me', null], ['he said follow me', null], ['give me all your money', null], ['', null], ['attack Mallory', null]]) assert.equal(heardOrder(said), kind, said);
+  assert.deepEqual(addressed('Kermit, follow me', ['Kermit', 'Fozzie Bear']), { to: 'Kermit', rest: 'follow me' }); assert.equal(addressed('fozzie stop', ['Fozzie Bear']).to, 'Fozzie Bear'); assert.equal(addressed('kermits', ['Kermit']).to, null);
+});
+test('talk: the leader is obeyed and answered; a stranger is neither; only the one that was named', async () => {
+  const w = setup(); w.bot('b', 12, 12, { name: 'Kermit' }); w.bots.a.name = 'Fozzie';
+  w.orders.io.leads = () => ['a', 'b'].map(agent => ({ agent, character: w.bots[agent].name, lease: `lease-of-${agent}`, pid: PID, owner: 'Anna' }));
+  w.say('follow me'); await w.run(2); assert.equal(w.state('a').order, null, 'said before the lead began');
+  w.say('follow me', { from: 'Mallory' }); await w.run(3); assert.equal(w.state('a').order, null); assert.equal(w.sent('say').length, 0);
+  w.say('Kermit, follow me'); await w.run(4); assert.equal(w.state('b').order.kind, 'follow'); assert.equal(w.state('b').order.leader, 'Anna'); assert.equal(w.state('a').order, null); assert.equal(w.sent('say').length, 1);
+  assert.deepEqual([w.orders.talk.list().length, w.orders.talk.list()[0].agent, w.orders.talk.list()[0].from], [1, 'b', 'Kermit']);
+  w.say('hold here'); await w.run(4); assert.deepEqual(['a', 'b'].map(a => w.state(a).order.kind), ['hold', 'hold']);
+  const n = w.sent('say').length; w.say('nice weather'); await w.run(3); assert.equal(w.sent('say').length, n + 1, 'one of them says that it heard');
+  w.say('stop', { channel: 'group-one', to: ['a'] }); await w.run(4); assert.equal(w.state('a').order, null); assert.equal(w.state('b').order.kind, 'hold'); assert.deepEqual([w.sent('say').at(-1)[1].type, w.sent('say').at(-1)[1].to], ['tell', 'Anna']);
+  w.bots.b.spells = ['minor heal']; w.bots.b.pack = { herb: 4 }; w.say('heal me'); await w.run(8); assert.equal(w.sent('cast').length, 1); assert.equal(w.sent('cast')[0][1].agent, 'b');
+});
+
+test('the roster: stance, place, purse and where to', async () => {
+  const w = setup({ purse: 120 }); w.give(['a'], { kind: 'stance', stance: 'defensive' }); w.give(['a'], { kind: 'go', room: 9 }); await w.run(2);
+  const [row] = allyRoster(w.read(['a']), w.orders, { agents: ['a'] }); assert.deepEqual([row.stance, row.formation, row.purse, row.order.to], ['defensive', null, 120, { room: 9, col: null, row: null }]); assert.ok(!JSON.stringify(row).includes('lease-of'));
+});
+
+// ---------------------------------------------------------------- the counter and the trade window
+test('commander_act: closed shapes; each act runs the tool that already has the rules', async () => {
+  for (const bad of [{ do: 'attack' }, { do: 'buy', merchant: 5 }, { do: 'buy', merchant: 5, items: [{ name: 'x', amount: 0 }] }, { do: 'sell' }, { do: 'offer_take', revision: 1 }, { do: 'face', degrees: 400 }]) assert.ok(actProblem(bad), JSON.stringify(bad));
+  const ran = [], tool = async (name, args) => { ran.push([name, args]); return {}; };
+  await commanderAct({ agent: 't4', do: 'buy', merchant: 5, items: [{ name: 'x', amount: 2 }] }, { tool }); await commanderAct({ agent: 't4', do: 'sell', merchant: 5 }, { tool }); await commanderAct({ agent: 't4', do: 'bank' }, { tool });
+  assert.deepEqual(ran.map(r => r[0]), ['shop', 'sell_all', 'bank']); assert.ok(!('ignore_loadout' in ran[1][1]) && !('keep' in ran[1][1]), 'the loadout and the keep list hold'); assert.deepEqual(ran[2][1], { agent: 't4', action: 'deposit', keep: 0 });
+});
+test('commander_act: the lease is looked at before everything that is sent, and never carries to another bot', async () => {
+  let ok = true; const call = { agent: 't4', owner: 'commander:1', check: () => { if (!ok) throw new Error('lease expired'); } };
+  await asCommander(call, async () => {
+    assert.deepEqual(commanderArgs('t4', { a: 1 }), { a: 1, commander_by: 'commander:1' }); assert.deepEqual(commanderArgs('t5', { a: 1 }), { a: 1 });
+    ok = false; await null; assert.throws(() => commanderArgs('t4', {}), /lease expired/);
+  });
+  assert.deepEqual(commanderArgs('t4', { a: 1 }), { a: 1 });
+});
+test('the trade window: answered with nothing, and only when it is still exactly that offer', async () => {
+  const c = { rsc: new Map([[1, 'elderberry']]), inventory: [{ id: 3, nameRsc: 1, amount: 5 }], sent: [], counterOffer(items) { this.sent.push(items); }, cancelOffer() { this.sent.push('cancel'); this.trade = null; },
+    trade: { role: 'recipient', withId: 50, withName: 'Anna', revision: 4, ours: [], theirs: [{ id: 9, name: 'elderberry', amount: 10 }] } };
+  let led = true; const env = { client: c, submit: async (k, fn) => fn(), check: () => { if (!led) throw new Error('no longer led'); } }, at = await allyKeeperAct({ op: 'offer_status' }, env), take = more => allyKeeperAct({ op: 'offer_take', revision: 4, with_id: 50, items: at.trade.items, ...more }, env);
+  assert.deepEqual(at.pack, { elderberry: 5 });
+  for (const other of [{ revision: 3 }, { with_id: 51 }, { items: [{ id: 9, name: 'elderberry', amount: 11 }] }]) assert.equal((await take(other)).taken, false);
+  led = false; await assert.rejects(take()); led = true; assert.deepEqual(c.sent, []);
+  assert.equal((await take()).taken, true); assert.deepEqual(c.sent, [[]]);
+  assert.equal((await allyKeeperAct({ op: 'offer_cancel', revision: 9 }, env)).cancelled, false); assert.equal((await allyKeeperAct({ op: 'offer_cancel', revision: 4 }, env)).cancelled, true);
+});

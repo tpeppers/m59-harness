@@ -9,6 +9,9 @@ one sentence into those steps, one at a time, and keeps a state a game client ca
 | `tools/m59-ally-orders.mjs` | the orders, their states and the roster. No sockets, no timers |
 | `tools/m59-rts-gateway.mjs` | `POST /v1/ally/orders`, `POST /v1/ally/focus`, `GET /v1/allies` |
 | `tools/m59-tactical-job.mjs` | `travel`: a journey to another room under the commander's lease |
+| `tools/m59-ally-kinds.mjs` | the second lot of orders (below), their fields and `pick`; with `-stance`, `-errand`, `-talk` beside it, methods of the same book |
+| `tools/m59-ally-formation.mjs`, `-alerts.mjs` | which square is place 3 of a wedge; what happened, each once. Plain functions, the desk uses them too |
+| `tools/m59-ally-act.mjs` | the broker's `commander_act`: counters and trade windows under the leader's lease |
 | `tools/m59-ally-desk.mjs` | the same orders for a person in the game client: [`m59-ally-client.md`](m59-ally-client.md) |
 
 **It has no authority of its own.** Every step is an ordinary broker call with the lease the client
@@ -47,11 +50,34 @@ The same locks as `/v1/orders`: loopback, bearer, no browser `Origin`, exact key
 | `take_all` | `name` | when none is left; several bots share the floor |
 | `cast` | `room`,`spell`, optional `target_id` | after the cast |
 | `bring` | `item`,`amount` | when the leader has it: the bot comes, offers exactly that many, and waits for the trade |
-| `rest` | - | never; stays sitting |
+| `rest` | optional `until`: `recovered` | never; with `until` when health and mana are full. An attack ends it: "attacked while resting" |
 | `safety` | `on` (true, false) | when the server says so. A switch beside the current order, which goes on |
 | `stand_down` | - | at once: stops the running step, clears the queue |
 
 `POST /v1/ally/focus {"order_id","lease_token","target":{"id","name"}|null}` is "my target is now this one".
+
+## The second lot
+
+Fields and answers: `ALLY-CONTRACT.md` section 13. `order_kinds` in `/v1/link` and `/v1/allies` lists the kinds that were seen to work on a real server;
+the others are accepted already. `M59_ALLY_ALL_KINDS=1` for the gateway lists them all.
+
+| kind | how it is done here |
+|---|---|
+| `retreat` | inns first, then other rooms without fighting, by nearness, never a hazard room. Up to three are tried. At 35 % health or less the bot takes a square nothing reaches first, and travels above 45 % |
+| `support` | comes within three squares, casts once. No spell, no mana, no reagent are said before anything is sent |
+| `equip`, `unequip`, `eat` | over when the inventory shows it. A cursed thing is not put on |
+| `use` | over when sent and not contradicted |
+| `errand` | the broker's `shop`, `sell_all` and `bank`, so loadout, keep list and never-sell hold. The price is looked at before setting out and again at the counter. Then back to the leader, or to where it stood |
+| `receive` | answers with nothing, only to the leader, only to exactly what was agreed; the pack before and after decides. Anything else is turned down |
+| `formation` | a fixed square is place 1. Round a leader the formation stands behind him and turns when he has gone two squares another way. A blocked place becomes the nearest free one |
+| `stance` | beside the order; never a player, never a shopkeeper. It interrupts `follow`, `hold`, `formation`, `rest` and an `assist` without a target, nothing else. `hold` without a stance answers a blow. Gone with the lead and with `stand_down` |
+| `say` | beside the order too |
+
+`"leases":{"t1":"..","t2":".."}` instead of `lease_token` gives each bot its own; those that do not fit are in `refused`. `"pick":"one"` gives the
+order to the nearest that can do it. Meridian does not say who struck whom: a stance goes by health lost while a creature stood within two squares.
+
+**Spoken orders.** While a bot is led, the gateway reads what it hears (`chat`) and takes a few fixed sentences from the character who leads it, by the
+name the server gives the speaker. Nothing else said is read as anything, and a stranger gets no answer.
 
 ## States
 

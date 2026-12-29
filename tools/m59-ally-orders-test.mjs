@@ -102,7 +102,7 @@ test('orders are closed shapes', () => {
   for (const bad of [null, {}, { kind: 'dance' }, { kind: 'go' }, { kind: 'go', room: 1, col: 2 }, { kind: 'go', room: '1' }, { kind: 'rest', now: true }, { kind: 'safety' }, { kind: 'safety', on: 'no' },
     { kind: 'attack', target_id: 5 }, { kind: 'assist', leader: 'X', target_id: 5 }, { kind: 'follow', leader: '' }, { kind: 'follow', leader: 'a\nb' }])
     assert.throws(() => checkOrder(bad), { code: 'bad-order' });
-  assert.equal(ORDER_KINDS.length, 13);
+  assert.equal(ORDER_KINDS.length, 24); assert.equal(new Set(ORDER_KINDS).size, 24);
   const w = setup();
   for (const extra of [{ agents: ['a', 'a'] }, { agents: ['../x'] }, { mode: 'soon' }, { lease_token: '' }, { broker_pid: 0 }])
     assert.throws(() => w.orders.submit({ id: 'x', agents: ['a'], order: { kind: 'rest' }, lease_token: LEASE, broker_pid: PID, ...extra }), { code: 'bad-order' });
