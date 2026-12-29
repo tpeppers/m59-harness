@@ -26,8 +26,8 @@ test('the ticket goes through the pipe, never on the command line; a client that
 const map = { rooms: { 52: { num: 52, roomRsc: 700 }, 2500: { num: 2500, roomRsc: 701 }, 43: { num: 43, roomRsc: 702 }, 1: { num: 1, roomRsc: 703 } } };
 const stages = []; after(() => { for (const s of stages) s.state = { state: 'ended' }; });
 function stage() {
-  let t = Date.now(); const s = { on: true, lent: [], returned: [], state: { state: 'in' }, windows: [], calls: [], granted: true, pilot: 77 }, desk = {}, client = { pid: 77, agent: 't1', character: 'Test Rowan', version: 5, vitals: { health: { value: 30, max: 30 } }, place: { resource: 700, security: 1, col: 4, row: 5 } };
-  stages.push(s); const seats = { on: async () => s.on, lend: async b => { s.lent.push(b); return { seat_id: 's1', character: 'Test Sable', name: 't2', ticket: TICKET, host: '127.0.0.1', port: 1 }; }, state: async () => s.state, giveBack: async id => { s.returned.push(id); s.state = { state: 'ended', code: 'left', why: 'you gave them back' }; } };
+  let t = Date.now(); const s = { on: true, lent: [], held: null, returned: [], state: { state: 'in' }, windows: [], calls: [], granted: true, pilot: 77 }, desk = {}, client = { pid: 77, agent: 't1', character: 'Test Rowan', version: 5, vitals: { health: { value: 30, max: 30 } }, place: { resource: 700, security: 1, col: 4, row: 5 } };
+  stages.push(s); const seats = { on: async () => s.on, lend: async b => { s.lent.push(b); if (s.busy) throw Error('somebody is playing them'); return { seat_id: 's1', character: 'Test Sable', name: 't2', ticket: TICKET, host: '127.0.0.1', port: 1 }; }, state: async () => s.state, giveBack: async id => { s.returned.push(id); s.state = { state: 'ended', code: 'left', why: 'you gave them back' }; } };
   const openClient = async () => { const w = { over: false, given: null, ended: false, give: async t => { w.given = t; }, end: () => { w.ended = true; } }; s.windows.push(w); return w; };
   // The real reader of the gateway, over a pretend broker's HTTP.
   const GAME = { host: '127.0.0.1', port: 5 }, health = { pid: 9, fleet: 'lab', game_server: GAME, sessions: ['t1', 't2'], session_game_servers: { t1: GAME, t2: GAME } };
@@ -39,7 +39,7 @@ function stage() {
     return json({ result: { content: [{ type: 'text', text: JSON.stringify(name === 'pilot' ? { piloted: [{ agent: 't1', pid: s.pilot, alive: true }] } : { lease_token: 'm59l_fixture_token_0001', agents: [{ agent: 't2', character: 'Test Sable', granted: s.granted, blocked_reason: s.granted ? null : 'they are saving their life' }] }) }] } });
   };
   const makeReader = o => new BrokerReader({ ...o, fetchImpl });
-  const provider = createSeatProvider({ seats, openClient, makeReader, now: () => t, loadMap: () => map }), ctx = { fleet: 'lab', dir: box, desk, client, agents: [{ agent: 't1', character: 'Test Rowan' }, { agent: 't2', character: 'Test Sable' }] };
+  const provider = createSeatProvider({ seats, held: async () => s.held, openClient, makeReader, now: () => t, loadMap: () => map }), ctx = { fleet: 'lab', dir: box, desk, client, agents: [{ agent: 't1', character: 'Test Rowan' }, { agent: 't2', character: 'Test Sable' }] };
   const see = () => provider.entries(ctx), go = async () => { await see(); const r = await provider.run('seat.take', { who: 't2' }, ctx); await provider.people.get(77).opening; return r; };
   return { s, ctx, client, provider, see, go, said: () => (desk.notices ?? []).map(n => n.text).join(' | '), pass: ms => { t += ms; }, seat: () => provider.people.get(77).seat };
 }
@@ -47,6 +47,11 @@ test('no rows while the door is off; one while it is on', async () => { const x 
 test('in, and back by the row; the window closes and the lease went to the door only', async () => {
   const x = stage(); assert.equal((await x.go()).ok, true); assert.ok(x.seat(), x.said()); assert.equal(x.s.windows[0].given.ticket, TICKET); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_fixture_token_0001' }]); assert.ok(!x.said().includes(TICKET));
   assert.deepEqual((await x.see()).map(r => [r.id, !!r.disabled]), [['seat.take', true], ['seat.back', false]]); assert.equal((await x.provider.run('seat.back', {}, x.ctx)).ok, true); await until(() => !x.seat()); assert.deepEqual(x.s.returned, ['s1']); assert.equal(x.s.windows[0].ended, true);
+});
+test('a bot led already: the desk\'s lease is used, and never released from here', async () => {
+  const x = stage(); x.s.held = Object.defineProperty({ broker_pid: 9 }, 'lease_token', { value: 'm59l_the_desks_own_token' }); await x.go(); assert.ok(x.seat(), x.said()); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_the_desks_own_token' }]); assert.equal(x.s.calls.some(c => c[0] === 'commander_lease'), false);
+  const y = stage(); y.s.held = x.s.held; y.s.busy = true; await y.go(); assert.equal(y.seat(), null); assert.equal(y.s.calls.some(c => c[0] === 'commander_lease'), false, 'the desk still holds it');
+  const z = stage(); z.s.busy = true; await z.go(); assert.deepEqual(z.s.calls.filter(c => c[0] === 'commander_lease').map(c => c[1]), ['acquire', 'release'], 'a lease of our own is given back');
 });
 test('one\'s own body: only in a safe room, not just hurt', async () => {
   for (const resource of [701, 702, 703, 999]) { const x = stage(); x.client.place.resource = resource; const r = await x.go(); assert.equal(r.ok, false); assert.match(r.message, /inn first/); assert.equal(x.s.windows.length, 0); }

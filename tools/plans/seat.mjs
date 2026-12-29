@@ -12,6 +12,7 @@ import { SAFE_LOGOFF_ROOMS } from '../m59-dormancy.mjs';
 import { movementMapFile } from '../m59-map-path.mjs';
 import { pilotRow } from '../m59-gate-friend.mjs';
 import { seatClient } from '../m59-seat-door.mjs';
+import { heldLease } from '../m59-ally-desk.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms)), QUIET_MS = 10_000, READY_MS = 30_000, WAITS = Buffer.from('M59STANDBY 1 ready ');
 // Where one's own body may stand alone: rooms without fighting. Not the Underworld, field1, Out of Grace or the god room.
@@ -41,7 +42,7 @@ export async function waitingClient({ exe = DEV_CLIENT(), env = {}, start = spaw
     } };
 }
 
-export function createSeatProvider({ seats = null, openClient = waitingClient, makeReader = o => new BrokerReader(o), now = Date.now, loadMap = () => JSON.parse(readFileSync(movementMapFile(), 'utf8')), root = process.env.M59_SEAT_ROOT,
+export function createSeatProvider({ seats = null, openClient = waitingClient, held = heldLease, makeReader = o => new BrokerReader(o), now = Date.now, loadMap = () => JSON.parse(readFileSync(movementMapFile(), 'utf8')), root = process.env.M59_SEAT_ROOT,
   brokerUrl = `http://127.0.0.1:${Number(process.env.M59_PLAN_BROKER_PORT || process.env.M59_BROKER_PORT || 8901)}` } = {}) {
   const people = new Map(); let door = seats, rooms = null;                    // pid of the person's client -> what is known of it
   const doorOf = ctx => door ??= seatClient({ fleet: ctx.fleet, ...(root ? { root } : ctx.substrate ? { root: join(ctx.substrate, '..') } : {}) });
@@ -85,10 +86,11 @@ export function createSeatProvider({ seats = null, openClient = waitingClient, m
     try {
       const seat = doorOf(ctx); window = await openClient({ env: { M59_CLIENT_CONTEXT_DIR: ctx.dir } });
       const still = away(p); if (still) throw new Error(still);
-      led = await lease(ctx, agent); const t = await seat.lend({ agent, broker_pid: led.broker_pid, lease_token: led.lease_token });
+      // A bot this person leads already comes with the desk's own lease, which stays the desk's if anything fails here.
+      const has = await held(ctx, agent); led = has ? { broker_pid: has.broker_pid, lease_token: has.lease_token } : await lease(ctx, agent); const t = await seat.lend({ agent, broker_pid: led.broker_pid, lease_token: led.lease_token });
       await window.give(t); p.seat = { id: t.seat_id, character: t.character, window, place: JSON.stringify([p.place.resource, p.place.col, p.place.row]), warned: false }; const seated = p.seat; watch(p, seated).catch(() => {});
       tell(p, `${t.character}: you are in. Your own character stays here; close that window to come back.`, true);
-    } catch (e) { window?.end(); await led?.drop(); throw e; }
+    } catch (e) { window?.end(); await led?.drop?.(); throw e; }
   }
   // The seat, once a second, and the person's own body beside it.
   async function watch(p, s) {

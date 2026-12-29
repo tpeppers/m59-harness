@@ -43,7 +43,8 @@ try {
   // The gate's own claim ends, which makes the broker look for a client.
   const gate = rig.run(['-e', 'setInterval(()=>{},1000)'], { name: 'gate' });
   await rig.mcp('pilot', { action: 'claim', agent: 't1', pid: gate.pid, operator_speech: false }); await sleep(1500); await rig.mcp('pilot', { action: 'release', agent: 't1' });
-  await sleep(14_000); seen.afterSeat = (await claim())?.pid === window.pid;
+  // Only a bot whose keeper has it back can be claimed for a client; the sweep that brings it back runs every 45 s.
+  await until(() => rig.game.people.t1.session, 90_000, 't1 with its keeper again'); await sleep(14_000); seen.afterSeat = (await claim())?.pid === window.pid;
   if (seen.afterSeat) await rig.mcp('pilot', { action: 'release', agent: 't1' });
   // A broker that starts while the window is open.
   const old = (await rig.health()).pid; process.kill(old); await until(() => rig.health().then(() => false, () => true), 10_000, 'the old broker to go'); await rig.startBroker(); await sleep(14_000); seen.atStart = (await claim())?.pid === window.pid;

@@ -6,7 +6,7 @@
 // The broker is started from the hidden desktop, so all it starts is there too, the second window included. That is checked first.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -39,8 +39,11 @@ export default t => {
     async lab_begins() {
       // Where does a process land that a hidden one starts, twice removed, as the service starts the broker and the broker its desk?
       const desk = "Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class D{[DllImport(\"user32.dll\")]static extern IntPtr GetThreadDesktop(uint t);[DllImport(\"kernel32.dll\")]static extern uint GetCurrentThreadId();[DllImport(\"user32.dll\",CharSet=CharSet.Unicode)]static extern bool GetUserObjectInformationW(IntPtr h,int i,StringBuilder s,int n,out int r);public static string N(){var s=new StringBuilder(200);int r;GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),2,s,400,out r);return s.ToString();}}';[IO.File]::WriteAllText($env:SEAT_OUT,[D]::N())";
-      const out = join(stand, 'desktop.txt'), two = `require('child_process').spawn('powershell',['-NoProfile','-NonInteractive','-EncodedCommand','${Buffer.from(desk, 'utf16le').toString('base64')}'],{detached:true,windowsHide:true,stdio:'ignore'}).unref()`, one_ = `require('child_process').spawn(process.execPath,['-e',Buffer.from('${Buffer.from(two).toString('base64')}','base64').toString()],{detached:true,windowsHide:true,stdio:'ignore'}).unref()`;
-      await ask('env SEAT_OUT ' + out); const r = await ask(`run 1 ${stand}\t"${NODE}" -e "eval(Buffer.from('${Buffer.from(one_).toString('base64')}','base64').toString())"`); assert(r.ok);
+      const out = join(stand, 'desktop.txt'), hop = join(stand, 'hop.cjs');
+      writeFileSync(hop, `const { spawn } = require('node:child_process'), o = { windowsHide: true, stdio: 'ignore' };
+if (process.argv[2]) spawn('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', '${Buffer.from(desk, 'utf16le').toString('base64')}'], o);
+else spawn(process.execPath, [__filename, 'on'], { ...o, detached: true }).unref();\n`);
+      await ask('env SEAT_OUT ' + out); const r = await ask(`run 1 ${stand}\t"${NODE}" ${hop}`); assert(r.ok);
       const name = await until(() => existsSync(out) && readFileSync(out, 'utf8'), 30_000, 'the name of the desktop'); note('a grandchild lands on the desktop', name); assert.match(name, /^m59tabs/, 'a second window would be seen: stop here');
 
       Object.assign(process.env, { MCS_M59_LAB_ORCS: 'none', MCS_M59_LAB_ROOM: `${INN}@6,6`, MCS_M59_LAB_ALLIES: harness, MCS_M59_LAB_ALLY_COUNT: '2' });
@@ -66,6 +69,10 @@ export default t => {
       const line = second().CommandLine; note('its command line:', line.replace(stand.replaceAll('/', '\\'), '...')); assert.match(line, new RegExp(`/U:${one.agent}\\b`)); assert.ok(!/\/W:|[0-9a-f]{32}/i.test(line), 'no ticket on the command line');
       const p = await piloted(); assert.ok(p.some(x => x.agent === one.agent && x.pid !== w.ProcessId), 'the door holds the claim, not the window'); assert.ok(p.some(x => x.agent === me.agent && x.pid === t.pid()), 'my own character is still mine');
       m = await manage(); await row(m, 'goes on by itself'); await openRow(m); const at = performance.now(); await free(w); note(`by the row: window closed and bot at work after ${((performance.now() - at) / 1000).toFixed(1)} s`); await say(); await shot('back');
+    },
+    async a_bot_led_already() {
+      await t.say('order all follow'); await until(async () => (await post('/v1/allies')).allies.find(a => a.agent === one.agent)?.order?.kind === 'follow', 20_000, 'it to follow'); const { w, ms } = await inBody(); note(`led already: in after ${(ms / 1000).toFixed(1)} s`); await shot('led-meanwhile');
+      m = await manage(); await row(m, 'goes on by itself'); await openRow(m); await free(w); await say();
     },
     async closing_the_window() { const { w } = await inBody(), top = (await ask('windows ' + w.ProcessId)).find(x => x.hwnd === x.top && /meridian/i.test(x.cls)); await ask(`post ${top.hwnd} 16 0 0`); await free(w); await say(); },
     async own_body_hurt() { const { w } = await inBody(); await lab.sendTo(me.id, 'LoseHealth', ' amount INT 5'); const at = performance.now(); await free(w); note(`hurt: back after ${((performance.now() - at) / 1000).toFixed(1)} s`); assert.match(plan(), /was hurt/); },
