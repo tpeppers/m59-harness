@@ -69,17 +69,17 @@ assert.ok(keeper.claims.get('work').until - Date.now() <= 30000, 'RTS keeps its 
   const { heartbeatRow, CommanderLeaseStore, COMMANDER_FACULTIES } = await import('./m59-rts-command.mjs');
   const text = readToolSource(new URL('./m59-broker.mjs', import.meta.url), 'utf8'), from = text.indexOf('      const wait = { timeoutMs: 5_000 };'), to = text.indexOf('lease_token: record.token };', from);
   assert.ok(from > 0 && to > from);
-  const beat = new AsyncFunction('a', 'record', 'commanderLeases', 'COMMANDER_DEFAULT_TTL_MS', 'COMMANDER_FACULTIES', 'heartbeatRow', 'routedSession', 'humanHeldNow', 'exactRosterAuthority', 'requireControlEndpoint', 'commanderKeeper', 'KeeperProxy', 'releaseCommanderClaims', 'commanderLeaseView', 'commanderKeeperState',
+  const beat = new AsyncFunction('a', 'record', 'commanderLeases', 'COMMANDER_DEFAULT_TTL_MS', 'COMMANDER_FACULTIES', 'heartbeatRow', 'routedSession', 'humanHeldNow', 'exactRosterAuthority', 'requireControlEndpoint', 'commanderKeeper', 'KeeperProxy', 'releaseCommanderClaims', 'commanderLeaseView', 'commanderKeeperState', 'leadLost',
     text.slice(from, to) + 'lease_token: record.token };');
   const world = () => {
-    let t = 1000; const store = new CommanderLeaseStore({ now: () => t }), released = [], bots = {};
+    let t = 1000; const store = new CommanderLeaseStore({ now: () => t }), released = [], bots = {}, lost = new Map();
     class Proxy_ { constructor() { this.running = false; this.alive = true; this.renew = async () => ({ renewed: [...COMMANDER_FACULTIES] }); }
-      _processAlive() { return this.alive; } heartbeatFaculties(o) { return this.renew(o); } }
+      _processAlive() { return this.alive; } _expectedIdentity() { return { pid: this.pid ?? 11 }; } heartbeatFaculties(o) { return this.renew(o); } }
     for (const n of ['a', 'b']) bots[n] = { keeper: new Proxy_(), person: false, session: { need() { throw new Error('not in game'); } } };
     const record = store.issue({ server: {}, agents: ['a', 'b'].map(agent => ({ agent, character: agent })), owner: 'me' });
     const go = () => beat({}, record, store, 20000, COMMANDER_FACULTIES, heartbeatRow, n => bots[n].session, async n => bots[n].person, () => {}, () => {}, n => bots[n].keeper, Proxy_,
-      async (_r, rows) => { released.push(...rows.map(x => x.agent)); }, (_r, outcomes) => ({ agents: outcomes }), () => ({}));
-    return { store, record, released, bots, go, at: v => { t = v; } };
+      async (_r, rows) => { released.push(...rows.map(x => x.agent)); }, (_r, outcomes) => ({ agents: outcomes }), () => ({}), lost);
+    return { store, record, released, bots, lost, go, at: v => { t = v; } };
   };
   const held = out => out.agents.map(x => x.granted).join();
   { const w = world(); assert.equal(held(await w.go()), 'true,true', 'out of the game to save its life'); assert.deepEqual(w.released, []); }
@@ -89,6 +89,12 @@ assert.ok(keeper.claims.get('work').until - Date.now() <= 30000, 'RTS keeps its 
     ['its keeper has ended', b => { b.keeper.alive = false; }, /has stopped/], ['no keeper', b => { b.keeper = null; }, /no longer available/], ['no such bot any more', b => { b.session = null; }, /absent/]]) {
     const w = world(); change(w.bots.a); const out = await w.go();
     assert.equal(held(out), 'false,true', why); assert.match(out.agents[0].blocked_reason, words); assert.deepEqual(w.released, ['a'], `${why}: at once, and only that one`); assert.equal(w.store.activeForAgent('a'), null); assert.ok(w.store.activeForAgent('b')); }
+  { // A rolling restart: the old process ends, or the new one is already there and knows of no claim. The player reads that, not that he lost them.
+    const { plain } = await import('./m59-plain-words.mjs');
+    for (const change of [k => { k.alive = false; }, k => { k.pid = 12; k.renew = async () => ({ renewed: [] }); }]) {
+      const w = world(); await w.go(); change(w.bots.a.keeper); const out = await w.go();
+      assert.equal(held(out), 'false,true'); assert.equal(plain(out.agents[0].blocked_reason), 'they are restarting; call them again in a moment'); assert.equal(plain(w.lost.get('a').why), 'they are restarting; call them again in a moment'); }
+  }
   { const w = world(); w.bots.a.keeper.renew = async () => { w.store.release(w.record.token); return { renewed: [...COMMANDER_FACULTIES] }; };
     await assert.rejects(w.go(), /released/, 'handed back while a heartbeat was under way'); assert.equal(w.store.activeForAgent('a'), null); await assert.rejects(w.go(), /released/); }
 }

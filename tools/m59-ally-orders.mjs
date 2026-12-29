@@ -78,6 +78,8 @@ const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this lon
 /** The bot is through a door and one of the two sides has not heard yet. Nothing was refused; it is asked again. */
 const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|room generation changed|room wire identity changed/;
 /** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
+// Out of the game for some seconds (to live, or restarting), or a new keeper that knows of no lead: the next heartbeat says which.
+const OUT_OF_TOUCH = /owner is keeper\b|not in game|no running keeper|lost the running keeper|ECONN|fetch failed|socket hang up/i;
 const OWN_SAFETY = /owner is (?:inert|combat)\b/i;      // the lease holds, the keeper has the body just now
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
@@ -391,7 +393,7 @@ export class AllyOrders {
     if (world.control?.[agent]?.lease_state !== 'active')
       // Standing down is what an ended lease already did.
       return rec.kind === 'stand_down' ? this.finish(b, 'done', 'as you were')
-        : this.finish(b, 'lease-ended', plain(world.control?.[agent]?.blocked_reason, 'you no longer command them'));
+        : this.finish(b, 'lease-ended', plain(world.control?.[agent]?.lead_lost ?? world.control?.[agent]?.blocked_reason, 'you no longer command them'));
     const s = this.scene(agent, world);
     if (!s) { if (t - rec.seen_at > STALL_MS) this.set(rec, 'stuck', 'cannot see where they are'); return; }
     rec.seen_at = t;
@@ -443,10 +445,12 @@ export class AllyOrders {
     } catch (error) {
       const why = String(error?.message || error).slice(0, 300);
       if (OWN_SAFETY.test(why)) { this.ownSafety(rec, why); return false; }
-      if (/\bbusy\b|still walking|combat override/i.test(why) || BETWEEN_ROOMS.test(why)) {
+      const away = OUT_OF_TOUCH.test(why);
+      if (away) rec.safeUntil = this.now() + SAFETY_ASK_MS;
+      if (away || /\bbusy\b|still walking|combat override/i.test(why) || BETWEEN_ROOMS.test(why)) {
         rec.busySince ??= this.now();
         if (this.now() - rec.busySince > BUSY_MS) { rec.busySince = null; rec.refusal = this.words(rec, why); rec.tries++; }
-        else this.set(rec, rec.state === 'stuck' ? 'stuck' : 'doing', 'finishing what they were doing');
+        else this.set(rec, rec.state === 'stuck' ? 'stuck' : 'doing', away ? 'waiting to hear from them' : 'finishing what they were doing');
       } else { rec.refusal = this.words(rec, why); rec.tries++; }
       return false;
     }

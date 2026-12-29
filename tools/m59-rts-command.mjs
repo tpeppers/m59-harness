@@ -106,7 +106,8 @@ export async function callOffOwnTrip({ state, refresh, cancel, inert, heldBy = (
 // PC may be slow. Its keeper ends the claim by itself when nobody renews it, so nothing is held for ever by waiting:
 // only a claim the keeper says is gone, or a keeper silent for longer than a claim lasts, ends the lead.
 export const QUIET_MS = 20_000;
-export async function heartbeatRow(row, { check, renew, faculties, now = Date.now }) {
+// `process` is the keeper's process id: a claim lives in one process, so with a new one the lead is over, and says why.
+export async function heartbeatRow(row, { check, renew, faculties, process = () => null, now = Date.now }) {
   const lost = why => ({ agent: row.agent, character: row.character, granted: false, blocked_reason: why });
   const held = { agent: row.agent, character: row.character, granted: true };
   let got;
@@ -118,8 +119,11 @@ export async function heartbeatRow(row, { check, renew, faculties, now = Date.no
     return now() - row.quietSince < QUIET_MS ? { ...held, waiting_for: why } : lost(why);
   }
   row.quietSince = null;
+  const pid = process(), other = row.keeperPid && pid && pid !== row.keeperPid;
   const gone = faculties.find(f => !got?.renewed?.includes(f));
-  return gone ? lost(`${gone} is no longer owned by this commander`) : held;
+  if (gone) return lost(other ? 'its keeper was restarted' : `${gone} is no longer owned by this commander`);
+  row.keeperPid ??= pid;
+  return held;
 }
 
 const opaque = prefix => `${prefix}_${randomBytes(24).toString('base64url')}`;

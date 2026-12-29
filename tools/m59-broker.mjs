@@ -4914,6 +4914,7 @@ const { fleet: FLEET, stateFile: STATE_FILE } = (() => {
 // and quote rather than attempting to resurrect authority from disk.  In particular,
 // none of these records contains a roster password or is written beside the roster.
 const commanderLeases = new CommanderLeaseStore();
+const leadLost = new Map();      // agent -> { why, at }: why a lead ended by itself, for the order that ends with it
 const commerceQuotes = new CommerceQuoteStore({
   ttlMs: Number(process.env.M59_RTS_COMMERCE_QUOTE_TTL_MS || 15_000),
 });
@@ -10810,6 +10811,8 @@ const TOOLS = [
           });
           if (claimed.granted.length === COMMANDER_FACULTIES.length) {
             if (claimed.paused) outcomes.find(value => value.agent === row.agent).paused = claimed.paused;
+            if (p instanceof KeeperProxy) row.keeperPid = p._expectedIdentity().pid;
+            leadLost.delete(row.agent);
             actuallyGranted.push(row);
             continue;
           }
@@ -10853,6 +10856,7 @@ const TOOLS = [
       commanderLeases.renew(record.token, a.lease_ms ?? COMMANDER_DEFAULT_TTL_MS);
       const outcomes = await Promise.all(record.agents.map(row => heartbeatRow(row, {
         faculties: COMMANDER_FACULTIES,
+        process: () => commanderKeeper(row.agent)?._expectedIdentity?.().pid ?? null,
         check: async () => {
           const s = routedSession(row.agent);
           if (!s) throw new Error('agent session is absent');
@@ -10879,6 +10883,7 @@ const TOOLS = [
         },
       })));
       const retained = record.agents.filter((row, i) => outcomes[i].granted);
+      for (const out of outcomes) if (!out.granted) leadLost.set(out.agent, { why: out.blocked_reason, at: Date.now() });
       await Promise.all(record.agents.filter((row, i) => !outcomes[i].granted).map(row => releaseCommanderClaims(record, [row])));
       record.agents = retained;
       if (!retained.length) {
@@ -22229,6 +22234,7 @@ async function brokerRtsRead(url) {
         leased_faculties: lease ? [...COMMANDER_FACULTIES] : [],
         ...keeper,
         blocked_reason: blocked,
+        ...(!lease && Date.now() - (leadLost.get(agent)?.at ?? 0) < 60_000 ? { lead_lost: leadLost.get(agent).why } : {}),
       };
     } catch (error) {
       control[agent] = { holder, lease_state: 'blocked', blocked_reason: String(error?.message || error).slice(0, 240) };

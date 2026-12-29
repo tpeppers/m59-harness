@@ -139,6 +139,7 @@ function normalizeControl(value) {
     faculties: stringList(row.leased_faculties, 16),
     keeper_state: text(row.keeper_state, 40),
     blocked_reason: text(row.blocked_reason, 240),
+    ...(row.lead_lost ? { lead_lost: text(row.lead_lost, 240) } : {}),
   };
 }
 

@@ -425,7 +425,8 @@ test('stopped again and again to rest at a wall: the order holds, leaves longer 
 test('their own safety: not waited for without end, and a lost lease is still said to be one', async () => {
   const w = setup(); w.bots.a.own = 'inert:travelling to 61'; w.give(['a'], { kind: 'go', room: 4 }); await w.run(110); assert.equal(w.state('a').order.state, 'doing');
   await w.run(20); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'seeing to their own safety first']);
-  const l = setup(); l.bots.a.own = 'keeper'; l.give(['a'], { kind: 'go', room: 4 }); await l.run(5); assert.equal(l.state('a').recent[0].detail, 'you no longer command them');
+  const l = setup(); l.bots.a.own = 'keeper'; l.give(['a'], { kind: 'go', room: 4 }); await l.run(5); assert.equal(l.state('a').order.detail, 'waiting to hear from them');      // the heartbeat will say
+  l.lease = 'available'; await l.run(1); assert.equal(l.state('a').recent[0].detail, 'you no longer command them');
 });
 test('follow: a journey under way that is refused a new aim for the bot\'s own safety is not ended', async () => {
   const w = setup(); w.corridor = 40; w.bot('you', 5, 5, 2); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(3); const token = w.bots.a.job.token;
@@ -530,6 +531,15 @@ test('calling a bot that is saving its life: led at once, and its walk goes on',
     assert.deepEqual([await callOffOwnTrip(c.io, c.opts), c.cancels()], [{ free: true, safety: true }, 0], name); }
   const c = caller([{}, { inert: { why: 'travelling to 2005' }, movement: { order: { origin: { source: 'keeper', name: 'town_trip' } } } }, {}]);
   assert.deepEqual([(await callOffOwnTrip(c.io, c.opts)).called_off, c.cancels()], [true, 1]);
+});
+test('an order that ends because the bot restarts says so', async () => {
+  const w = setup(); w.give(['a'], { kind: 'go', room: 4 }); await w.run(1); const read = w.read.bind(w);
+  w.read = names => { const out = read(names); out.control.a = { lease_state: 'available', blocked_reason: null, lead_lost: 'its keeper was restarted' }; return out; };
+  await w.run(2); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['lease-ended', 'they are restarting; call them again in a moment']);
+  // Before the heartbeat has told, the bot's refusals do not end the order with another reason. Nor does a short absence.
+  const l = setup(); l.bots.a.own = 'keeper'; l.give(['a'], { kind: 'go', room: 4 }); await l.run(8); assert.equal(l.state('a').order.state, 'doing');
+  l.bots.a.own = null; l.refuse.travel = 'ally-one: not in game (keeper-backed)'; await l.run(9); assert.equal(l.state('a').order.detail, 'waiting to hear from them');
+  delete l.refuse.travel; await l.run(20, () => !l.state('a').order); assert.equal(l.state('a').recent[0].detail, 'arrived');
 });
 test('a heartbeat that goes unanswered does not cost the leader the bot; a claim that is gone does', async () => {
   const F = ['work', 'movement'], row = { agent: 'a', character: 'Bot-a' }; let t = 0; const now = () => t;
