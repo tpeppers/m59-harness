@@ -38,6 +38,19 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Autopilot, REAGENT_TARGET_BY_KIND, TITHE_FLEET, purchaseEnabled, reagentTargetFor, onIsland } from '../m59-autopilot.mjs';
 
+/**
+ * The fleet's loot-ignore rules with a character's own rules added. Pure. Prod 2026-12-29: twelve characters carried an old
+ * copy of the fleet list in their roster row, and the copy REPLACED the fleet file, so a cap added to the file (purple
+ * mushroom 60, blue mushroom 0) never reached them: junk dropped to free the pack was picked straight back up, and packs at
+ * 100% refused every reagent buy. For a name in both, the character's own rule is the one used.
+ */
+export function mergeLootIgnore(fleet, own) {
+  const f = Array.isArray(fleet) ? fleet : [];
+  if (!Array.isArray(own) || !own.length) return f;
+  const key = r => String(r?.name ?? r).toLowerCase().trim(), mine = new Set(own.map(key));
+  return [...own, ...f.filter(r => !mine.has(key(r)))];
+}
+
 export class ChalicePart {
   // @part 1
 
@@ -427,19 +440,19 @@ export class ChalicePart {
     return true;
   }
 
-  // THE FLEET LOOT-IGNORE LIST: policy.lootIgnore when a character has its own, else the operator's
-  // fleet file substrate/loot-ignore.json ({ignore: [{name, unless_unworn}]}), re-read at most every
-  // minute. Missing or unreadable is an empty list: loot exactly as before.
+  // THE FLEET LOOT-IGNORE LIST: the operator's fleet file substrate/loot-ignore.json ({ignore: [{name,
+  // unless_unworn, max_held}]}), re-read at most every minute, with the character's own policy.lootIgnore on top
+  // (mergeLootIgnore). Missing or unreadable is an empty file: only the character's own rules, if any.
   lootIgnoreList(now = Date.now()) {
-    if (Array.isArray(this.policy?.lootIgnore)) return this.policy.lootIgnore;
-    if (this._lootIgnoreAt && now - this._lootIgnoreAt < 60_000) return this._lootIgnoreCache ?? [];
+    const own = this.policy?.lootIgnore;
+    if (this._lootIgnoreAt && now - this._lootIgnoreAt < 60_000) return mergeLootIgnore(this._lootIgnoreCache, own);
     this._lootIgnoreAt = now;
     try {
       const f = fileURLToPath(new URL('../../substrate/loot-ignore.json', import.meta.url));
       const j = JSON.parse(readFileSync(f, 'utf8'));
       this._lootIgnoreCache = Array.isArray(j?.ignore) ? j.ignore : [];
     } catch { this._lootIgnoreCache = []; }
-    return this._lootIgnoreCache;
+    return mergeLootIgnore(this._lootIgnoreCache, own);
   }
 
   // ------------------------------------------------------------------ money home by the desk

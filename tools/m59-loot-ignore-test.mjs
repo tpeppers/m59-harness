@@ -4,6 +4,7 @@
 //
 //   node tools/m59-loot-ignore-test.mjs
 import { lootIgnored } from './m59-game.mjs';
+import { mergeLootIgnore } from './autopilot/chalice.mjs';
 
 let pass = 0, fail = 0;
 const ok = (what, cond) => { if (cond) { pass++; console.log(`  ok   ${what}`); } else { fail++; console.log(`  FAIL ${what}`); } };
@@ -25,6 +26,15 @@ ok('max_held 0 is a plain refusal', lootIgnored('relic of qor', [{ name: 'relic 
 ok('long swords are not on the list', !lootIgnored('long sword', RULES, []));
 ok('no rules, nothing ignored', !lootIgnored('mace', [], []));
 ok('a bare string rule works too', lootIgnored('mace', ['mace'], []));
+
+// A character's own list adds to the fleet file; it does not replace it (prod 2026-12-29, twelve stale copies).
+const FLEET = [{ name: 'blue mushroom', max_held: 0 }, { name: 'relic of qor', max_held: 20 }];
+const both = mergeLootIgnore(FLEET, [{ name: 'Relic of Qor', max_held: 1 }, 'axe']);
+ok('own list: a fleet cap it does not name still applies', lootIgnored('blue mushroom', both, [], 0));
+ok('own list: its own rule wins for a name in both', lootIgnored('relic of qor', both, [], 1));
+ok('own list: its own extra name is ignored', lootIgnored('axe', both, []));
+ok('own list empty or absent: the fleet file as it is', mergeLootIgnore(FLEET, []) === FLEET && mergeLootIgnore(FLEET, null) === FLEET);
+ok('no fleet file: the own rules alone', mergeLootIgnore(null, ['axe']).length === 1 && mergeLootIgnore(undefined, undefined).length === 0);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
