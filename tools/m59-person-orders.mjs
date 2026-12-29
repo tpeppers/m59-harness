@@ -15,7 +15,7 @@
 import { promises as fsp } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { parseGuideRequest, renderGuide, ORDER_ACTIONS, ORDER_ACTIONS2 } from './m59-guide-format.mjs';
+import { parseGuideRequest, renderGuide, FORMATION_SHAPES, ORDER_ACTIONS, ORDER_ACTIONS2, ORDER_ACTIONS3 } from './m59-guide-format.mjs';
 import { writeWhole } from './runtime/write-whole.mjs';
 
 export const PERSON_ORDERS_SCHEMA = 'm59-orders/1';
@@ -23,7 +23,10 @@ export const PERSON_ORDERS_PATH = '/orders/v1/';
 const TICK_MS = 250, HEARTBEAT_MS = 2000, MAX_BODY = 8192, MAX_REPORT = 256 * 1024;
 const ADMIT_FRESH_MS = 3000, SILENT_MS = 15_000, LINGER_MS = 3000;
 const LIMIT_MS = { move: 180_000, attack: 180_000, regroup: 180_000, exit: 300_000, route: 45 * 60_000, cast: 60_000,
-  attack_all: 600_000, take: 120_000, take_all: 600_000, follow: 4 * 3_600_000, assist: 4 * 3_600_000, bring: 600_000 };
+  attack_all: 600_000, take: 120_000, take_all: 600_000, follow: 4 * 3_600_000, assist: 4 * 3_600_000, bring: 600_000,
+  retreat: 45 * 60_000, give: 600_000, use: 120_000, equip: 120_000, rest: 30 * 60_000, formation: 180_000 };
+const BESIDE_LIMIT_MS = 4 * 3_600_000;      // a formation that moves with its leader
+const PLACE_NEAR = 1.5, PLACE_AGAIN_MS = 1000;
 const NOT_SHOWN_MS = 30_000, COMMANDER_GONE_MS = 60_000, COMMANDER_GRACE_MS = 30_000;
 const UPDATE_MS = 10_000, UPDATE_SQUARES = 5, RATE = 4, SOUND_MS = 5000;
 // A click older than this is refused: the commander gave up on it, or a stall held it back.
@@ -31,11 +34,18 @@ export const CLICK_FRESH_MS = 10_000;
 const GONE_MS = 2000, STALL_MS = 5000, TAP_AGAIN_MS = 1500, DEATH_MS = 10_000, ROOM_KNOWN_MS = 3000;
 const CONTENTS_GRACE_MS = { attack: 15_000, attack_all: 15_000, take: 15_000, take_all: 15_000, cast: 3000 };
 const KEPT_ENDED = 200, KEPT_ENDED_MS = 10 * 60_000;
-const IN_ROOM = new Set(['move', 'attack', 'cast', 'hold', 'regroup', 'attack_all', 'take', 'take_all']);
+const IN_ROOM = new Set(['move', 'attack', 'cast', 'hold', 'regroup', 'attack_all', 'take', 'take_all', 'formation']);
 // These go where the leader goes: every room is theirs.
-const ROAM = new Set(['follow', 'assist', 'bring']);
+const ROAM = new Set(['follow', 'assist', 'bring', 'give']);
+// About the person alone: there is no place to go, so no room is the wrong one.
+const ANYWHERE = new Set(['use', 'equip', 'rest']);
+const HANDS_OVER = new Set(['bring', 'give']), TO_ROOM = new Set(['route', 'retreat']);
+// Nothing can measure these: the person says when it is done.
+const BY_WORD = new Set(['cast', 'hold', 'use', 'rest']);
+/** The kinds a person can be asked, in the words a bot takes (`give` is for people only). */
+export const PERSON_KINDS = Object.freeze(['go', 'hold', 'follow', 'assist', 'attack', 'attack_all', 'take', 'take_all', 'cast', 'bring', ...ORDER_ACTIONS3, 'stand_down']);
 const MANY = new Set(['attack_all', 'take_all']);
-const NEW_KINDS = new Set(ORDER_ACTIONS2);
+const NEW_KINDS = new Set(ORDER_ACTIONS2), NEWEST_KINDS = new Set(ORDER_ACTIONS3);
 const NONE_LEFT_MS = 5000, PACK_WAIT_MS = 4000, LEADER_SEEN_MS = 3000, WITH_LEADER = 4;
 const U32 = 0xffffffff;
 // A client on ANOTHER COMPUTER has no pid here. Its claim is a heartbeat lease and its files carry a
@@ -73,6 +83,14 @@ const TARGETS = {
   assist: t => has(t, ['leader', 'object_id', 'name']) && label(t.leader) &&
     (t.object_id === 0 ? t.name === '' : integer(t.object_id, 1, U32) && label(t.name)),
   bring: t => has(t, ['item', 'amount', 'leader']) && label(t.item) && integer(t.amount, 1, 100000) && label(t.leader),
+  give: t => TARGETS.bring(t),
+  retreat: t => has(t, ['destination_room']) && integer(t.destination_room),
+  // The person's own square. With a leader and a place it moves when he does.
+  formation: t => (has(t, ['shape', 'facing', 'col', 'row']) || (has(t, ['shape', 'facing', 'col', 'row', 'leader', 'place']) && label(t.leader) && integer(t.place, 1, 80))) &&
+    FORMATION_SHAPES.includes(t.shape) && integer(t.facing, 0, 359) && integer(t.col, 1, 4096) && integer(t.row, 1, 4096),
+  use: t => has(t, ['item']) && label(t.item),
+  equip: t => has(t, ['item']) && label(t.item),
+  rest: t => has(t, []),
 };
 const BINDING = ['fleet', 'broker_pid', 'agent', 'character', 'player_id', 'room', 'room_resource_id', 'room_security_u32'];
 
@@ -134,13 +152,19 @@ export class PersonOrders {
   // isUnderworld({ num, name }); tickMs, where 0 means the caller ticks.
   // guests: bridge players (m59-order-guests.mjs). nextExit(from, to, at) -> the way out toward a room;
   // whereIs(name) -> a character's room number; share(agent) -> what a person shares, with vitals;
-  // spellSafety(name, aimed) -> { harmful, area }. facts may carry `carried(name)`: how many are in the pack.
+  // spellSafety(name, aimed) -> { harmful, area }. facts may carry `carried(name)`: how many are in the pack, and
+  // `worn(name)`: is it worn (null: not known just now); without `worn` nobody can see that of this person.
+  // safeRoom(from) -> the nearest safe room; neverRoom(num) -> why nobody is sent there;
+  // formationSquare({ shape, place, facing, room, at or leader }) -> the square of that place, from 1 (m59-ally-formation.mjs):
+  //   `at` is a square on the ground, `leader` where he stands now.
   constructor({ dir, fleet, now = Date.now, facts, pidAlive, isUnderworld = r => /underworld/i.test(r?.name ?? ''),
                 log = () => {}, agents = null, roomInfo = () => null, brokerPid = process.pid, tickMs = TICK_MS,
-                guests = null, nextExit = () => null, whereIs = () => null, share = () => null, spellSafety = () => ({ harmful: true, area: true }) }) {
+                guests = null, nextExit = () => null, whereIs = () => null, share = () => null, spellSafety = () => ({ harmful: true, area: true }),
+                safeRoom = () => null, neverRoom = () => null, formationSquare = null }) {
     this.dir = dir; this.fleet = fleet; this.facts = facts; this.pidAlive = pidAlive; this.isUnderworld = isUnderworld;
     this.log = log; this.agents = agents; this.roomInfo = roomInfo; this.brokerPid = brokerPid; this.tickMs = tickMs; this.#now = now;
     this.guests = guests; this.nextExit = nextExit; this.whereIs = whereIs; this.share = share; this.spellSafety = spellSafety;
+    this.safeRoom = safeRoom; this.neverRoom = neverRoom; this.formationSquare = formationSquare;
   }
 
   get enabled() { return this.#open && this.#enabled; }
@@ -234,15 +258,14 @@ export class PersonOrders {
     if (!nonceLike(id) || !label(agent) || !order || typeof order !== 'object') bad('an order has an id, an agent and an order');
     const { kind } = order, key = idKey(id);
     if (kind === 'stand_down') { const known = this.#slots.get(agent)?.order?.id ?? null; await this.cancel({ agent }); return this.#allyOrder(agent, known) ?? { order_id: id, agent, kind, state: 'done', detail: 'as you were' }; }
-    if (kind === 'rest') bad('a person rests when they like');
-    if (kind === 'safety') bad('a person sets their own safety');
+    if (NOT_FOR_PEOPLE[kind]) bad(NOT_FOR_PEOPLE[kind]);
     const f = this.#facts(agent);
     if (f?.holder !== 'person') refuse('not-person', 'no person is playing that character');
     const slot = this.#slot(agent);
     if (integer(f.claimPid)) await this.#read(slot, f.claimPid);
     const rec = slot.rec, look = f.look, where = rec ? whereabouts(look, rec) : null, room = where?.num ?? null;
     if (!rec || room === null) refuse('no-client', 'not in the game yet');
-    if (order.room !== undefined && kind !== 'go' && kind !== 'hold' && order.room !== room) refuse('changed', 'they are no longer in that room');
+    if (order.room !== undefined && !['go', 'hold', 'retreat'].includes(kind) && order.room !== room) refuse('changed', 'they are no longer in that room');
     const named = objectId => { const o = others(look).find(x => x.id === objectId); return o ?? refuse('bad-target', 'that target is gone'); };
     let action = kind, target, safety;
     if (kind === 'go') {
@@ -258,7 +281,17 @@ export class PersonOrders {
     else if (kind === 'attack') target = { object_id: order.target_id, name: order.name };
     else if (kind === 'take') target = { object_id: order.target_id, name: named(order.target_id).name };
     else if (kind === 'attack_all' || kind === 'take_all') target = { name: order.name };
-    else if (kind === 'bring') target = { item: order.item, amount: order.amount ?? 1, leader: order.leader };
+    else if (HANDS_OVER.has(kind)) target = { item: order.item, amount: order.amount ?? 1, leader: order.leader };
+    else if (kind === 'retreat') {
+      const to = order.room ?? this.safeRoom(room), never = to ? this.neverRoom(to) : null;
+      if (!to) refuse('bad-target', 'no safe room is known from where they are');
+      if (never) refuse('bad-target', `nobody is sent there: ${never}`);
+      if (to === room) refuse('bad-target', 'they are in that safe room already');
+      target = { destination_room: to };
+    } else if (kind === 'formation') target = this.#ownPlace(order, look, room);
+    else if (kind === 'use') target = { item: order.item };
+    else if (kind === 'equip') { if (order.item === undefined) bad('name the item: a person knows best what suits them'); target = { item: order.item }; }
+    else if (kind === 'rest') { if (order.until !== undefined) bad('a person decides how long they rest'); target = {}; }
     else if (kind === 'cast') {
       const aim = order.target_id === undefined ? null : order.target_id === rec.player_id ? { id: rec.player_id, name: f.character } : named(order.target_id);
       target = { spell_id: 0, spell_name: order.spell, object_id: aim?.id ?? 0, name: aim?.name ?? '' };
@@ -268,6 +301,22 @@ export class PersonOrders {
       binding: { fleet: this.fleet, broker_pid: this.brokerPid, agent, character: f.character, player_id: rec.player_id, room,
         room_resource_id: rec.room_resource, room_security_u32: rec.room_security } }, { safety, from, ally: { order_id: id, kind, order: { ...order } } });
     return this.#allyOrder(agent, key);
+  }
+
+  /** The square a person takes in a formation. `first_place` is this person's: whoever asks several counts it up. */
+  #ownPlace(order, look, room) {
+    if (!this.formationSquare) refuse('bad-target', 'this harness cannot place a formation');
+    const fixed = order.col !== undefined, place = order.first_place ?? 1;
+    const him = fixed ? { col: order.col, row: order.row } : placeOf(others(look).find(x => isPlayer(x) && sameText(x.name, order.leader)));
+    if (!him) refuse('bad-target', `${order.leader} is not in their room`);
+    const facing = order.facing ?? 90, at = this.#placeSquare({ [fixed ? 'at' : 'leader']: him, shape: order.shape, facing, place, room });
+    if (!at) refuse('bad-target', 'there is no room for them in that formation');
+    return { shape: order.shape, facing, ...at, ...(fixed ? {} : { leader: order.leader, place }) };
+  }
+  #placeSquare({ at: ground, leader, ...rest }) {
+    const whole = p => p && { col: Math.floor(p.col), row: Math.floor(p.row) };
+    let at = null; try { at = this.formationSquare({ at: whole(ground) ?? null, leader: whole(leader) ?? null, ...rest }); } catch (e) { this.#say('formation', e.message); }
+    return integer(at?.col, 1, 4096) && integer(at?.row, 1, 4096) ? { col: at.col, row: at.row } : null;
   }
 
   /** One row for each person who can be asked or who shares something: what the ally roster shows of them. */
@@ -296,14 +345,14 @@ export class PersonOrders {
     const slot = this.#slots.get(agent), now = this.#now(), g = this.guests?.get(agent);
     if (!slot || !g) return [];
     return [...slot.ended.filter(o => now - o.endedAt < LINGER_MS && o.session === g.session).slice(-3), ...(slot.order ? [slot.order] : [])].map(o => {
-      const d = this.#drawn(o, now), place = o.many?.near?.place ?? o.object?.place ?? o.leadPlace ?? d.ground;
+      const d = this.#drawn(o, now), place = o.action === 'formation' ? d.ground : o.many?.near?.place ?? o.object?.place ?? o.leadPlace ?? d.ground;
       return { id: o.guideId, rev: o.rev, kind: o.action, state: o.state, code: o.code || null, from: o.from ?? null, title: d.title, left_ms: d.left_ms, quiet: o.quiet,
         room: o.room, here: g.rec.room_resource === o.room_resource && g.rec.room_security === o.room_security,
         col: place ? Math.floor(place.col) : null, row: place ? Math.floor(place.row) : null,
         objects: (d.marks ?? []).map(m => ({ id: m.object_id, name: m.name })), count: d.count ?? null,
         next: d.next ? { col: d.next.col, row: d.next.row, to: d.next.room, to_name: d.next.name, rooms_left: d.next.rooms_left } : null,
         destination: d.destination ? { room: o.target.destination_room, name: d.destination.name } : null,
-        name: o.object?.name ?? (o.target.name || null), item: o.target.item ?? null, amount: o.target.amount ?? null, spell: o.target.spell_name ?? null, harmful: o.action === 'cast' ? o.safety.harmful : null, leader: o.target.leader ?? null };
+        name: o.object?.name ?? (o.target.name || null), shape: o.target.shape ?? null, facing: o.target.facing ?? null, item: o.target.item ?? null, amount: o.target.amount ?? null, spell: o.target.spell_name ?? null, harmful: o.action === 'cast' ? o.safety.harmful : null, leader: o.target.leader ?? null };
     });
   }
 
@@ -317,7 +366,7 @@ export class PersonOrders {
     const a = o.ally, progress = o.progress ?? null;
     return { order_id: a?.order_id ?? o.id, agent: o.agent, kind: a?.kind ?? o.action, state: o.state, detail: inWords(o), since: o.createdAt, changed_at: o.endedAt ?? o.stateAt ?? o.createdAt,
       ...(o.code ? { code: o.code } : {}), ...(o.object && !ROAM.has(o.action) ? { name: o.object.name } : o.target.name ? { name: o.target.name } : {}), ...(o.target.leader ? { leader: o.target.leader } : {}),
-      ...(o.target.item ? { name: o.target.item } : {}), room: o.target.destination_room ?? o.room, ...(o.many ? { count: o.many.done } : {}), ...(progress ? { progress } : {}) };
+      ...(o.target.item ? { name: o.target.item } : {}), room: o.target.destination_room ?? o.room, ...(o.many ? { count: o.many.done } : {}), to: goingTo(o), ...(o.target.shape && !o.done ? { formation: { shape: o.target.shape, place: a?.order?.first_place ?? 1 } } : {}), ...(progress ? { progress } : {}) };
   }
 
   // ---- one round: read each claimed client's file, judge its order, write what changed
@@ -421,7 +470,7 @@ export class PersonOrders {
       if (!slot.out) return;
       if (!this.#alive(pid, this.#facts(slot.agent))) { slot.out = null; await fsp.rm(file, { force: true }); return; }
     }
-    const shown = orders.map(o => { const d = this.#drawn(o, now); return slot.rec?.caps.includes('orders2') ? d : { ...d, marks: [], count: null, next: null, bring: null, leader: null, from: null }; });
+    const shown = orders.map(o => { const d = this.#drawn(o, now); return slot.rec?.caps.includes('orders2') ? d : { ...d, marks: [], count: null, next: null, bring: null, leader: null, from: null, item: null, formation: null }; });
     const key = JSON.stringify([pid, session, status, shown.map((o, i) => ({ ...o, left_ms: this.#deadline(orders[i]) }))]);
     if (slot.out?.key === key && now - slot.out.at < HEARTBEAT_MS) return;
     await this.#folders();
@@ -430,7 +479,7 @@ export class PersonOrders {
   }
 
   #drawn(o, now) {
-    const t = o.target, at = o.action === 'exit' || o.action === 'move' || o.action === 'hold';
+    const t = o.target, at = ['exit', 'move', 'hold', 'formation'].includes(o.action);
     const marks = o.many ? o.many.here.map(x => ({ object_id: x.id, name: x.name })) : o.object ? [{ object_id: o.object.id, name: o.object.name }] : o.leadId ? [{ object_id: o.leadId, name: t.leader }] : [];
     const spot = o.action === 'take' && o.object?.place ? { col: Math.floor(o.object.place.col), row: Math.floor(o.object.place.row) } : null;
     const room = 'destination_room' in t ? this.#room(t.destination_room) : null;
@@ -438,7 +487,8 @@ export class PersonOrders {
       room_resource: o.room_resource, room_security: o.room_security, quiet: o.quiet, title: titleOf(o, room),
       ground: at ? { col: t.col, row: t.row } : spot,
       marks: marks.slice(0, 32), count: o.many ? { done: o.many.done, left: o.many.here.length } : null, next: o.done ? null : o.next ?? null,
-      bring: o.action === 'bring' ? { item: t.item, amount: t.amount, asker: t.leader } : null, leader: t.leader ?? null, from: o.from ?? null,
+      bring: HANDS_OVER.has(o.action) ? { item: t.item, amount: t.amount, asker: t.leader } : null, leader: t.leader ?? null, from: o.from ?? null,
+      item: ANYWHERE.has(o.action) ? t.item ?? null : null, formation: t.shape ? { shape: t.shape, facing: t.facing } : null,
       object: o.object ? { object_id: o.object.id, name: o.object.name,
         friendly: o.action === 'regroup' || o.action === 'take' || (o.action === 'cast' && !o.safety.harmful) } : null,
       destination: room, spell: o.action === 'cast' ? { name: t.spell_name, harmful: o.safety.harmful } : null };
@@ -465,12 +515,15 @@ export class PersonOrders {
       refuse('no-client', 'not in the game yet');
     if (!rec.caps.includes('orders')) refuse('no-display', 'no order display on their client');
     if (NEW_KINDS.has(click.action) && !rec.caps.includes('orders2')) refuse('no-display', 'their client cannot show that kind of order');
+    if (NEWEST_KINDS.has(click.action) && !(rec.kinds ? rec.kinds.includes(click.action) : rec.caps.includes('orders2') && rec.caps.includes('orders3')))
+      refuse('no-display', 'their client cannot show that kind of order');
     if (!rec.display || this.#share(b.agent)?.accepting === false) refuse('hidden', 'orders are hidden on their screen');
     const where = whereabouts(f.look, rec);
     if (b.character !== f.character || rec.player_id !== b.player_id || rec.room_resource !== b.room_resource_id ||
         rec.room_security !== b.room_security_u32 || (where.num !== null && where.num !== b.room))
       refuse('changed', 'the character or its room changed; click again');
     const object = this.#target(click, safety, f.look, rec, where.live);
+    this.#inHand(click, f);
 
     slot.clicks = slot.clicks.filter(t => now - t < 1000);
     if (slot.clicks.length >= RATE) refuse('rate', 'too many orders at once');
@@ -482,7 +535,7 @@ export class PersonOrders {
     else {
       if (o) this.#end(slot, 'replaced', '');
       this.#create(slot, click, next, rec, now);
-      const carried = ['take', 'take_all'].includes(click.action) ? click.target.name : click.action === 'bring' ? click.target.item : null;
+      const carried = ['take', 'take_all'].includes(click.action) ? click.target.name : HANDS_OVER.has(click.action) ? click.target.item : null;
       if (carried) slot.order.pack = { name: carried, base: this.#carried(f, carried), last: null, given: 0 };
       if (MANY.has(click.action)) slot.order.many = { here: [], done: 0, seen: 0, gone: new Map(), ids: new Set(), noneAt: null, watchId: null, near: null };
     }
@@ -493,16 +546,27 @@ export class PersonOrders {
     return this.#view(mine, click.id);
   }
 
+  /** A person is not asked for what they plainly cannot do, nor for what nobody could see them do. */
+  #inHand(click, f) {
+    if (!['use', 'equip'].includes(click.action)) return;
+    const { item } = click.target;
+    if (click.action === 'equip') {
+      if (typeof f.worn !== 'function') refuse('bad-target', 'what they wear cannot be seen from here, so nobody could tell when it is done');
+      if (this.#wears(f, item) === true) refuse('bad-target', `they are wearing ${item} already`);
+    }
+    if (this.#carried(f, item) === 0) refuse('bad-target', `they have no ${item}`);
+  }
+
   // The PvE rules. Everything a target must be, in the room as it is this moment.
   #target(click, safety, look, rec, live) {
     const { action, target: t } = click;
-    if (action === 'move' || action === 'hold') {
+    if (action === 'move' || action === 'hold' || action === 'formation') {
       const size = look?.room?.size;
       if ((size?.cols && t.col > size.cols) || (size?.rows && t.row > size.rows)) refuse('bad-target', 'that square is outside the room');
       return null;
     }
-    if (action === 'exit' || action === 'route') return null;
-    if (action === 'follow' || action === 'bring' || action === 'assist') {
+    if (action === 'exit' || TO_ROOM.has(action) || ANYWHERE.has(action)) return null;
+    if (ROAM.has(action)) {
       if (sameText(t.leader, click.binding.character)) refuse('bad-target', 'they cannot follow themselves');
       if (action !== 'assist' || !t.object_id) return null;
       const found = live ? others(look).find(o => o.id === t.object_id && o.name === t.name) : null;
@@ -557,7 +621,7 @@ export class PersonOrders {
     if (moved) { o.rev++; o.quiet = o.shown || o.quiet; o.path = []; o.anchor = null; o.progressAt = now; o.seenKeys = new Set(); o.watchId = null; }
   }
 
-  #limit(next) { return next.action === 'hold' ? (next.target.seconds + 30) * 1000 : LIMIT_MS[next.action]; }
+  #limit(next) { return next.action === 'formation' && next.target.leader ? BESIDE_LIMIT_MS : next.action === 'hold' ? (next.target.seconds + 30) * 1000 : LIMIT_MS[next.action]; }
   // Nobody has asked about any order for a minute: it may not outlive the commander for long.
   // Worked out each time, so a commander who comes back gets the full time back.
   #deadline(o) {
@@ -591,12 +655,13 @@ export class PersonOrders {
 
     // 2. Still in a room where the order means something?
     const where = whereabouts(look, heard);
-    if (ROAM.has(o.action) && where && (where.resource !== o.room_resource || where.security !== o.room_security || where.num !== null && o.room !== null && where.num !== o.room)) {
+    const along = ROAM.has(o.action) || ANYWHERE.has(o.action);
+    if (along && where && (where.resource !== o.room_resource || where.security !== o.room_security || where.num !== null && o.room !== null && where.num !== o.room)) {
       if (where.num !== null && this.isUnderworld({ num: where.num, name: look?.room?.name ?? null })) return end('expired', 'died');
       Object.assign(o, { room_resource: where.resource, room_security: where.security, room: where.num ?? o.room, watchId: null, seenKeys: new Set() });
       if (o.action === 'assist') o.object = null;
     }
-    if (ROAM.has(o.action) && where?.num) o.room = where.num;
+    if (along && where?.num) o.room = where.num;
     this.#way(o, where, look);
     const here = !where || (where.resource === o.room_resource && where.security === o.room_security && (where.num === null || where.num === o.room));
     const roomKey = where ? where.resource + ':' + where.security : o.roomKey;
@@ -610,7 +675,9 @@ export class PersonOrders {
       if (IN_ROOM.has(o.action) && (known || now - o.changedAt >= ROOM_KNOWN_MS)) return end('expired', 'left-room');
       if (o.action === 'exit' && known) return end('expired', 'left-room');
     }
-    if (here && o.action === 'route' && where?.num === o.target.destination_room) return end('completed', '');
+    if (here && TO_ROOM.has(o.action) && where?.num === o.target.destination_room) return end('completed', '');
+
+    if (o.action === 'equip' && this.#wears(f, o.target.item) === true) return end('completed', '');
 
     // 3. Still allowed? The same rules as at the click, for as long as the order lives.
     if (here && where?.live) {
@@ -636,8 +703,9 @@ export class PersonOrders {
     else { o.measured = false; o.distance = null; o.progressAt = now; }
     if (here && saidNow('near') && (o.action === 'move' || o.action === 'regroup' || (o.action === 'exit' && o.target.destination_room === o.room)))
       return end('completed', '');
-    // Only a cast or a hold can be finished by saying so. Everything else needs evidence.
-    if (saidNow('done') && (o.action === 'cast' || o.action === 'hold') && o.acceptedAt !== null && now - o.acceptedAt >= TAP_AGAIN_MS)
+    if (here && o.action === 'formation' && !o.target.leader && o.shown && o.measured && o.distance <= PLACE_NEAR) return end('completed', '');
+    // Only what nothing can measure is finished by saying so. Everything else needs evidence.
+    if (saidNow('done') && BY_WORD.has(o.action) && o.acceptedAt !== null && now - o.acceptedAt >= TAP_AGAIN_MS)
       return end('completed', '');
     if (here && o.action === 'hold' && o.shown && now >= o.createdAt + o.target.seconds * 1000 && o.measured && o.distance <= 2) return end('completed', '');
 
@@ -645,9 +713,10 @@ export class PersonOrders {
     const foe = o.action === 'attack' || (o.action === 'assist' && o.object) ? heard?.target?.object_id === o.object.id
       : o.action === 'attack_all' && !!heard?.target && o.many.ids.has(heard.target.object_id);
     const engaged = here && (foe || (['attack', 'attack_all'].includes(o.action) && o.measured && o.distance <= 2)
-      || (['follow', 'assist'].includes(o.action) && o.acceptedAt !== null && o.measured && o.distance <= WITH_LEADER));
+      || (['follow', 'assist'].includes(o.action) && o.acceptedAt !== null && o.measured && o.distance <= WITH_LEADER)
+      || (o.action === 'formation' && o.acceptedAt !== null && o.measured && o.distance <= PLACE_NEAR));
     const before = o.state;
-    const closer = o.measured && ['move', 'exit', 'regroup', 'take', 'take_all', 'attack_all', 'follow', 'assist', 'bring'].includes(o.action) && o.path.some(p => now - p.at <= 3000 && p.d - o.distance >= 3);
+    const closer = o.measured && ['move', 'exit', 'regroup', 'take', 'take_all', 'attack_all', 'follow', 'assist', 'bring', 'give', 'formation'].includes(o.action) && o.path.some(p => now - p.at <= 3000 && p.d - o.distance >= 3);
     if (engaged) o.progressAt = now;
     if (o.state === 'doing') { if (now - o.progressAt >= STALL_MS) o.state = 'stalled'; }
     else if (o.state === 'stalled') { if (o.progressAt === now) o.state = 'doing'; }
@@ -695,6 +764,8 @@ export class PersonOrders {
   // ---- the kinds that are about many things, about a leader, or about what is in the pack
   #carried(f, name) { try { const n = f?.carried?.(name); return Number.isFinite(n) ? n : null; } catch { return null; } }
 
+  #wears(f, name) { try { const on = f?.worn?.(name); return typeof on === 'boolean' ? on : null; } catch { return null; } }
+
   /** All of one name, as they stand now. One that is gone for a moment is counted; a save, which renumbers all, is not. */
   #watchMany(o, look, f, now) {
     const m = o.many;
@@ -719,7 +790,7 @@ export class PersonOrders {
   }
 
   #watchLeader(o, look, f, now) {
-    if (!ROAM.has(o.action)) return null;
+    if (!ROAM.has(o.action) && !(o.action === 'formation' && o.target.leader)) return null;
     const him = others(look).find(x => isPlayer(x) && sameText(x.name, o.target.leader)) ?? null;
     o.leadId = him?.id ?? null; o.leadPlace = placeOf(him);
     if (him) o.leadAt = now;
@@ -728,7 +799,13 @@ export class PersonOrders {
       const foe = others(look).find(x => x.id === o.target.object_id && x.name === o.target.name);
       if (foe && canAttack(foe)) o.object = { id: foe.id, name: foe.name, self: false, player: false, place: placeOf(foe) };
     }
-    if (o.action !== 'bring') return null;
+    if (o.action === 'formation' && him && now - (o.placedAt ?? 0) >= PLACE_AGAIN_MS) {
+      const at = this.#placeSquare({ leader: o.leadPlace, shape: o.target.shape, facing: o.target.facing, place: o.target.place, room: o.room });
+      if (at && (at.col !== o.target.col || at.row !== o.target.row)) {
+        o.target = { ...o.target, ...at }; o.rev++; o.quiet = true; o.placedAt = now; o.path = []; o.anchor = null; o.progressAt = now;
+      }
+    }
+    if (!HANDS_OVER.has(o.action)) return null;
     const have = this.#carried(f, o.target.item), p = o.pack;
     if (have === null) return null;
     if (p.last !== null && have < p.last && now - (o.leadAt ?? -Infinity) <= LEADER_SEEN_MS) p.given += p.last - have;
@@ -751,7 +828,7 @@ export class PersonOrders {
     o.next = null; o.progress = null;
     const here = where?.num ?? null;
     if (here === null) return;
-    let goal = o.action === 'route' ? o.target.destination_room : null;
+    let goal = TO_ROOM.has(o.action) ? o.target.destination_room : null;
     if (ROAM.has(o.action) && this.#now() - (o.leadAt ?? -Infinity) > LEADER_SEEN_MS) { try { goal = this.whereIs(o.target.leader) ?? null; } catch { goal = null; } }
     if (!integer(goal) || goal === here) return;
     if (o.lastRoom !== here) { if (o.lastRoom !== undefined) o.crossed = (o.crossed ?? 0) + 1; o.lastRoom = here; }
@@ -830,6 +907,9 @@ function isUpdate(o, next, now) {
   if (o.action !== next.action) return false;
   if (o.action === 'move' || o.action === 'hold')
     return now - o.clickedAt <= UPDATE_MS || apart(centre(o.target.col, o.target.row), centre(next.target.col, next.target.row)) <= UPDATE_SQUARES;
+  // Beside the same leader the square moves; on the ground a shifted one is a walk like any other.
+  if (o.action === 'formation') return sameText(o.target.leader, next.target.leader) && (!!o.target.leader ||
+    now - o.clickedAt <= UPDATE_MS || apart(centre(o.target.col, o.target.row), centre(next.target.col, next.target.row)) <= UPDATE_SQUARES);
   if (o.action === 'follow' || o.action === 'assist') return sameText(o.target.leader, next.target.leader);
   if (o.object || next.object) return o.object?.id === next.object?.id && o.target.spell_id === next.target.spell_id;
   return JSON.stringify(o.target) === JSON.stringify(next.target);
@@ -848,9 +928,37 @@ function titleOf(o, room) {
     case 'follow': return `Follow ${o.target.leader}`;
     case 'assist': return o.object ? `Help ${o.target.leader}: attack ${o.object.name}` : `Fight beside ${o.target.leader}`;
     case 'bring': return `Bring ${o.target.leader} ${o.target.amount} ${o.target.item}`;
+    case 'give': return `Give ${o.target.leader} ${o.target.amount} ${o.target.item}`;
+    case 'retreat': return `Retreat to ${room.name}`;
+    case 'formation': return o.target.leader ? `Form a ${o.target.shape} with ${o.target.leader}` : `Form a ${o.target.shape} here`;
+    case 'use': return `Use ${o.target.item}`;
+    case 'equip': return `Put on ${o.target.item}`;
+    case 'rest': return 'Rest';
     default: return `Go to ${o.action === 'regroup' ? o.object.name : room.name}`;
   }
 }
+
+/** `give` is no order for a bot, so the bots' own check does not know it. */
+export function checkGive(order) {
+  const bad = why => refuse('bad-order', why, 400), { kind, item, amount, leader, ...more } = order, extra = Object.keys(more)[0];
+  if (extra) bad(`give does not take "${extra}"`);
+  if (!label(item) || !label(leader)) bad(`give needs "${label(item) ? 'leader' : 'item'}"`);
+  if (amount !== undefined && !integer(amount, 1, 100000)) bad('give: invalid "amount"');
+  return { ...order };
+}
+
+/** Where an order leads, for a marker on the commander's screen; null when there is no such place. */
+function goingTo(o) {
+  if (o.done || ANYWHERE.has(o.action)) return null;
+  if (o.object && !o.object.self) return { object_id: o.object.id, name: o.object.name };
+  if (o.leadId && o.target.leader && o.action !== 'formation') return { object_id: o.leadId, name: o.target.leader };
+  if ('destination_room' in o.target) return { room: o.target.destination_room, col: null, row: null };
+  return 'col' in o.target ? { room: o.room, col: Math.floor(o.target.col), row: Math.floor(o.target.row) } : null;
+}
+
+const NOT_FOR_PEOPLE = { safety: 'a person sets their own safety', stance: 'a person decides for themselves when to fight', support: 'name the spell for a person: a cast order',
+  eat: 'a person eats when they like', unequip: 'a person takes off what they like', errand: 'a person does their own errands', receive: 'a person takes what they are offered by themselves',
+  say: 'a person speaks for themselves' };
 
 /** An order's state in the few words a commander's list has room for. */
 function inWords(o) {
@@ -859,9 +967,9 @@ function inWords(o) {
     case 'asked': return 'asked';
     case 'seen': return 'has seen it';
     case 'accepted': return left || 'said yes';
-    case 'doing': return left || (o.action === 'route' || o.next ? 'on the way' : o.action === 'follow' ? 'with you' : ['attack', 'assist'].includes(o.action) && o.object ? `at the ${o.object.name}` : 'doing it');
+    case 'doing': return left || (o.action === 'route' || o.next ? 'on the way' : o.action === 'follow' ? 'with you' : o.action === 'formation' ? (o.measured && o.distance <= PLACE_NEAR ? 'in place' : 'on the way to their place') : ['attack', 'assist'].includes(o.action) && o.object ? `at the ${o.object.name}` : 'doing it');
     case 'stalled': return left || 'not moving';
-    case 'completed': return 'done';
+    case 'completed': return { formation: 'in place', equip: 'wearing it', retreat: 'safe', use: 'has used it' }[o.action] ?? 'done';
     case 'declined': return 'said no';
     case 'cancelled': return 'stood down';
     case 'replaced': return 'a newer order';

@@ -24,16 +24,20 @@
 //            room_security, quiet, title, ground:{col,row}|null, object:{object_id,name,friendly}|null,
 //            destination:{room_resource,name}|null, spell:{name,harmful}|null,
 //            marks:[{object_id,name}], count:{done,left}|null, next:{col,row,room,name,rooms_left|null}|null,
-//            bring:{item,amount,asker}|null, leader:name|null, from:name|null }] }
+//            bring:{item,amount,asker}|null, leader:name|null, from:name|null,
+//            item:name|null, formation:{shape,facing}|null }] }
 //   ground is a whole 1-based square. A room_resource of 0 means not known.
-//   The last six are for a client with the cap `orders2`, and are absent when not said; an older reader skips their rows.
+//   From `marks` on they are for a client with the cap `orders2` (the last two: `orders3`), and are absent when not said; an older reader skips their rows.
 
 export const GUIDE_MAX_BYTES = 32768;
 export const GUIDE_FRESH_MS = 6000;
 export const GUIDE_FACTS = Object.freeze(['shown', 'seen', 'accepted', 'declined', 'near', 'lost', 'invalid', 'done']);
 // The second line needs the client's cap `orders2`: an older client cannot draw them.
 export const ORDER_ACTIONS2 = Object.freeze(['attack_all', 'take', 'take_all', 'follow', 'assist', 'bring']);
-export const ORDER_ACTIONS = Object.freeze(['move', 'attack', 'exit', 'cast', 'route', 'hold', 'regroup', ...ORDER_ACTIONS2]);
+// And these need `orders3` beside it.
+export const ORDER_ACTIONS3 = Object.freeze(['retreat', 'formation', 'give', 'use', 'equip', 'rest']);
+export const FORMATION_SHAPES = Object.freeze(['line', 'column', 'wedge']);
+export const ORDER_ACTIONS = Object.freeze(['move', 'attack', 'exit', 'cast', 'route', 'hold', 'regroup', ...ORDER_ACTIONS2, ...ORDER_ACTIONS3]);
 export const ORDER_ENDED = Object.freeze(['completed', 'declined', 'expired', 'cancelled', 'replaced', 'failed']);
 export const ORDER_STATES = Object.freeze(['asked', 'seen', 'accepted', 'doing', 'stalled', ...ORDER_ENDED]);
 
@@ -138,6 +142,8 @@ export function parseGuide(source, now = Date.now()) {
       I: ['bring', f => ({ item: text(f[2]), amount: int(f[3], 1), asker: text(f[4]) })],
       L: ['leader', f => text(f[2])],
       A: ['from', f => text(f[2])],
+      E: ['item', f => text(f[2])],
+      F: ['formation', f => ({ shape: FORMATION_SHAPES.includes(f[2]) ? f[2] : bad(), facing: int(f[3], 0, 359) })],
     };
     for (const f of rows) if (f[0] === 'M') {
       const order = byId.get(token(f[1])), mark = { object_id: int(f[2], 1), name: text(f[3]) };
@@ -212,6 +218,8 @@ export function renderGuide(v) {
     if (o.bring) rows.push(['I', id, outText('item', o.bring.item), outInt('amount', o.bring.amount, 1), encodeGuideText(o.bring.asker)]);
     if (o.leader) rows.push(['L', id, outText('leader', o.leader)]);
     if (o.from) rows.push(['A', id, outText('from', o.from)]);
+    if (o.item) rows.push(['E', id, outText('item', o.item)]);
+    if (o.formation) rows.push(['F', id, outOne('shape', o.formation.shape, FORMATION_SHAPES), outInt('facing', o.formation.facing, 0, 359)]);
   }
   return finish(rows);
 }

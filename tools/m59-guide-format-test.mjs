@@ -42,6 +42,10 @@ test('view: every action, literal text and record in both directions', () => {
     ['follow', [['N', ID, 1, 9, 11, 'Old%20Inn', 2], ['L', ID, 'Test%20Lead']], { next: { col: 1, row: 9, room: 11, name: 'Old Inn', rooms_left: 2 }, leader: 'Test Lead' }],
     ['assist', [['N', ID, 1, 9, 11, 'Old%20Inn', '-'], ['L', ID, 'Test%20Lead']], { next: { col: 1, row: 9, room: 11, name: 'Old Inn', rooms_left: null }, leader: 'Test Lead' }],
     ['bring', [['I', ID, 'Test%20Herb', 10, 'Test%20Lead'], ['L', ID, 'Test%20Lead']], { bring: { item: 'Test Herb', amount: 10, asker: 'Test Lead' }, leader: 'Test Lead' }],
+    ['retreat', [['D', ID, 1011, 'Old%20Inn'], ['N', ID, 1, 9, 11, 'Old%20Inn', 1]], { destination: { room_resource: 1011, name: 'Old Inn' }, next: { col: 1, row: 9, room: 11, name: 'Old Inn', rooms_left: 1 } }],
+    ['formation', [['G', ID, 24, 20], ['L', ID, 'Test%20Lead'], ['F', ID, 'wedge', 90]], { ground: { col: 24, row: 20 }, leader: 'Test Lead', formation: { shape: 'wedge', facing: 90 } }],
+    ['give', [['I', ID, 'Test%20Herb', 10, 'Test%20Lead'], ['L', ID, 'Test%20Lead']], { bring: { item: 'Test Herb', amount: 10, asker: 'Test Lead' }, leader: 'Test Lead' }],
+    ['use', [['E', ID, 'Test%20Herb']], { item: 'Test Herb' }], ['equip', [['E', ID, 'Test%20Mace']], { item: 'Test Mace' }], ['rest', [], {}],
   ];
   assert.deepEqual(CASES.map(c => c[0]).sort(), [...F.ORDER_ACTIONS].sort());
   for (const [action, rows, extra] of CASES) {

@@ -27,7 +27,7 @@ A lease never vouches for a local pid, nor a process for a relayed one. On this 
 
 1. **The client reports facts; the book decides states.** The client says `shown`, `accepted` or
    `near`. It cannot say "completed", and no text it wrote is passed on to C&C.
-2. **"I did it" is accepted only where nothing can be measured.** A cast and a hold end when the
+2. **"I did it" is accepted only where nothing can be measured.** A cast, a hold, a use and a rest end when the
    person says so. A move, attack, exit, regroup or route ends only on evidence.
 
 ## States
@@ -56,11 +56,22 @@ A lease never vouches for a local pid, nor a process for a relayed one. On this 
 | hold | they answer again, or its time ends with them within 2 squares | its time + 30 s |
 | take, take_all, bring | the pack shows it, or it left the floor or was handed over | take 120 s, the others 10 min |
 | attack_all | none of that name was seen for a while, `count` says how many | 10 min |
+| retreat | they are in that safe room | 45 min |
+| formation | on fixed ground: they stand within 1.5 squares of their own square. Round a leader: never | 3 min; 4 h |
+| give | as bring: that many left the pack while the one who asked was in the room | 10 min |
+| equip | the server shows it worn | 2 min |
+| use, rest | they say so, 1.5 s or more after accepting | 2 min, 30 min |
 | follow, assist | never by itself: a stand down or a newer order ends it | 4 h |
 
 **Players without a harness client** (the bridges of other games) are people here too. They report through
 `POST /v1/ally/me` every second (`p-...` names, gone 10 s after the last report); the same book, the same evidence. For
 `move` it is their bridge that says `near`, from the square the game server showed.
+
+**The newest six kinds** (retreat, formation, give, use, equip, rest) go only to a screen that can draw them: the cap `orders3` beside
+`orders2` in the guide file, or `kinds` in a bridge player's report. Anybody else is refused as `no-display`. `use`, `equip` and `rest` belong to
+no room. Round a leader the formation square follows him, the answer given still counts, and nothing makes a sound. `equip` is refused when nobody
+can see what they wear: for a fleet character without the watcher's picture of the pack, and for a bridge player whose report has no `worn`. A bridge
+player who does not share his pack must say it by name in `wearing` (`{"mace":true}`, as `carried` does): ids alone name nothing.
 
 If no companion has called for 60 s, an order has at most 30 s left. A companion that comes back gets
 the full time back.

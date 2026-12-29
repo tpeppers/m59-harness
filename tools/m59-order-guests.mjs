@@ -10,6 +10,7 @@
 // stored: turning a part off removes it at that same report.
 import { createHash } from 'node:crypto';
 import { shareOf, DETAIL_PARTS } from './m59-ally-data.mjs';
+import { ORDER_ACTIONS3 } from './m59-guide-format.mjs';
 
 export const GUEST_GONE_MS = 15_000;
 export const GUEST_PID = 8_500_000_000_000;       // inside the made-up range: never a process of this computer
@@ -46,11 +47,15 @@ export class OrderGuests {
       ...(num(o.col) && num(o.row) ? { col: o.col, row: o.row, x: o.col * 64, y: o.row * 64 } : {}),
       is_player: o.is_player !== false, can: list(o.can).filter(c => c === 'attack' || c === 'get') }));
     const carried = new Map(Object.entries(v.carried ?? {}).filter(([k, n]) => text(k) && int(n)).map(([k, n]) => [k.toLowerCase(), n]));
+    // WHAT HE WEARS: ids, and by name only what an order asks about (`wearing`, as `carried` does) or what he shares.
+    const worn = Array.isArray(v.worn) ? new Set(v.worn.filter(n => int(n, 1)).slice(0, 64)) : null;
+    const wearing = new Map(Object.entries(v.wearing ?? {}).filter(([k, on]) => text(k) && typeof on === 'boolean').map(([k, on]) => [k.toLowerCase(), on]));
     const gauge = g => Number.isFinite(g?.value) ? { value: g.value, max: Number.isFinite(g.max) ? g.max : null } : null;
     const before = this.#guests.get(agent);
     const g = {
       agent, at: now, pid: before && before.session === v.session ? before.pid : GUEST_PID + ++this.#serial, session: v.session,
-      character: v.character, server: v.server, accepting: v.accepting === true, share, carried,
+      character: v.character, server: v.server, accepting: v.accepting === true, share, carried, worn, wearing,
+      kinds: ORDER_ACTIONS3.filter(k => list(v.kinds).includes(k)),            // of the newest kinds, those his game can draw
       dead: v.dead === true, spells: list(v.spells).filter(s => text(s)).slice(0, 200),
       room: room ?? { num: null, name: null, size: null },
       // Only what is shared is kept.
@@ -63,7 +68,7 @@ export class OrderGuests {
         gains: list(v.abilities.gains).filter(s => text(s?.name)).slice(0, 20) } : null,
     };
     g.rec = { at: now, pid: g.pid, session: g.session, server: g.server, account: 'guest', character: g.character, player_id: v.player_id, room_object: 0,
-      room_resource: v.room_resource, room_security: v.room_security, caps: ['orders', 'orders2'], front: v.front !== false, display: v.display === true && g.accepting,
+      room_resource: v.room_resource, room_security: v.room_security, caps: ['orders', 'orders2'], kinds: g.kinds, front: v.front !== false, display: v.display === true && g.accepting,
       idle_s: int(v.idle_s) ? v.idle_s : 0,
       position: place && place.col >= 1 && place.row >= 1 ? { x: Math.round((place.col - 1) * 1024), y: Math.round((place.row - 1) * 1024), angle: 0 } : null,
       target: int(v.target?.object_id, 1) && text(v.target?.name, 256) ? { object_id: v.target.object_id, name: v.target.name } : null,
@@ -86,6 +91,8 @@ export class OrderGuests {
     if (!g) return null;
     const health = g.vitals?.health;
     return { holder: 'person', guest: true, claimPid: g.pid, lease: { until: g.at + GUEST_GONE_MS }, account: 'guest', character: g.character, server: g.server, look: g.look,
+      worn: g.worn && (name => { const n = String(name).toLowerCase(), named = g.pack?.items.filter(i => i.name.toLowerCase() === n && i.id !== null) ?? [];
+        return g.wearing.get(n) ?? (named.length ? named.some(i => g.worn.has(i.id)) : null); }),
       health_pct: g.dead ? 0 : health?.max > 0 ? Math.round(100 * health.value / health.max) : null, carried: name => g.carried.get(String(name).toLowerCase()) ?? null };
   }
 }

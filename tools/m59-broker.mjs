@@ -80,7 +80,7 @@ import { World, spreadEdges, boundedSilentGo, boundedRegionEntry,
          doorSettleMs, remainingDoorSettle } from './m59-world.mjs';
 import { keeperView } from './m59-render-projection.mjs';
 import { brokerRtsGenerationClock } from './m59-rts-generation.mjs';
-import { loadMap, movementMapReadiness, resolveRoom, forgetInferredExit, findPath, buildReverseEdges }
+import { loadMap, movementMapReadiness, resolveRoom, forgetInferredExit, findPath, buildReverseEdges, hazardReason }
   from './m59-map.mjs';
 // UNION OF BOTH SIDES. Ours added loadRoo/buildAllRoomGeometry for the keeper split;
 // upstream added clientToProtocol for its collision work. Same module, both needed.
@@ -151,7 +151,7 @@ import { PLAN_RELAY_PATH, servePlanRelay } from './m59-plan-relay.mjs';
 import { LiveObservation, clientReader, indexRooms } from './m59-live-observation.mjs';
 import { PersonOrders, servePersonOrders, PERSON_ORDERS_PATH } from './m59-person-orders.mjs';
 import { OrderGuests } from './m59-order-guests.mjs';
-import { abilitiesFrom, allyDetail, findRoom, nextExitSquare, shareOf, spellSafety } from './m59-ally-data.mjs';
+import { abilitiesFrom, allyDetail, findRoom, nextExitSquare, safeRoomFrom, shareOf, spellSafety } from './m59-ally-data.mjs';
 import { GUIDE_RELAY_PATH, serveGuideRelay, forgetGuide, leaseFacts, claimPidAlive } from './m59-guide-relay.mjs';
 import { roomPoint } from './m59-room3d.mjs';
 import { readBook, observeShop, npcInfo, whoSells, roomInfo, recent as recentNpcs, WANDERERS } from './m59-worldbook.mjs';
@@ -21980,6 +21980,7 @@ const readAllyDetail = agent => {
 const personOrders = new PersonOrders({
   guests: orderGuests, share: sharedBy, spellSafety,
   nextExit: (from, to, at) => nextExitSquare(worldMap, from, to, at),
+  safeRoom: from => safeRoomFrom(worldMap, from), neverRoom: num => hazardReason(num),
   whereIs: name => {
     const agent = allyOf(name);
     if (agent) { const s = sessions.get(agent); return Number(s?._roomView?.room_num ?? s?._state?.room?.num) || null; }
@@ -21997,7 +21998,10 @@ const personOrders = new PersonOrders({
     const look = liveObservation.compose({ [agent]: raw }, () => facts)[agent];
     const hp = s?._state?.hp, known = Date.now() - (s?._stateAt ?? 0) < 10_000 && hp?.max > 0 && Number.isFinite(hp.value);
     const carried = name => { const h = heldBy(agent), n = String(name).toLowerCase(); return h && h.items.filter(i => String(i?.name ?? '').toLowerCase() === n).reduce((sum, i) => sum + (i.amount > 0 ? i.amount : 1), 0); };
-    return { ...facts, carried, look: look.error ? null : look, health_pct: known ? Math.round(100 * hp.value / hp.max) : null };
+    const on = h => { const e = h && s.client?.equipment?.(); return e?.known ? new Set(e.equipped.map(i => i.id)) : null; };
+    // Without the keeper's picture of the pack nobody can see what they wear, and `worn` is absent.
+    const worn = name => { const h = heldBy(agent), ids = on(h), n = String(name).toLowerCase(); return ids && h.items.some(i => String(i?.name ?? '').toLowerCase() === n && ids.has(i.id)); };
+    return { ...facts, carried, ...(on(heldBy(agent)) ? { worn } : {}), look: look.error ? null : look, health_pct: known ? Math.round(100 * hp.value / hp.max) : null };
   },
 });
 

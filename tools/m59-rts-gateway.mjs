@@ -27,6 +27,7 @@ import { callerHeaders } from './m59-caller.mjs';
 import { plain } from './m59-plain-words.mjs';
 import { createMarket } from './m59-ally-errand.mjs';
 import { ALLY_ORDERS_SCHEMA, AllyOrders, LISTED_KINDS, allyRoster, checkOrder } from './m59-ally-orders.mjs';
+import { checkGive } from './m59-person-orders.mjs';
 import { journeyProgress, placesOf, routeBetween, safeSpotsOf } from './m59-ally-data.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 import { hazardReason } from './m59-map.mjs';
@@ -1569,7 +1570,7 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
     if (people.size) {
       if (body.mode !== undefined && !['replace', 'queue'].includes(body.mode)) throw coded(400, 'bad-order', 'mode is replace or queue');
       if (body.pick) throw coded(400, 'bad-request', 'pick is for bots; ask the person you mean');
-      const order = checkOrder(body.order, { person: true }), done = [], refused = [];
+      const order = body.order?.kind === 'give' ? checkGive(body.order) : checkOrder(body.order, { person: true }), done = [], refused = [];
       for (const [n, agent] of agents.entries()) {
         try {
           if (body.mode === 'queue' && people.get(agent).order) throw coded(409, 'queue-full', 'a person takes one order at a time');

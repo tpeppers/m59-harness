@@ -25,7 +25,8 @@ function world() {
   const dir = mkdtempSync(join(tmpdir(), 'm59-people-')); dirs.push(dir);
   w.guests = new OrderGuests({ now: () => w.now, roomBy: r => { const n = Object.keys(ROOMS).find(k => ROOMS[k][1] === r); return n ? { num: +n, name: ROOMS[n][0], size: { cols: 60, rows: 60 } } : null; }, taken: n => n === 'Fleet Bot' });
   w.book = new PersonOrders({ dir, fleet: 'fixture', brokerPid: 7, now: () => w.now, tickMs: 0, facts: () => null, pidAlive: () => false, agents: () => [], guests: w.guests,
-    roomInfo: n => ROOMS[n] ? { name: ROOMS[n][0], room_resource: ROOMS[n][1] } : null, whereIs: n => n === 'Test Lead' ? w.leaderRoom : null, nextExit: (a, b, at) => nextExitSquare(MAP, a, b, at), spellSafety });
+    roomInfo: n => ROOMS[n] ? { name: ROOMS[n][0], room_resource: ROOMS[n][1] } : null, whereIs: n => n === 'Test Lead' ? w.leaderRoom : null, nextExit: (a, b, at) => nextExitSquare(MAP, a, b, at), spellSafety,
+    safeRoom: () => 11, neverRoom: n => n === 12 ? 'a trap' : null, formationSquare: ({ at, leader, place }) => ({ col: (leader ?? at).col + place, row: (leader ?? at).row }) });
   w.report = () => w.guests.report({ ...w.me, room_resource: ROOMS[w.me.room][1], room_security: 7, facts: w.facts });
   w.run = async (ms, each = () => {}) => { for (const end = w.now + ms; w.now < end;) { w.now += 250; each(); if (!w.silent) w.report(); w.book.allyRows(); await w.book.tick(); } };
   w.ask = order => w.book.ask({ id: `mcs.${++w.n}:x`, agent: AGENT, order, from: 'Test Lead' });
@@ -126,17 +127,86 @@ test('bring: it must leave the pack while the asker is in the room', async () =>
   w.me.carried = { 'test herb': 1 }; await w.run(500); assert.equal(w.row().recent[0].state, 'completed');
 });
 
-test('words of a bot: go is a move here and a route elsewhere; rest and a stale room are refused', async () => {
+test('words of a bot: go is a move here and a route elsewhere; a kind his game cannot draw and a stale room are refused', async () => {
   const w = world(); w.me.objects = [rat(900)]; w.report();
   await w.ask({ kind: 'go', room: 8, col: 20, row: 20 }); assert.equal(w.screen().at(-1).kind, 'move');
   await w.ask({ kind: 'go', room: 12 }); await w.run(250); assert.deepEqual([w.screen().at(-1).kind, w.screen().at(-1).destination.name, w.row().order.progress.left], ['route', 'Far Field', 2]);
-  w.now += 1000; await w.refused('bad-order', { kind: 'rest' }); await w.refused('changed', { kind: 'attack', room: 12, target_id: 900, name: 'giant rat' });
+  w.now += 1000; await w.refused('no-display', { kind: 'rest' }); await w.refused('changed', { kind: 'attack', room: 12, target_id: 900, name: 'giant rat' });
   await w.refused('bad-target', { kind: 'follow', leader: 'Test Rowan' }); await w.refused('bad-target', { kind: 'take', room: 8, target_id: 900 });
   w.me.room = 12; await w.run(500); assert.equal(w.row().recent[0].state, 'completed');
   w.me.room = 8; w.me.objects = [rat(900), lead()]; await w.run(1250);
   await w.refused('players-near', { kind: 'cast', room: 8, spell: 'earthquake' });
   await w.refused('bad-target', { kind: 'cast', room: 8, spell: 'fireball', target_id: 502 });
   await w.ask({ kind: 'cast', room: 8, spell: 'minor heal', target_id: 502 }); assert.deepEqual([w.screen().at(-1).spell, w.screen().at(-1).harmful], ['minor heal', false]);
+});
+
+// ---- the newest kinds
+const KINDS = ['retreat', 'formation', 'give', 'use', 'equip', 'rest'];
+const able = () => { const w = world(); w.me.kinds = KINDS; w.me.worn = []; w.report(); return w; };
+
+test('the newest kinds go only to a game that says it draws them, each by itself; the rest of a bot is refused in words', async () => {
+  const w = world(), LEAD = { leader: 'Test Lead' }; w.me.objects = [lead()];
+  const orders = { retreat: { room: 11 }, formation: { ...LEAD, shape: 'line' }, give: { ...LEAD, item: 'mace' }, use: { item: 'mace' }, equip: { item: 'mace' }, rest: {} };
+  w.me.worn = []; w.report();
+  for (const [kind, more] of Object.entries(orders)) { w.now += 1000; w.report(); await w.refused('no-display', { kind, ...more }); }
+  assert.deepEqual(w.screen(), []);
+  w.me.kinds = ['rest', 'dance']; w.now += 1000; w.report(); await w.ask({ kind: 'rest' }); assert.equal(w.screen()[0].kind, 'rest'); await w.refused('no-display', { kind: 'use', item: 'mace' });
+  for (const order of [{ kind: 'support', what: 'heal' }, { kind: 'errand', what: 'sell' }, { kind: 'stance', stance: 'passive' }, { kind: 'say', text: 'x' }, { kind: 'eat' }, { kind: 'unequip', item: 'x' }, { kind: 'receive' }])
+    await assert.rejects(w.ask(order), e => e.code === 'bad-order' && /^(a person|name the spell)/.test(e.message));
+});
+
+test('retreat: the nearest safe room, the way there, done on arrival; never by saying so', async () => {
+  const w = able(); await w.ask({ kind: 'retreat' }); await w.run(250);
+  const o = w.screen()[0]; assert.deepEqual([o.kind, o.title, o.destination, o.next.to], ['retreat', 'Retreat to Old Inn', { room: 11, name: 'Old Inn' }, 11]);
+  assert.deepEqual(w.row().order.to, { room: 11, col: null, row: null });
+  w.say('accepted'); await w.run(2000); w.say('done'); await w.run(500); assert.equal(w.row().order.state, 'accepted');
+  w.me.room = 11; await w.run(500); assert.deepEqual([w.row().recent[0].state, w.row().recent[0].detail], ['completed', 'safe']);
+  await w.refused('bad-target', { kind: 'retreat' });                                   // there already
+  await assert.rejects(w.ask({ kind: 'retreat', room: 12 }), /nobody is sent there: a trap/);
+});
+
+test('formation: on the ground it ends when he stands there; round the leader the square moves with him and never ends', async () => {
+  const w = able(); await w.ask({ kind: 'formation', leader: 'Test Lead', shape: 'line', facing: 90, col: 20, row: 20, first_place: 3 }); await w.run(250);
+  assert.deepEqual([w.screen()[0].col, w.screen()[0].row, w.screen()[0].shape, w.screen()[0].facing], [23, 20, 'line', 90]);
+  assert.deepEqual(w.row().order.formation, { shape: 'line', place: 3 });
+  w.say('shown'); w.say('accepted'); w.say('done'); await w.run(2500); assert.equal(w.row().order.state, 'accepted', 'saying so is not enough');
+  w.me.col = 23.5; await w.run(500); assert.deepEqual([w.row().recent[0].state, w.row().recent[0].detail], ['completed', 'in place']);
+  await w.refused('bad-target', { kind: 'formation', leader: 'Test Lead', shape: 'wedge' });             // the leader is elsewhere
+  w.me.objects = [lead(502, 30, 20)]; await w.run(250); await w.ask({ kind: 'formation', leader: 'Test Lead', shape: 'wedge', first_place: 2 }); await w.run(250);
+  const now = () => w.screen().at(-1), first = now(); assert.equal(first.col, 32); w.say('shown'); w.say('accepted');
+  w.me.col = 32.5; await w.run(60_000); assert.deepEqual([w.row().order.state, w.row().order.detail], ['doing', 'in place']);
+  w.me.objects = [lead(502, 36, 20)]; await w.run(1500);
+  assert.deepEqual([now().id, now().col, now().quiet, now().rev > first.rev, w.row().order.state !== 'asked'], [first.id, 38, true, true, true]);
+  await w.ask({ kind: 'stand_down' }); assert.equal(w.row().order, null);
+});
+
+test('give: it must leave the pack while the one who asked is in the room', async () => {
+  const w = able(); w.me.carried = { 'test herb': 5 }; w.me.objects = [lead()]; w.report();
+  await w.ask({ kind: 'give', item: 'test herb', amount: 2, leader: 'Test Lead' }); await w.run(500);
+  assert.deepEqual([w.screen()[0].title, w.screen()[0].item, w.screen()[0].amount], ['Give Test Lead 2 test herb', 'test herb', 2]);
+  w.say('accepted'); w.say('done'); await w.run(2000); assert.ok(w.row().order);
+  w.me.carried = { 'test herb': 3 }; await w.run(500); assert.equal(w.row().recent[0].state, 'completed');
+});
+
+test('use and rest end by his word, in any room; equip only when the server shows it worn', async () => {
+  for (const order of [{ kind: 'use', item: 'mace' }, { kind: 'rest' }]) {
+    const w = able(); await w.ask(order); await w.run(500); w.say('done'); await w.run(2000); assert.equal(w.row().order.state, 'asked');
+    w.me.room = 12; await w.run(500); assert.deepEqual([w.screen()[0].here, w.screen()[0].col], [true, null]);
+    w.say('accepted'); await w.run(2000); assert.equal(w.row().recent[0].state, 'completed', order.kind);
+  }
+  const w = able(); await w.ask({ kind: 'equip', item: 'mace' }); w.say('shown'); w.say('accepted'); w.say('done');
+  w.me.worn = [77]; await w.run(3000); assert.equal(w.row().order.state, 'accepted', 'something else is worn');
+  w.me.wearing = { mace: true }; await w.run(500); assert.deepEqual([w.row().recent[0].state, w.row().recent[0].detail], ['completed', 'wearing it']);
+  await assert.rejects(w.ask({ kind: 'equip', item: 'mace' }), /wearing mace already/);
+  w.me.wearing = {}; w.me.carried = { mace: 0 }; w.now += 1000; w.report(); await assert.rejects(w.ask({ kind: 'equip', item: 'mace' }), /they have no mace/); await assert.rejects(w.ask({ kind: 'use', item: 'mace' }), /they have no mace/);
+  await w.refused('bad-order', { kind: 'equip', what: 'best' });
+  w.me.carried = {}; w.me.share = { pack: true }; w.me.pack = [{ id: 77, name: 'mace' }]; w.now += 1000; w.report(); await assert.rejects(w.ask({ kind: 'equip', item: 'mace' }), /wearing mace already/, 'a shared pack names the ids');
+  delete w.me.worn; w.now += 1000; w.report(); await assert.rejects(w.ask({ kind: 'equip', item: 'mace' }), /cannot be seen/);
+});
+
+test('a safe room is an inn that can be reached, or the room they are in when nothing can fight there', async () => {
+  const { safeRoomFrom } = await import('./m59-ally-data.mjs'), { loadMap } = await import('./m59-map.mjs'), map = loadMap();
+  assert.deepEqual([101, 200, 38].map(n => safeRoomFrom(map, n)), [106, 200, 52]); assert.equal(safeRoomFrom(map, 999999), null);
 });
 
 test('nobody reads the roster any more: the order does not outlive its commander for long', async () => {
@@ -161,6 +231,11 @@ test('a debug client gets the new kinds only when it says orders2', async () => 
   caps = ['orders', 'orders2']; now += 1000; write(); await ask(); now += 250; await book.tick();
   const o = parseGuide(readFileSync(join(dir, 'guide', 'out', '42.tsv'), 'utf8'), now).orders[0];
   assert.deepEqual([o.action, o.marks, o.count, o.from], ['attack_all', [{ object_id: 900, name: 'giant rat' }], { done: 0, left: 1 }, 'Test Lead']);
+  const newest = () => book.ask({ id: 'n' + now, agent: 't1', from: 'Test Lead', order: { kind: 'use', item: 'mace' } });
+  now += 1000; write(); await assert.rejects(newest(), e => e.code === 'no-display' && e.message === 'their client cannot show that kind of order');
+  caps = ['orders', 'orders3']; now += 1000; write(); await assert.rejects(newest(), e => e.code === 'no-display');
+  caps = ['orders', 'orders2', 'orders3']; now += 1000; write(); await newest(); now += 250; write(); await book.tick();
+  const u = parseGuide(readFileSync(join(dir, 'guide', 'out', '42.tsv'), 'utf8'), now).orders.at(-1); assert.deepEqual([u.action, u.item, u.title], ['use', 'mace', 'Use mace']);
   accepting = false; now += 1000; write(); await assert.rejects(ask(), e => e.code === 'hidden'); assert.equal(book.allyRows()[0].askable, false);
   await book.close();
 });
