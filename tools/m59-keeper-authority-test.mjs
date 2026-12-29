@@ -64,9 +64,33 @@ assert.ok(keeper.claims.get('work').until - Date.now() <= 30000, 'RTS keeps its 
   const nested = await run('town_trip', { kind: 'shelter', origin: keeperOrigin('shelter') }); await new Promise(r => setTimeout(r, 200));
   assert.equal(nested.ended.length, 0, 'on its way to a wall during a routine trip'); nested.s.moveOrder = null; await nested.done; assert.equal(nested.ended.length, 1, 'after it the routine trip ends');
 }
-{ // ONE SLOW OR LOGGED-OFF BOT DOES NOT END A LEAD: the broker asks the keeper, not its own old picture of the character.
-  const text = readToolSource(new URL('./m59-broker.mjs', import.meta.url), 'utf8'), from = text.indexOf('heartbeatRow(row, {'), part = text.slice(from, text.indexOf('record.agents = retained;', from));
-  assert.ok(from > 0 && part.indexOf('if (p instanceof KeeperProxy) return;') < part.indexOf('s.need();'), 'no "not in game" for a keeper process');
+{ // WHAT ENDS A LEAD, on the broker's own heartbeat code. Not one slow or logged-off bot; at once: handed back,
+  // taken over by right, gone for good.
+  const { heartbeatRow, CommanderLeaseStore, COMMANDER_FACULTIES } = await import('./m59-rts-command.mjs');
+  const text = readToolSource(new URL('./m59-broker.mjs', import.meta.url), 'utf8'), from = text.indexOf('      const wait = { timeoutMs: 5_000 };'), to = text.indexOf('lease_token: record.token };', from);
+  assert.ok(from > 0 && to > from);
+  const beat = new AsyncFunction('a', 'record', 'commanderLeases', 'COMMANDER_DEFAULT_TTL_MS', 'COMMANDER_FACULTIES', 'heartbeatRow', 'routedSession', 'humanHeldNow', 'exactRosterAuthority', 'requireControlEndpoint', 'commanderKeeper', 'KeeperProxy', 'releaseCommanderClaims', 'commanderLeaseView', 'commanderKeeperState',
+    text.slice(from, to) + 'lease_token: record.token };');
+  const world = () => {
+    let t = 1000; const store = new CommanderLeaseStore({ now: () => t }), released = [], bots = {};
+    class Proxy_ { constructor() { this.running = false; this.alive = true; this.renew = async () => ({ renewed: [...COMMANDER_FACULTIES] }); }
+      _processAlive() { return this.alive; } heartbeatFaculties(o) { return this.renew(o); } }
+    for (const n of ['a', 'b']) bots[n] = { keeper: new Proxy_(), person: false, session: { need() { throw new Error('not in game'); } } };
+    const record = store.issue({ server: {}, agents: ['a', 'b'].map(agent => ({ agent, character: agent })), owner: 'me' });
+    const go = () => beat({}, record, store, 20000, COMMANDER_FACULTIES, heartbeatRow, n => bots[n].session, async n => bots[n].person, () => {}, () => {}, n => bots[n].keeper, Proxy_,
+      async (_r, rows) => { released.push(...rows.map(x => x.agent)); }, (_r, outcomes) => ({ agents: outcomes }), () => ({}));
+    return { store, record, released, bots, go, at: v => { t = v; } };
+  };
+  const held = out => out.agents.map(x => x.granted).join();
+  { const w = world(); assert.equal(held(await w.go()), 'true,true', 'out of the game to save its life'); assert.deepEqual(w.released, []); }
+  { const w = world(); w.bots.a.keeper.renew = async () => { throw new Error('timeout'); }; const out = await w.go(); assert.equal(held(out), 'true,true'); assert.equal(out.agents[0].waiting_for, 'timeout'); }
+  { const w = world(); w.bots.a.keeper.renew = async () => { w.at(24000); return { renewed: [...COMMANDER_FACULTIES] }; }; w.at(20000); assert.equal(held(await w.go()), 'true,true', 'asked in time, answered late'); }
+  for (const [why, change, words] of [['a person took the controls', b => { b.person = true; }, /took the controls/], ['another owner by right', b => { b.keeper.renew = async () => ({ renewed: ['work'] }); }, /no longer owned/],
+    ['its keeper has ended', b => { b.keeper.alive = false; }, /has stopped/], ['no keeper', b => { b.keeper = null; }, /no longer available/], ['no such bot any more', b => { b.session = null; }, /absent/]]) {
+    const w = world(); change(w.bots.a); const out = await w.go();
+    assert.equal(held(out), 'false,true', why); assert.match(out.agents[0].blocked_reason, words); assert.deepEqual(w.released, ['a'], `${why}: at once, and only that one`); assert.equal(w.store.activeForAgent('a'), null); assert.ok(w.store.activeForAgent('b')); }
+  { const w = world(); w.bots.a.keeper.renew = async () => { w.store.release(w.record.token); return { renewed: [...COMMANDER_FACULTIES] }; };
+    await assert.rejects(w.go(), /released/, 'handed back while a heartbeat was under way'); assert.equal(w.store.activeForAgent('a'), null); await assert.rejects(w.go(), /released/); }
 }
 const broker = readToolSource(new URL('./m59-broker.mjs', import.meta.url), 'utf8');
 assert.match(broker, /s instanceof KeeperProxy && \['claim', 'heartbeat', 'yield', 'busy', 'free'\][\s\S]{0,200}keeperAction/);

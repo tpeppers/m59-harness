@@ -10849,6 +10849,8 @@ const TOOLS = [
 
       // Together, and none waits long: one slow keeper must not cost the leader the others.
       const wait = { timeoutMs: 5_000 };
+      // It came in time, so the lease runs on from here and does not expire while the keepers are asked.
+      commanderLeases.renew(record.token, a.lease_ms ?? COMMANDER_DEFAULT_TTL_MS);
       const outcomes = await Promise.all(record.agents.map(row => heartbeatRow(row, {
         faculties: COMMANDER_FACULTIES,
         check: async () => {
@@ -10863,7 +10865,8 @@ const TOOLS = [
           if (!p) throw new Error('running keeper is no longer available for fail-back');
           // Behind a keeper process neither "not in game" nor an old snapshot says anything about the claim: the
           // character may be logged off to save its life, and is back in ten seconds. The keeper itself is asked below.
-          if (p instanceof KeeperProxy) return;
+          // Only a keeper process that has ended needs no asking.
+          if (p instanceof KeeperProxy) { if (p._processAlive() === false) throw new Error('its keeper has stopped'); return; }
           s.need();
           if (!p.running) throw new Error('running keeper is no longer available for fail-back');
         },
@@ -10882,10 +10885,7 @@ const TOOLS = [
         commanderLeases.release(record.token);
         return { ...commanderLeaseView(record, outcomes), owner: record.clientOwner };
       }
-      commanderLeases.renew(record.token, a.lease_ms ?? COMMANDER_DEFAULT_TTL_MS);
-      const leaseMs = record.expiresAt - Date.now();
-      await Promise.all(retained.filter(row => !row.quietSince).map(row =>
-        Promise.resolve(commanderKeeper(row.agent)?.heartbeatFaculties({ by: record.owner, leaseMs }, wait)).catch(() => null)));
+      commanderLeases.require(record.token);      // handed back while we asked: nothing is renewed, and that is said
       for (const out of outcomes) Object.assign(out, commanderKeeperState(out.agent));
       return { ...commanderLeaseView(record, outcomes), owner: record.clientOwner,
                lease_token: record.token };
