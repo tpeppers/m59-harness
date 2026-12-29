@@ -135,6 +135,10 @@ test('support: comes within reach, casts on the leader; without spell, mana or h
   assert.equal(w.sent('cast').length, 1);
 });
 
+test('pick: the nearest is in the leader\'s room, though nobody can say where the leader is', async () => {
+  const w = setup({ spells: ['minor heal'], pack: { herb: 5 }, room: SHOP }); w.anna.col = 40; w.bot('b', 10, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('c', 30, 10, { spells: ['minor heal'], pack: { herb: 5 } });
+  const all = ['a', 'b', 'c'], leases = Object.fromEntries(all.map(x => [x, `lease-of-${x}`])); assert.equal((await w.orders.pick({ agents: all, order: { kind: 'support', leader: 'Anna', what: 'heal' }, leases })).agent, 'c');
+});
 test('pick: the nearest that can; the others keep their order; nobody can says why for each', async () => {
   const w = setup({ spells: [] }); w.bot('b', 30, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('c', 20, 10, { spells: ['minor heal'], pack: { herb: 5 } }); w.bot('d', 15, 10, { spells: ['minor heal'], pack: { herb: 5 } });
   const all = ['a', 'b', 'c', 'd'], leases = Object.fromEntries(all.map(a => [a, `lease-of-${a}`])); delete leases.d;      // d is not led by us
@@ -180,6 +184,21 @@ test('retreat: too badly hurt to travel, it takes shelter; where it may not go i
   const w = setup({ hp: 20 }); w.give(['a'], { kind: 'retreat' }); await w.run(8); assert.deepEqual([w.bots.a.col, w.bots.a.row], [12, 10]); assert.equal(w.sent('travel').length, 0); assert.match(w.state('a').order.detail, /sheltering/);
   w.bots.a.hp = 80; await w.run(8); assert.equal(w.bots.a.room, INN);
   const v = setup(); v.noWay = true; v.give(['a'], { kind: 'retreat' }); assert.match((await v.end('a')).join(), /failed,they are not allowed to go there \(Inn, Shop\)/);
+});
+
+test('receive: a trade that was finished on the bot\'s side before the order answered it is still seen by the pack', async () => {
+  const w = setup({ pack: { apple: 3 } }); w.anna.col = 30; w.give(['a'], { kind: 'receive', leader: 'Anna', item: 'apple', amount: 10 });
+  await w.run(4); assert.equal(w.state('a').order.detail, 'coming'); w.bots.a.pack.apple = 13; assert.deepEqual(await w.end('a', 5), ['done', 'got 10 apple']);
+  // Less than was agreed, or something else that came in, is not it.
+  w.give(['a'], { kind: 'receive', leader: 'Anna', item: 'apple', amount: 10 }); await w.run(4); w.bots.a.pack.apple = 17; assert.match((await w.end('a', 70)).join(), /failed,you offered nothing/);
+});
+test('retreat: the walk to shelter is not turned into a journey half way', async () => {
+  const w = setup({ hp: 20 }); w.give(['a'], { kind: 'retreat' }); await w.run(1); assert.equal(w.state('a').order.detail, 'too badly hurt to travel; taking shelter here'); await w.run(1); assert.equal(w.sent('travel').length, 0);
+});
+test('an order that is stopped while the bot is asked how far it is does not stumble over it', async () => {
+  const w = setup(), said = []; w.orders.log = l => said.push(l); w.orders.io.log = l => said.push(l); w.give(['a'], { kind: 'go', room: 7 }); await w.run(1); const rec = w.orders.agents.get('a').current, ask = w.orders.io.call; assert.equal(rec.step.what, 'travel');
+  w.orders.io.call = async (tool, args) => { if (tool === 'tactical_status') rec.step = null; return ask(tool, args); };
+  await w.run(1); w.orders.io.call = ask; assert.doesNotMatch(`${w.state('a').order.detail} ${said.join()}`, /null|went wrong/); assert.deepEqual(await w.end('a', 20), ['done', 'arrived']);
 });
 
 test('formation squares: places from 1, facing, blocked ones replaced, and the same for everybody', () => {
@@ -236,6 +255,12 @@ test('say: goes beside the order; nobody by that name is said', async () => {
   w.give(['a'], { kind: 'say', text: 'hello', to: 'Nobody' }); await w.run(2); assert.match(w.state('a').recent[0].detail, /nobody called Nobody/);
 });
 
+test('say: what others said meanwhile is not a refusal; the server\'s own no is', async () => {
+  const w = setup(), call = w.orders.io.call; let heard = ['Fixture Ally B says, "Ready."', 'You killed the orc.'];
+  w.orders.io.call = async (tool, a) => tool === 'say' ? { spoken: a.text, echoed: null, messages: heard } : call(tool, a);
+  w.give(['a'], { kind: 'say', text: 'Ready.' }); await w.run(2); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['done', 'said it']);
+  heard = ['Your words catch in your throat and you cannot speak.']; w.give(['a'], { kind: 'say', text: 'Ready.' }); await w.run(2); assert.equal(w.state('a').recent[0].state, 'failed'); assert.match(w.state('a').recent[0].detail, /cannot speak/);
+});
 test('errand: buys, pays the rest in, comes back; too little money is said before a step is taken', async () => {
   const w = setup({ purse: 500 }); w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 20, bank_rest: true });
   assert.deepEqual(await w.end('a', 120), ['done', 'bought 20 elderberry for 200; paid in 300']); assert.equal(w.bots.a.room, 1); assert.ok(apart(w.bots.a, { col: 10, row: 10 }) <= 1); assert.deepEqual([w.bots.a.pack.elderberry, w.bots.a.purse], [20, 0]);
@@ -344,7 +369,7 @@ test('the trade window: answered with nothing, and only when it is still exactly
   const c = { rsc: new Map([[1, 'elderberry']]), inventory: [{ id: 3, nameRsc: 1, amount: 5 }], sent: [], counterOffer(items) { this.sent.push(items); }, cancelOffer() { this.sent.push('cancel'); this.trade = null; },
     trade: { role: 'recipient', withId: 50, withName: 'Anna', revision: 4, ours: [], theirs: [{ id: 9, name: 'elderberry', amount: 10 }] } };
   let led = true; const env = { client: c, submit: async (k, fn) => fn(), check: () => { if (!led) throw new Error('no longer led'); } }, at = await allyKeeperAct({ op: 'offer_status' }, env), take = more => allyKeeperAct({ op: 'offer_take', revision: 4, with_id: 50, items: at.trade.items, ...more }, env);
-  assert.deepEqual(at.pack, { elderberry: 5 });
+  assert.deepEqual(at.pack, { elderberry: 5 }); assert.ok(c.tradeHeldUntil > Date.now(), 'the bot itself leaves this trade alone');
   for (const other of [{ revision: 3 }, { with_id: 51 }, { items: [{ id: 9, name: 'elderberry', amount: 11 }] }]) assert.equal((await take(other)).taken, false);
   led = false; await assert.rejects(take()); led = true; assert.deepEqual(c.sent, []);
   assert.equal((await take()).taken, true); assert.deepEqual(c.sent, [[]]);

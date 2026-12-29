@@ -23,6 +23,7 @@ export function commanderArgs(agent, args) {
   return { ...args, commander_by: call.owner };
 }
 
+const TRADE_HELD_MS = 4_000;
 export const COMMANDER_ACTS = Object.freeze(['prices', 'buy', 'sell', 'bank', 'plan', 'offer_status', 'offer_take', 'offer_cancel', 'face']);
 const word = (v, max = 160) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const whole = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
@@ -73,6 +74,9 @@ const sameTable = (a, b) => a.length === b.length && a.every((x, i) => x.id === 
  */
 export async function allyKeeperAct(args, { client: c, submit, check }) {
   check();
+  // Whoever leads the bot asks this while he waits for a trade: until he stops asking, the answer is his, and the bot's
+  // own habit of taking every gift (autopilot/social.mjs) stands back. It would take what was never agreed.
+  if (args.op === 'offer_status') c.tradeHeldUntil = Date.now() + TRADE_HELD_MS;
   if (args.op === 'offer_status') return { trade: offerOf(c), pack: packCounts(c),
     said: (c.eventsSince?.(Math.max(0, (c.evSeq ?? 0) - 40)) ?? []).filter(e => e.kind === 'message' && Date.now() - e.at < 4_000 && /carry|hold|heavy|weight|bulk|full/i.test(e.text ?? '')).map(e => String(e.text)) };
   if (args.op === 'offer_cancel') {

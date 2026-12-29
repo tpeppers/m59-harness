@@ -51,4 +51,12 @@ await test('our own speech echoed back is not a question', async () => {
   assert.deepEqual(spoken, []);
 });
 
+await test('a gift is left alone while a person\'s order answers the trades, and taken afterwards', async () => {
+  const { k } = keeper([]), c = k.s.client, sent = [];
+  Object.assign(c, { trade: { withId: 5, withName: 'Gonzo', revision: 1, theirs: [{ id: 9, name: 'apple', amount: 10 }], ours: [] }, counterOffer: i => sent.push(i), inventory: [], rsc: new Map() });
+  k.progress = () => {}; k.facultyHeld = () => true; k.offerWouldDoubleChalice = () => false;
+  c.tradeHeldUntil = Date.now() + 1000; await k.social(); assert.deepEqual(sent, []);
+  c.tradeHeldUntil = 0; await k.social(); assert.deepEqual(sent, [[]]);
+});
+
 console.log(`\n${tests} passed`);

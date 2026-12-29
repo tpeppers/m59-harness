@@ -12,6 +12,8 @@ import { HEAL_COSTS } from './m59-recovery-heal.mjs';
 
 const STEP_TRIES = 3, SHOWS_MS = 6_000, REAIM_MS = 700, RECEIVE_MS = 60_000, TRADE_ASK_MS = 700, REACH = 3;
 const TOO_HURT = 0.35, FIT_TO_GO = 0.45, FULL = 0.999, BUFF_LASTS_MS = 3 * 60_000;
+// The server's own no to a sentence (user.kod user_no_*). Anything else that is heard is not about it.
+const NOT_SAID = /you cannot speak|cannot send a message|not belong to a guild|no words escape/i;
 const CURSED = /amulet of shadows|ring of lethargy/i;       // they go on and never come off (m59-game.mjs CURSED_ITEMS)
 
 const list = v => Array.isArray(v) ? v : [];
@@ -178,21 +180,24 @@ export const moreOrders = {
   /** Which one of these does it: the nearest that can. Throws `nobody-can` with a reason for each that cannot. */
   async pick({ agents, order, leases, world = null }) {
     const w = world ?? await this.io.read(agents), no = [], can = [];
+    // The leader is a person: the roster may not say where he is, but a bot that sees him does.
+    const seenIn = order.leader ? agents.map(a => this.scene(a, w)).find(s => s && this.leaderIn({ order }, s))?.room ?? null : null;
     for (const agent of agents) {
       if (!leases?.[agent] || w.control?.[agent]?.lease_state !== 'active') { no.push(['is not led by you', 'are not led by you']); continue; }
       const s = this.scene(agent, w), why = cannot(order, s, w, agent) ?? this.errandWhy?.(order, s, w, agent) ?? null;
       if (why) { no.push(why); continue; }
-      can.push({ agent, far: this.howFar(order, s, w) });
+      can.push({ agent, far: this.howFar(order, s, w, seenIn) });
     }
     if (!can.length) this.refuseOrder('nobody-can', countReasons(no) || 'nobody can do that');
     can.sort((a, b) => a.far - b.far || a.agent.localeCompare(b.agent));
     return can[0];
   },
-  howFar(o, s, world) {
+  howFar(o, s, world, seenIn = null) {
     const mark = o.target_id ? s.others.find(x => x.id === o.target_id) : o.leader ? this.leaderIn({ order: o }, s) : null;
     if (mark && sq(mark)) return apart(s.me, sq(mark));
-    const room = o.room ?? (o.leader ? this.roomOfName(world, o.leader) : null);
+    const room = o.room ?? (o.leader ? this.roomOfName(world, o.leader) ?? seenIn : null);
     if (room && room !== s.room) return 1_000 * (this.io.progress?.(s.room, null, room, 0)?.left ?? 99);
+    if (o.leader && !mark) return 99_000;                  // nobody knows where he is: behind everybody who sees him
     return o.col !== undefined ? apart(s.me, o) : 0;
   },
 
@@ -309,7 +314,8 @@ export const moreOrders = {
   async do_support(b, rec, s, world) {
     const o = rec.order, t = this.now();
     if (rec.step?.what === 'cast') {
-      const st = await this.stepState(rec), spell = rec.spell;
+      const under = rec.step, st = await this.stepState(rec), spell = rec.spell;
+      if (rec.step !== under) return;
       if (st.state === 'running') return;
       if (st.state === 'gone') return t - rec.step.at < 4_000 ? undefined : this.finish(b, 'failed', 'nobody can say whether it was cast');
       rec.step = null;
@@ -339,6 +345,7 @@ export const moreOrders = {
   // accepts or not. What came is counted in the pack; a window that closed proves nothing.
   async do_receive(b, rec, s, world) {
     const o = rec.order, t = this.now();
+    if (rec.got) { if (rec.step) return void await this.stopStep(b, rec); return this.finish(b, 'done', `got ${rec.got}`); }
     if (t - (rec.began ?? rec.at) > RECEIVE_MS && !rec.took) return this.finish(b, 'failed', 'you offered nothing for a minute');
     if (!rec.took && !rec.offered) {
       const leader = this.leaderIn(rec, s);
@@ -352,6 +359,14 @@ export const moreOrders = {
     catch (error) { rec.askedAt = t; rec.misses = (rec.misses ?? 0) + 1; if (rec.misses >= 5) this.finish(b, 'failed', this.words(rec, error?.message)); return; }
     if (at === undefined) return;
     rec.askedAt = t; rec.misses = 0;
+    rec.first ??= at.pack ?? {};
+    // The pack is the only proof. A trade that somebody finished on the bot's side before this order answered it is over.
+    if (!rec.took && !at.trade) {
+      const more = {}; for (const [name, n] of Object.entries(at.pack ?? {})) if (n > (rec.first[name] ?? 0)) more[name] = n - (rec.first[name] ?? 0);
+      if (Object.keys(more).length && (o.item !== undefined || o.shillings !== undefined ? !this.notAgreed(o, more) : rec.sawHis)) {
+        rec.got = this.goods(more); return this.do_receive(b, rec, s, world);
+      }
+    }
     if (rec.took) {
       const got = Object.entries(rec.took.items).filter(([name, n]) => (at.pack?.[name] ?? 0) >= (rec.took.before[name] ?? 0) + n);
       if (got.length === Object.keys(rec.took.items).length) return this.finish(b, 'done', `got ${this.goods(rec.took.items)}`);
@@ -365,6 +380,7 @@ export const moreOrders = {
     rec.offered = offer.revision;
     // Somebody else's offer is turned down, and the waiting goes on.
     if (!same(offer.with_name, o.leader)) { await this.act(rec, 'offer_cancel', { revision: offer.revision }).catch(() => null); rec.offered = null; return; }
+    rec.sawHis = true;
     const items = {}; for (const i of offer.items) items[i.name] = (items[i.name] ?? 0) + (i.amount || 1);
     const wrong = this.notAgreed(o, items);
     if (wrong) { await this.act(rec, 'offer_cancel', { revision: offer.revision }).catch(() => null); return this.finish(b, 'failed', `${wrong}; nothing changed hands`); }
@@ -423,7 +439,7 @@ export const moreOrders = {
     }
     // Badly hurt they will not set out (the harness does not send anybody through a wild room like that). So first the
     // nearest spot here where nothing can reach them, and on when they can.
-    if (!rec.step && s.health !== null && s.health <= (rec.sheltered ? FIT_TO_GO : TOO_HURT)) {
+    if (rec.step?.what !== 'travel' && s.health !== null && s.health <= (rec.sheltered ? FIT_TO_GO : TOO_HURT)) {
       const spot = rec.sheltered ??= list(this.io.shelter?.(s.room)).sort((a, c) => apart(s.me, a) - apart(s.me, c))[0] ?? null;
       if (spot && apart(s.me, spot) > 0) { rec.goal = { room: s.room, ...spot }; const there = await this.toSquare(b, rec, s, spot, 'too badly hurt to travel; taking shelter here', 0); if (there === null) { rec.sheltered = null; rec.tries = 0; } return; }
       rec.goal = null; return this.set(rec, 'doing', spot ? 'sheltering here until they can walk on' : 'too badly hurt to travel, and no shelter here');
@@ -469,10 +485,10 @@ export const moreOrders = {
     else if (rec.step) return void await this.stopStep(b, rec);
     // Round a moving leader one square off is in place; on a fixed square only when the last step cannot be made.
     if (gap === 0 || (gap <= 1 && (!fixed || rec.tries))) { this.set(rec, 'doing', here); return void await this.face(rec, facing); }
-    if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', `cannot get to place ${n}: ${rec.refusal}`); return; }
+    if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', `cannot get to place ${n}: ${rec.refusal ?? 'something is in the way'}`); return; }
     rec.faced = null;
     await this.walk(b, rec, s, want, `taking place ${n}`);
-    if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', `cannot get to place ${n}: ${rec.refusal}`);
+    if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', `cannot get to place ${n}: ${rec.refusal ?? 'something is in the way'}`);
   },
   /** Look that way, once. Nothing depends on it, so nothing is said when it does not work. */
   async face(rec, degrees) {
@@ -488,7 +504,9 @@ export const moreOrders = {
     // Not waited for: the server's echo may take seconds, and nobody else's orders stand still for it.
     return this.io.call('say', { agent: rec.agent, text: o.text, ...(o.to ? { type: 'tell', to: o.to } : { type: 'say' }) }).then(r => {
       if (r?.spoken === null || r?.unknown?.length) return this.end(b, rec, 'failed', `nobody called ${o.to} is in the game`);
-      if (!r?.echoed && r?.messages?.length) return this.end(b, rec, 'failed', this.words(rec, r.messages.at(-1), 'it did not go out'));
+      // `messages` is everything heard in that moment, other people's lines and the bot's own among them.
+      const no = r?.echoed ? null : list(r?.messages).find(m => NOT_SAID.test(m));
+      if (no) return this.end(b, rec, 'failed', this.words(rec, no, 'it did not go out'));
       const lead = this.leads().get(rec.agent);
       if (o.to && same(o.to, lead?.leader ?? lead?.owner)) this.talk.add({ agent: rec.agent, from: this.ears.get(rec.agent)?.name ?? rec.agent, text: o.text, at: this.now() });
       this.end(b, rec, 'done', o.to ? `told ${o.to}` : 'said it');

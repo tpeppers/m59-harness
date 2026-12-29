@@ -67,7 +67,8 @@ export class SocialPart {
     //    put up nothing is a hand-out, and the way to accept one is to counter with
     //    nothing — countering is what grants the other side permission to accept.
     //    Only ever counter EMPTY, so this can never give our own things away.
-    const t = c.trade;
+    // Not while a person's order answers the trades of this bot (m59-ally-act.mjs offer_status).
+    const t = (c.tradeHeldUntil ?? 0) > Date.now() ? null : c.trade;
     // EXCEPT A SECOND CHALICE: accepting it destroys one of the two (chalice.kod NewOwner).
     if (t && t.withId && (t.theirs?.length) && !(t.ours?.length) && this.offerWouldDoubleChalice(t)) {
       if (this._secondCupDeclined !== t.revision) {
@@ -524,7 +525,7 @@ export class SocialPart {
       try { publishAccepts(meName, tg, { room: tg ? tradeGoodsRoom(skills.carryCapacity(c), tg.keep_free) : null }); } catch {}
     }
     const t = c?.trade;
-    if (!t || t.role !== 'recipient') return;              // nobody is offering us anything
+    if (!t || t.role !== 'recipient' || (c.tradeHeldUntil ?? 0) > Date.now()) return;      // nobody is offering us anything
     if (this._donationSeen === t.revision) return;          // already dealt with this one
     this._donationSeen = t.revision;
 
