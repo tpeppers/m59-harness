@@ -175,6 +175,7 @@ const SUITES = [
   ['m59-fine-recovery-test.mjs', 'a fresh keeper interruption recovers an offline fine-action reply and confirms the original fine goal'],
   ['m59-refuge-leg-test.mjs', 'recent confirmed progress retains a short proved route to cover; stale, blocked or cancelled legs restore emergency recovery'],
   ['m59-vertical-motion-test.mjs', 'ordinary walking falls age a conservative height envelope across packets and floor changes; unmodelled flights retain their uncertainty'],
+  ['m59-slope-arch-test.mjs', 'the arch at the foot of the 2501 slope waits for a body that is still coming down; a wall does not, and a height that may be too high stays refused'],
   ['m59-fine-refuge-reach-test.mjs', 'recorded Konima recovery supplements coarse reach with bounded reversible live-body fine approaches and retains occupied goals'],
   ['m59-covered-cut-test.mjs', 'a body-blocked fine cut tries a proved nearby alternative refuge before waiting at existing cover and retains visited-stop exclusions'],
   ['m59-fine-guides-test.mjs', 'baked directional fine walks retain live geometry, body, boarding, endpoint and closed-door checks'],

@@ -1534,6 +1534,7 @@ export class RoomGeometry {
     const startSqCol = Math.floor(clientToProtocol(x0) / KOD_FINENESS);
     const startSqRow = Math.floor(clientToProtocol(y0) / KOD_FINENESS);
     let blocked = false, slid = false, reason = null, wallIndex = null, objectId = null;
+    let groundMax = startFloor;      // the highest floor touched, whatever height the body may be at
     for (let i = 0; i < count; i++) {
       const next = this._resolveClientMicrostep(at, { x: at.x + dx, y: at.y + dy },
         { slide, playerRadius, playerHeight, roomFlags, overrideDepths,
@@ -1747,6 +1748,7 @@ export class RoomGeometry {
           break;
         }
       }
+      if (Number.isFinite(floor)) groundMax = Math.max(groundMax, floor);
       if (Number.isFinite(floor)) carriedMotionZ = fall
         // Airborne: the height only ever RISES to meet higher ground. Ground below the
         // body is passed over, not stood on, so it may not pull the tested z down with it.
@@ -1787,7 +1789,7 @@ export class RoomGeometry {
     const destinationFloor = this.floorBaseAtClient(at.x, at.y, destinationLeaf,
       { roomFlags, overrideDepths });
     return { available: true, x: at.x, y: at.y, moved, arrived,
-             motionZ: carriedMotionZ, destinationFloor,
+             motionZ: carriedMotionZ, destinationFloor, groundMax,
              blocked: blocked || !arrived, slid, reason: arrived ? null : (reason ?? 'geometry_blocked'),
              ...(wallIndex == null ? {} : { wallIndex }),
              ...(objectId == null ? {} : { objectId }) };

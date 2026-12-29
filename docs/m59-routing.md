@@ -3255,3 +3255,25 @@ Still open: the first-hop `confirmedOneWay` fine flood still costs about 1.5 s o
 call from a new square in 545 (the keeper's `loop_stall` rows); `exhaustedHops` is still lost on
 `keeper:resume_journey`; and a pacer `casting_hold` still counts toward
 `exit_candidates_exhausted`.
+
+## The arch at the foot of the slope: a height that is only not yet known is waited for
+
+**Seen on a lab server, An Enigmatic Chamber (2501), on the way from the cave (2500) west to 2502.** The
+room comes down a slope from floor 24000 to 15200 (r39 c33 to c17), and from c18 west an arch passes only a
+body below about 16828. Refused there with `geometry_blocked` again and again, bots went to the other side of
+the room and back for minutes. The baked walls allow the step (floor 15372 to 15200), and the server is sent
+no height at all: what refused was our own upper bound on how high the body may still be.
+
+Three faults in it (`m59-vertical-motion.mjs`):
+
+- **No gravity.** The bound came down at the speed a fall STARTS with, 683 a second, so 24000 stayed over
+  16828 for ten seconds. The client adds 5120 a second every second (moveobj.h); the bound now uses half.
+- **A flight that never ended.** After any step sent as a fall the state is `unmodelled` and stands at full
+  height for its window. Each later step onto another floor began the window again, on a slope for ever.
+  Now a flight keeps its one window, and the ground walked since is aged beside it.
+- **"Not yet" was taken for "no".** The walker crossed the way off. `waitForHeight`, at the one place moves
+  are sent, waits (5 s at most) when a landed body could make the step, then proves it again as before.
+
+Nothing is assumed that the client would not do: `m59-vertical-motion-test.mjs` runs the client's own fall
+over random ground and the bound is never under it. A body that may be too high is still refused.
+`tools/m59-slope-arch-test.mjs` walks the room.
