@@ -225,6 +225,14 @@ const { giveWayToKeeper, requireNotToCover, retreatMayGo } = await import('./m59
     startTacticalJob(s, keeper, { ...args, action: 'travel', target: { destination_room: 9 }, retreat }, () => {}); await s.job.promise;
     assert.equal(keeper.retreatAsked?.room, retreat ? 9 : undefined); assert.equal(s.job.retreat, retreat); }
 }
+{ // Out of a fight under way: it ends, and the retreat starts from there without being asked twice. Any other journey is told that he is busy.
+  for (const retreat of [true, undefined]) { const { s, args } = fixture(); let end; s.travel = async () => ({ arrived: true });
+    s.cancelMovement = () => { s.job.cancelled = true; setTimeout(end, 20); };
+    s.job = { kind: 'attack', done: false, controlToken: 'x', leaseToken: args.lease_token, promise: new Promise(r => { end = r; }).then(() => { fight.done = true; }) }; const fight = s.job;
+    const go = async () => startTacticalJob(s, { policy: {} }, { ...args, action: 'travel', target: { destination_room: 9 }, retreat }, () => {});
+    if (!retreat) { await assert.rejects(go, /busy/); continue; }
+    assert.equal((await go()).accepted, true); await s.job.promise; assert.equal(s.job.kind, 'travel'); assert.equal(s.job.result.arrived, true); }
+}
 // THE LED JOURNEY PAUSES WHILE THE KEEPER SEEKS OR HOLDS A WALL. It used to walk on beside the keeper: one follower was
 // taken off its wall 120 times in four minutes and went from 192 to 151 health.
 const { chooseSurvivalDecision, currentSurvivalDecision, finishSurvivalDecision } = await import('./m59-survival-decision.mjs');

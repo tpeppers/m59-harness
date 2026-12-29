@@ -338,7 +338,7 @@ export class AllyOrders {
 
   async tick() {
     if (this.ticking) return;
-    this.ticking = true;
+    this.ticking = true; this.hurried = false;
     try {
       this.answer(); this.listen().catch(error => this.log(`[ally] listening: ${error?.message ?? error}`));
       const names = [...this.agents].filter(([, b]) => b.current || b.stopping || b.aside.length || b.stance || b.guard).map(([a]) => a);
@@ -359,8 +359,10 @@ export class AllyOrders {
         this.log(`[ally] ${agent}: ${error?.message || error}`);
         if (r) this.set(r, 'stuck', plain(error?.message, 'something went wrong; trying again'));
       })));
-    } finally { this.ticking = false; }
+    } finally { this.ticking = false; if (this.hurried) setImmediate(() => this.tick().catch(() => {})); }
   }
+  /** An order was given: begin now, or as soon as the look that is under way is over. */
+  soon() { this.hurried = true; if (!this.ticking) setImmediate(() => this.hurried && this.tick().catch(() => {})); }
 
   scene(agent, world) {
     const look = world.looks?.[agent];
@@ -376,6 +378,8 @@ export class AllyOrders {
   async one(agent, world) {
     const b = this.agents.get(agent), t = this.now();
     for (const rec of b.aside.splice(0)) await this.sideOrder(b, rec, world.control?.[agent]?.lease_state === 'active' && world.health?.pid === rec.pid);
+    // Called back out of the fight it took up by itself: that ends in the same breath.
+    if (b.current?.kind === 'retreat' && b.guard?.step && !b.stopping) { b.stopping = { give: null, token: b.guard.step.token, lease: b.guard.lease, since: t, asked: false }; b.guard = null; }
     if (b.stopping) {
       if (!b.stopping.asked) {
         b.stopping.asked = true;

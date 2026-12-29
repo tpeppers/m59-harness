@@ -234,6 +234,7 @@ async function retargetTravel(session, keeper, args, authority) {
       const next = course.next === here ? null : course.next;
       const first = next === null ? null : session.world.route(destination, { avoid: session.barredRooms?.size ? new Set(session.barredRooms) : null })?.hops?.[0]?.to;
       if (next === null || Number(first) === next) {
+        if (args.retreat === true) old.retreat = true;
         course.to = destination; old.label = `tactical travel to room ${destination}`;
         setIntentTarget(session, { kind: 'route', destination_room: destination });
         return { accepted: true, extended: true, order_id: old.tacticalId, started_at: old.startedAt };
@@ -241,11 +242,15 @@ async function retargetTravel(session, keeper, args, authority) {
     }
     endOwnWalk(session, keeper, old.controlToken, 'RTS journey aimed at a newer room', { origin: { source: 'operator', name: 'rts_controller' } });
     await Promise.race([old.promise.catch(() => {}), new Promise(r => setTimeout(r, RETARGET_WAIT_MS))]);
+  } else if (args.retreat === true && old && !old.done && old.leaseToken === args.lease_token) {
+    // Out of a fight, or out of a walk that was called off a moment ago: over at its next packet, and no asking again until then.
+    if (!old.cancelled) endOwnWalk(session, keeper, old.controlToken, 'RTS retreat', { origin: { source: 'operator', name: 'rts_controller' } });
+    await Promise.race([old.promise?.catch(() => {}), new Promise(r => setTimeout(r, RETARGET_WAIT_MS))]);
   }
   const { retarget, ...fresh } = args;
-  return startTacticalTravel(session, keeper, fresh, authority);
+  return startTacticalTravel(session, keeper, fresh, authority, true);
 }
-export function startTacticalTravel(session, keeper, args, authority) {
+export function startTacticalTravel(session, keeper, args, authority, settled = false) {
   const destination = args.target?.destination_room;
   requireThat(args.target && Object.keys(args.target).length === 1 && Number.isSafeInteger(destination) && destination > 0,
     'travel needs exactly one destination_room');
@@ -257,7 +262,7 @@ export function startTacticalTravel(session, keeper, args, authority) {
   requireThat(destination !== args.binding.room, 'already in that room');
   const confined = Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms.map(Number) : [];
   requireThat(!confined.length || confined.includes(destination), 'the destination is outside the keeper confinement');
-  if (args.retarget === true) return retargetTravel(session, keeper, args, authority);
+  if (!settled && (args.retarget === true || args.retreat === true && session.job && !session.job.done)) return retargetTravel(session, keeper, args, authority);
   const deadline = Date.now() + TRAVEL_DEADLINE_MS, course = { to: destination, next: null };
   const check = kind => {
     const job = session.job;

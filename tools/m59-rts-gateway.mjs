@@ -1620,8 +1620,8 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
     const orders = body.order.kind === 'formation' && refused.length
       ? good.flatMap(a => allies.submit({ id, agents: [a], order: { ...body.order, first_place: (body.order.first_place ?? 1) + agents.indexOf(a) }, leases, ...extra }))
       : allies.submit({ id, agents: good, order: body.order, leases, ...extra });
-    // Begun now, not at the next beat of the clock: that is up to half a second of the time to the first step.
-    setImmediate(() => allies.tick?.()?.catch?.(() => {}));
+    // A retreat is begun now, not at the next beat of the clock: that is up to half a second of the time to the first step.
+    if (body.order.kind === 'retreat') allies.soon?.();
     return { schema: ALLY_ORDERS_SCHEMA, order_id: id, orders, ...(refused.length ? { refused } : {}) };
   }
   if (operation === 'focus') {

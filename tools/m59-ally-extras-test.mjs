@@ -214,6 +214,10 @@ test('retreat: to the nearest safe room, says so, and stays out of the next figh
   const n = w.sent('attack').length; w.thing(6, 'giant rat', 6, 5, { room: INN }); await w.run(10); assert.equal(w.sent('attack').length, n); assert.equal(w.state('a').order.detail, 'safe in Inn');
   w.give(['a'], { kind: 'retreat', room: 666 }); assert.match((await w.end('a')).join(), /failed,they will not go there: it kills people/);
 });
+test('retreat: out of a fight it took up by itself, within the second', async () => {
+  const w = setup(); w.thing(5, 'giant rat', 11, 10, { life: 99 }); w.give(['a'], { kind: 'stance', stance: 'aggressive' }); await w.run(3); assert.equal(w.bots.a.job?.kind, 'attack');
+  w.give(['a'], { kind: 'retreat' }); await w.run(1); assert.equal(w.bots.a.job?.kind, 'travel');
+});
 test('retreat: too badly hurt to travel, it takes shelter; where it may not go is said', async () => {
   const w = setup({ hp: 20 }); w.give(['a'], { kind: 'retreat' }); await w.run(8); assert.deepEqual([w.bots.a.col, w.bots.a.row], [12, 10]); assert.equal(w.sent('travel').length, 0); assert.match(w.state('a').order.detail, /sheltering/);
   w.bots.a.hp = 80; await w.run(8); assert.equal(w.bots.a.room, INN);
