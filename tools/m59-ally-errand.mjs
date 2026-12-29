@@ -7,8 +7,9 @@
 // what they protect stays protected: the character's loadout and its keep list, never-sell items (depot reagents,
 // vault notes), worn and reserved things. An errand adds no way round any of it.
 //
-// MONEY IS LOOKED AT TWICE. Before setting out, against the price seen at that counter, or the least the item can cost
-// when nobody has seen one; and at the counter, against the price asked. Too little is said, and nothing is bought.
+// MONEY IS LOOKED AT TWICE. Before setting out, against the price seen at that counter, or what the server's own rule makes
+// of it; and at the counter, against the price asked. Too little is said, and nothing is bought. When it cannot be told
+// beforehand they go, and the order says that it may not be enough.
 import { readFileSync } from 'node:fs';
 import { BUY_RULES, willBuy } from './m59-buyers.mjs';
 import { hazardReason } from './m59-map.mjs';
@@ -27,7 +28,26 @@ const STEP_TRIES = 3, ABSENT_MS = 6_000, COUNTER = 3, MAX_STOPS = 4, BACK_MS = 1
 const BANK_ROOMS = PURCHASE_BANKS.map(b => ({ room: b.room, name: b.name }));
 const BANKERS = { 54: 'Skivlat', 376: 'Yevitan', 2005: "Huital ko'Nosak" };
 const STACKS = { BarloqueMerchant: 25, KocatanTailor: 100 };       // a bigger stack is refused without a word (m59-buyers.mjs maxNumber)
-const USUAL_MARKUP = 1.4;                                           // what most counters ask over the plain value; for the words only
+const SHOPS = 4;                                                    // so many counters are tried for one thing, nearest first
+// WHAT A SHOP ASKS (Monster.GetPrice, monster.kod): value * (100 + 20 * markup) / 100, cut to a whole number, for one piece.
+// A follower of the Princess pays 5 % less (parlia.kod). `viMerchant_markup` is a class variable, which the server's `show
+// object` leaves out, so the catalogue has none. These are read from the kod, parents included; the rest are 3, the default.
+const MARKUP = new Map(Object.entries({
+  1: 'HazarApothecary HazarBlacksmith JasperBlacksmith TosBanker',
+  2: 'BarloqueApothecary BarloqueMerchant CorNothTailor Izzio MarionHealer TosApothecary TosInnKeeper',
+  3: 'BarloqueClerk BarloqueInnkeeper HazarBartender JasperBartender JasperInnKeeper MarionBlacksmith',
+  4: 'BarloqueBartender BarloqueBlacksmith BarloqueTailor BasicInnKeeper CorNothGrocer KocatanApothecary KocatanBartender KocatanBlacksmith KocatanBowMaker KocatanInnkeeper KocatanShopkeeper KocatanTailor KocatanWeaponsMaster TosBlacksmith',
+  5: 'CorNothSergeant JasperMerchant KocatanLanguageMaster MarionBartender MarionInnkeeper KocatanTradeMaster',
+}).flatMap(([n, all]) => all.split(' ').map(cls => [foldName(cls), Number(n)])));
+const asks = (worth, markup) => Math.max(1, Math.trunc(worth * (100 + 20 * markup) / 100)), forPrincess = n => Math.max(1, Math.trunc(n * 95 / 100));
+/** One piece at this counter: { price, exact, least, most }. `worth` is the item's value, `seen` the price last read there. */
+export function priceAt(cls, worth, seen = null) {
+  const markup = MARKUP.get(foldName(cls ?? '')), rule = worth > 0 && markup ? asks(worth, markup) : null;
+  // Read by one the Princess likes, it is 5 % more for the others.
+  if (seen > 0) return { price: seen, exact: true, least: seen, most: rule && forPrincess(rule) === seen ? rule : seen };
+  if (rule) return { price: rule, exact: false, least: forPrincess(rule), most: rule };
+  return worth > 0 ? { price: asks(worth, 3), exact: false, least: forPrincess(asks(worth, 1)), most: asks(worth, 5) } : { price: null, exact: false };
+}
 
 const readJson = name => { try { return JSON.parse(readFileSync(new URL(`../substrate/${name}`, import.meta.url), 'utf8')); } catch { return null; } };
 
@@ -52,7 +72,7 @@ export function createMarket(map, { now = Date.now, merchants = null, seen = nul
       return near(from, stands().flatMap(m => {
         const live = list(m.seen_live?.items).find(i => itemNameKey(i.name) === key);
         if (!live && !list(m.sells).some(x => cls.has(foldName(x.cls)) || itemNameKey(x.name ?? x.cls) === key)) return [];
-        return [{ merchant: m.name, cls: m.cls, room: m.room, price: live?.cost > 0 ? live.cost : worth, exact: live?.cost > 0 }];
+        return [{ merchant: m.name, cls: m.cls, room: m.room, ...priceAt(m.cls, worth, live?.cost) }];
       }));
     },
     /** Counters that take any of these names, nearest first, with the names each takes. */
@@ -63,18 +83,24 @@ export function createMarket(map, { now = Date.now, merchants = null, seen = nul
   };
 }
 
-const about = (n, exact) => exact ? `${n}` : `about ${n}`;
-/** Can they pay for this at the cheapest counter that has it? A sentence, or null. Unknown is not "no". */
-export function tooPoor(wants, purse, market, from) {
-  if (purse === null) return null;
-  let least = 0, likely = 0, exact = true;
+/** Can they pay for this at the counters they would go to, the nearest that has each thing? `poor`: no, in words. `doubt`: it
+ *  may not be enough, or nobody can tell, in words. Their purse alone counts: an errand draws nothing from a bank. */
+export function canPay(wants, purse, market, from) {
+  if (purse === null) return { poor: null, doubt: null };
+  const stops = []; let least = 0, most = 0, exact = true; const unknown = [];
   for (const w of wants) {
-    const priced = market.sellers(w.name, from).filter(s => s.price > 0).sort((a, b) => a.price - b.price)[0];
-    if (!priced) continue;
-    least += priced.price * w.amount; likely += Math.ceil(priced.price * (priced.exact ? 1 : USUAL_MARKUP)) * w.amount; exact &&= priced.exact;
+    const at = market.sellers(w.name, from).slice(0, SHOPS); if (!at.length) continue;
+    const shop = at.find(p => stops.some(x => x.room === p.room && x.merchant === p.merchant)) ?? at[0]; stops.push(shop);
+    const { price } = shop; exact &&= shop.exact === true;
+    if (!(price > 0)) { unknown.push(w.name); least += w.amount; continue; }           // nothing is sold for less than one
+    least += (shop.least ?? price) * w.amount; most += (shop.most ?? price) * w.amount;
   }
-  return least > purse ? `it costs ${about(likely, exact)} and they have ${purse}` : null;
+  const cost = `${exact ? '' : 'about '}${most}`;
+  if (least > purse) return { poor: unknown.length ? `it costs more than the ${purse} they have` : `it costs ${cost} and they have ${purse}`, doubt: null };
+  if (unknown.length) return { poor: null, doubt: `the ${purse} they have may not be enough: nobody knows the price of ${unknown.join(', ')}` };
+  return { poor: null, doubt: most > purse ? `the ${purse} they have may not be enough: it costs ${cost}` : null };
 }
+export const tooPoor = (...a) => canPay(...a).poor;
 
 export const errandOrders = {
   /** For `pick`: why this bot cannot run it, as [singular, plural], or null. */
@@ -125,10 +151,10 @@ export const errandOrders = {
         wants = list(got.against?.buy).filter(x => !x.gear && x.short > 0).map(x => ({ name: x.item, amount: x.short }));
         if (!wants.length && !o.bank_rest) { this.finish(b, 'done', 'nothing is short'); return null; }
       }
-      const poor = tooPoor(wants, purse, m, s.room);
+      const { poor, doubt } = canPay(wants, purse, m, s.room); rec.aside = doubt;
       if (poor) { this.finish(b, 'failed', poor); return null; }
       for (const w of wants) {
-        const at = m.sellers(w.name, s.room).slice(0, 4);
+        const at = m.sellers(w.name, s.room).slice(0, SHOPS);
         if (!at.length) { if (o.what === 'buy') { this.finish(b, 'failed', `no shop they can reach sells ${w.name}`); return null; } run.notes.push(`no shop sells ${w.name}`); continue; }
         // The same counter for two things is one stop.
         const with_ = run.stops.find(x => at.some(p => p.room === x.at[0].room && p.merchant === x.at[0].merchant));
@@ -179,6 +205,7 @@ export const errandOrders = {
       }
       const cost = w => { const { buy_ids } = resolveBuyNames(r.items.map((i, n) => ({ ...i, id: n + 1 })), [w]); return Number(r.items[buy_ids[0].id - 1].cost) || 0; };
       stop.costs = new Map(stop.items.map(w => [w.name, cost(w)]));
+      rec.aside = null;                                        // now the price is known
       const total = stop.items.reduce((n, w) => n + stop.costs.get(w.name) * w.amount, 0);
       if (purse !== null && total > purse) { run.notes.push(`it costs ${total} and they have ${purse}`); return true; }
     }

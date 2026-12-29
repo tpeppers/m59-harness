@@ -297,6 +297,7 @@ export class AllyOrders {
     return said;
   }
   set(rec, state, detail = rec.detail) {
+    if (state === 'doing' && rec.aside && detail && !detail.includes(rec.aside)) detail += `; ${rec.aside}`;       // what the leader should know while it goes on
     if (rec.state !== state || rec.detail !== detail) rec.changed_at = this.now();
     rec.state = state; rec.detail = detail;
   }
