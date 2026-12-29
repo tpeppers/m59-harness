@@ -15,6 +15,9 @@ const KEEP = 20, LOST_AFTER_MS = 1_000, UNSTUCK_MS = 20_000, SILENT_MS = 2_000;
 // How long somebody on the way back is waited for: a stop, the 45 s rejoin sweep and a login. After that it is lost all the same.
 const COMING_MS = 90_000;
 
+// Somebody who is lost is not standing there in good health: his row says what the roster says of one nobody sees.
+const unseen = row => Object.assign(row, { driver: 'offline', room: null, at: null, object_id: null, health: null, mana: null, vigor: null, alerts: [{ kind: 'lost', text: 'no contact' }] });
+
 export function createAlerts({ keep = KEEP } = {}) {
   const known = new Map(), events = []; let last = null, from = null;
   const raise = (row, kind, at, text, room = row.room) => {
@@ -24,8 +27,10 @@ export function createAlerts({ keep = KEEP } = {}) {
   };
   return {
     /** `contact`: { agent: when its own process last answered }, asked anew on every read (the broker's contact_at).
-     *  `coming`: who is on the way back, by the broker. `broker`: its pid; a new one has to find its bots first. */
-    note(rows, now = Date.now(), contact = null, { coming = null, broker = null } = {}) {
+     *  `coming`: who is on the way back, by the broker. `broker`: its pid; a new one has to find its bots first.
+     *  `gone`: whose process has ended and left no word of coming back, by the broker; that needs no two seconds of silence.
+     *  THE ROW OF ONE WHO IS LOST IS TURNED OFFLINE HERE, so that it and the event change together, both ways. */
+    note(rows, now = Date.now(), contact = null, { coming = null, broker = null, gone = null } = {}) {
       const watched = last !== null && now - last < SILENT_MS; last = now;       // silence counts while somebody asks
       if (broker && from && broker !== from) for (const k of known.values()) k.finding = true;
       from = broker ?? from;
@@ -35,13 +40,15 @@ export function createAlerts({ keep = KEEP } = {}) {
         const who = row.character ?? row.agent, where = r => r?.name ? ` in ${r.name}` : '';
         const has = kind => (row.alerts ?? []).find(a => a.kind === kind);
         // The roster keeps showing the last picture for many seconds after a connection died. The bot itself has gone quiet.
-        const back = !!coming?.includes(row.agent); if (back || row.driver === 'person') k.fresh = now;      // its silence counts from when it is back
-        const said = contact?.[row.agent], at = Number.isFinite(said) ? Math.max(said, k.fresh) : null, silent = row.driver === 'bot' && watched && Number.isFinite(at) && now - at > SILENT_MS;
+        const back = !!coming?.includes(row.agent); if ((back && !k.lost) || row.driver === 'person') k.fresh = now;      // its silence counts from when it is back
+        const said = contact?.[row.agent], at = Number.isFinite(said) ? Math.max(said, k.fresh) : null, 
+          silent = row.driver === 'bot' && Number.isFinite(at) && (((watched || k.lost) && now - at > SILENT_MS) || (!back && !!gone?.includes(row.agent)));
         if (silent && k.seen && !k.lost) k.since ??= at;
         if (silent || row.driver === 'offline' || (row.driver !== 'person' && has('lost'))) {
           if (!k.lost && (back || k.finding) && now - (k.waited ??= now) < COMING_MS) { k.since = null; continue; }
           k.since ??= now;
           if (k.seen && !k.lost && now - k.since >= LOST_AFTER_MS) { k.lost = true; raise(row, 'lost', now, `no contact with ${who}, last seen${where(k.room) || ' a moment ago'}`, k.room); }
+          if (k.lost) unseen(row);
           continue;
         }
         k.since = k.waited = null; k.lost = k.finding = false; k.seen = true;

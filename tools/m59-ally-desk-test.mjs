@@ -280,7 +280,8 @@ test('a bot that drops offline is told within three seconds, while the list stil
     const v = await r.json(), at = Object.fromEntries(Object.keys(v.looks ?? v.vitals).map(a => [a, a === 't2' && quiet ? quiet : t])); v.coming = coming; if (v.looks) v.contact_at = at; else for (const a in v.vitals) v.vitals[a].seen_at = at[a]; return { ok: true, status: 200, json: async () => v }; } });
   x.client.version = 5; const go = async ms => { for (let i = 0; i < ms; i += 500) { x.tick(500); t += 500; await x.pass(); } }, lost = () => (x.st.sheet?.alerts ?? []).filter(e => e.kind === 'lost').map(e => e.agent);
   await go(4000); quiet = t; coming = ['t2']; await go(8000); assert.deepEqual(lost(), []); coming = []; quiet = null; await go(3000); assert.deepEqual(lost(), []);
-  quiet = t; await go(3000); assert.deepEqual(lost(), ['t2']); await go(3000); assert.deepEqual(lost(), ['t2'], 'once'); x.end();
+  quiet = t; await go(3000); assert.deepEqual(lost(), ['t2']); await go(3000); assert.deepEqual(lost(), ['t2'], 'once');
+  const row = () => { const r = x.st.allies.find(a => a.agent === 't2'); return [r.driver, r.here, r.health?.value ?? null]; }; assert.deepEqual(row(), ['offline', false, null]); quiet = null; await go(1000); assert.deepEqual(row(), ['bot', true, 50]); assert.equal(lost().length, 1); x.end();
 });
 test('a bot given back does not call for help, though nobody was ever given an order', async () => {
   const w = four(); const read = w.broker.read.bind(w.broker); w.broker.read = a => { const v = read(a); for (const r of v.fleet.fleet) if (r.agent === 't2') r.stalled = 'keeper stopped (mode goap)'; return v; };
