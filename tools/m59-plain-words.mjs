@@ -31,7 +31,7 @@ const SAID = [
   [/lease (?:expired|was released|is over)|unknown commander lease|has no commander owner|lost (?:work|movement|economy|social)\b|no longer lead/i, 'you no longer command them'],
   [/already held by commander lease/i, 'somebody else commands them'],
   [/cancelled(?: or superseded| before)|superseded/i, 'they were stopped'],
-  [/client connection changed|not in game|keeper .*(?:not answering|unreachable|vanished)|session is absent|ECONN|fetch failed|socket hang up/i, 'the harness lost contact with them'],
+  [/client connection changed|not in game|keeper .*(?:not answering|unreachable|vanished)|session is absent|ECONN|fetch failed|socket hang up|(?:stable room number|live room object id) is unavailable|keeper identity could not be verified/i, 'the harness lost contact with them'],
   [/no running keeper|keeper is stopped|has no keeper|lost the running keeper/i, 'nothing is steering them just now'],
   [/already inert/i, 'they are busy with something else'],
   [/played by a local/i, 'a person is playing them'],

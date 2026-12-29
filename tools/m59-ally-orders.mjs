@@ -79,7 +79,7 @@ const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this lon
 const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|room generation changed|room wire identity changed/;
 /** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
 // Out of the game for some seconds (to live, or restarting), or a new keeper that knows of no lead: the next heartbeat says which.
-const OUT_OF_TOUCH = /owner is keeper\b|not in game|no running keeper|lost the running keeper|ECONN|fetch failed|socket hang up/i;
+const OUT_OF_TOUCH = /owner is keeper\b|not in game|no running keeper|lost the running keeper|ECONN|fetch failed|socket hang up|(?:stable room number|live room object id) is unavailable|keeper identity could not be verified/i;
 const OWN_SAFETY = /owner is (?:inert|combat)\b/i;      // the lease holds, the keeper has the body just now
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
@@ -311,7 +311,7 @@ export class AllyOrders {
   finish(b, state, detail) {
     // One of several places to try (retreat, errand): that it cannot be reached is not yet the end of the order.
     if (state === 'failed' && b.current?.oneOfMany) { b.current.refusal = detail; b.current.tries = STEP_TRIES; return; }
-    this.retire(b, state, detail);
+    this.retire(b, state, detail ?? plain(null));
     // A failed step in a queue stops the queue: the next order usually assumed the last one worked.
     if (state === 'failed' || state === 'lease-ended')
       for (const q of b.queue.splice(0)) this.end(b, q, 'cancelled', `the order before it ${state === 'failed' ? 'failed' : 'lost its lease'}`);
@@ -449,9 +449,9 @@ export class AllyOrders {
       if (away) rec.safeUntil = this.now() + SAFETY_ASK_MS;
       if (away || /\bbusy\b|still walking|combat override/i.test(why) || BETWEEN_ROOMS.test(why)) {
         rec.busySince ??= this.now();
-        if (this.now() - rec.busySince > BUSY_MS) { rec.busySince = null; rec.refusal = this.words(rec, why); rec.tries++; }
+        if (this.now() - rec.busySince > BUSY_MS) { rec.busySince = null; rec.refusal = this.words(rec, why, null); rec.tries++; }
         else this.set(rec, rec.state === 'stuck' ? 'stuck' : 'doing', away ? 'waiting to hear from them' : 'finishing what they were doing');
-      } else { rec.refusal = this.words(rec, why); rec.tries++; }
+      } else { rec.refusal = this.words(rec, why, null); rec.tries++; }      // no words for it: the caller's own ("cannot get there")
       return false;
     }
   }
@@ -756,7 +756,7 @@ export class AllyOrders {
       if (target || rec.step?.what === 'attack') {
         const r = await this.fight(b, rec, s, world, target);
         if (r === 'gone') { rec.count++; delete o.target_id; delete o.target_name; }
-        if (r === 'failed') { this.set(rec, 'stuck', rec.refusal); delete o.target_id; delete o.target_name; }
+        if (r === 'failed') { this.set(rec, 'stuck', rec.refusal ?? 'cannot get to it'); delete o.target_id; delete o.target_name; }
         return;
       }
     } else if (rec.step?.what === 'attack') { await this.stopStep(b, rec); return; }

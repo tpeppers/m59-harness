@@ -127,6 +127,15 @@ console.log('(a) and the resume walks THAT order: same destination, same options
 console.log('(c) what survival does NOT pause: an operator cancel, the keeper\'s own orders, a stop');
 {
   const { s, k } = keeperWalking();
+  k.suspendedJourney = null; k.inert = null;
+  const rec = { by: keeperOrigin('play_dead'), why: 'rest', preempted: { kind: 'travel', to: 713, origin: { source: 'operator', name: 'rts_controller' } } };
+  ok('a journey under a commander\'s lease is his to give again, not the keeper\'s to walk later',
+     k.suspendPreemptedOrder(rec, { leaseToken: 'lease' }) === false && k.suspendedJourney == null, JSON.stringify(k.suspendedJourney));
+  ok('the same walk without a lease is paused as before', k.suspendPreemptedOrder(rec, {}) === true && k.suspendedJourney?.to === 713);
+  drop(s);
+}
+{
+  const { s, k } = keeperWalking();
   s.cancelMovement(null, 'operator says stop', { origin: { source: 'operator', name: 'tim' } });
   ok('an operator cancel leaves nothing to resume', k.suspendedJourney == null, JSON.stringify(k.suspendedJourney));
   drop(s);

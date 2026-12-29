@@ -542,6 +542,18 @@ test('an order that ends because the bot restarts says so', async () => {
   l.bots.a.own = null; l.refuse.travel = 'ally-one: not in game (keeper-backed)'; await l.run(9); assert.equal(l.state('a').order.detail, 'waiting to hear from them');
   delete l.refuse.travel; await l.run(20, () => !l.state('a').order); assert.equal(l.state('a').recent[0].detail, 'arrived');
 });
+test('a moment without word from the bot is waited out, and no reason is made up', async () => {
+  // One state without a room, as after a rest, was three refusals in three seconds: "it could not be done", and nothing asked for 20 s more.
+  for (const why of ['RTS tactical-intent authority lost: stable room number is unavailable', 'RTS tactical-intent authority lost: live room object id is unavailable',
+    'ally-one: keeper identity could not be verified; refusing write']) {
+    const w = setup(); w.give(['a'], { kind: 'go', room: 4 }); w.refuse.travel = why; await w.run(5);
+    assert.deepEqual([w.state('a').order?.state, w.state('a').order?.detail], ['doing', 'waiting to hear from them'], why);
+    delete w.refuse.travel; await w.run(20, () => !w.state('a').order); assert.equal(w.state('a').recent[0].detail, 'arrived');
+  }
+  // A reason that only the harness understands is not shown as one.
+  const u = setup(); u.refuse.travel = 'RTS xyzzy_code {inner}'; u.give(['a'], { kind: 'go', room: 4 }); await u.run(20, () => !u.state('a').order);
+  assert.deepEqual([u.state('a').recent[0].state, u.state('a').recent[0].detail], ['failed', 'cannot get there']);
+});
 test('a heartbeat that goes unanswered does not cost the leader the bot; a claim that is gone does', async () => {
   const F = ['work', 'movement'], row = { agent: 'a', character: 'Bot-a' }; let t = 0; const now = () => t;
   const beat = (renew, check = async () => {}) => heartbeatRow(row, { check, renew, faculties: F, now });

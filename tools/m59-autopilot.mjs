@@ -3450,6 +3450,9 @@ export class Autopilot {
    */
   suspendPreemptedOrder(rec, job = null) {
     const p = rec?.preempted;
+    // A journey under a commander's lease is his: he is told, waits, and gives it again. Walked on from here it held the
+    // body as `inert:travelling (resumed)` against his own orders, towards where his leader had been (lab, 2026-12-29).
+    if (job?.leaseToken) return false;
     if (!p || rec.self_cancel || rec.by?.source !== 'keeper' || rec.by?.name === 'keeper_stop') return false;
     if ((p.kind ?? 'travel') !== 'travel' || !(Number(p.to) > 0)) return false;
     if (!p.origin || p.origin.source === 'keeper') return false;
