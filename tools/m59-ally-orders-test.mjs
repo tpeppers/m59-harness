@@ -449,6 +449,12 @@ test('at the wall out of a fight: called off it stays off, and a target that die
       a.own = null; a.hp = 100; await w.run(4); assert.equal(a.job?.kind, 'attack'); }
   }
 });
+test('no way to where the creature stands just now: tried again a moment later, three times in all, then said', async () => {
+  const w = setup(); w.thing(1, 'orc', 13, 10, { life: 900 }); w.give(['a'], FIGHTS[1]); await w.run(3); const a = w.bots.a, no = 'tactical: no route the mover can walk through this geometry';
+  w.over(a, 'failed', no); await w.run(1); assert.equal(w.state('a').order?.state, 'doing'); await w.run(3); assert.equal(a.job?.kind, 'attack', 'it goes again');
+  w.over(a, 'failed', no); await w.run(4); w.over(a, 'failed', no); await w.run(2);
+  assert.equal(w.state('a').order, null); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'there is no way there on foot']);
+});
 test('taken out of a fight and out of the room: it goes back when it is well, and fights on', async () => {
   for (const order of FIGHTS.slice(1)) {
     const { w, a } = await atTheWall(order); a.room = 2; await w.run(8); assert.equal(w.state('a').order?.state, 'doing', order.kind);

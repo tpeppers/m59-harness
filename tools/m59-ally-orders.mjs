@@ -83,6 +83,8 @@ const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|r
 // Out of the game for some seconds (to live, or restarting), or a new keeper that knows of no lead: the next heartbeat says which.
 const OUT_OF_TOUCH = /owner is keeper\b|not in game|no running keeper|lost the running keeper|ECONN|fetch failed|socket hang up|(?:stable room number|live room object id) is unavailable|keeper identity could not be verified/i;
 const SELF_CARE = /^(?:resting at a wall|seeing to their own safety)/;      // how an order says that it waits for that
+const NO_ROUTE_NOW = /no route the mover can walk/;           // to where the creature stands just now, in this very room
+const AGAIN_MS = 1_500;
 const TOO_LOW = /health is unknown or at\/below 35%/;      // a fight stopped by itself; its keeper takes the bot a moment later
 const OWN_SAFETY = /owner is (?:inert|combat)\b/i;      // the lease holds, the keeper has the body just now
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
@@ -716,7 +718,8 @@ export class AllyOrders {
       if (OWN_SAFETY.test(st.reason ?? '') || TOO_LOW.test(st.reason ?? '')) { rec.step = null; rec.fought = true; this.ownSafety(rec, st.reason, true); return null; }
       rec.step = null; rec.refusal = this.words(rec, st.reason, 'the fight was broken off');
       // Creatures walk about: a way that was blocked a moment ago is tried again before giving it up.
-      if (IN_THE_WAY.test(rec.refusal) && (rec.blocked = (rec.blocked ?? 0) + 1) < STEP_TRIES) return null;
+      const noRoute = NO_ROUTE_NOW.test(st.reason ?? '');
+      if ((noRoute || IN_THE_WAY.test(rec.refusal)) && (rec.blocked = (rec.blocked ?? 0) + 1) < STEP_TRIES) { if (noRoute) rec.fightAt = this.now() + AGAIN_MS; return null; }
       rec.blocked = 0;
       return 'failed';
     }
@@ -726,6 +729,7 @@ export class AllyOrders {
       // Its keeper had it a moment ago. Whether it still mends it is asked with a walk to where it stands, never with a fight.
       await this.walk(b, rec, s, s.me, 'coming'); return null;
     }
+    if (this.now() < (rec.fightAt ?? 0)) return null;
     const before = rec.tries;
     await this.tactical(b, rec, s, world, 'attack', { object_id: target.id, name: target.name }, `attacking the ${target.name}`);
     return rec.tries > before ? 'failed' : null;
