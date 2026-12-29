@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAllyDesk, parseOrderLine } from './m59-ally-desk.mjs';
+import { inspect } from 'node:util';
+import { createAllyDesk, heldLease, parseOrderLine } from './m59-ally-desk.mjs';
 import { createAlliesProvider } from './plans/allies.mjs';
 import { enc, parsePlanRequest, renderPlanView, runRequest, gatherEntries } from './m59-plan-desk.mjs';
 
@@ -33,13 +34,14 @@ class Broker {
       looks: of(b => ({ room: { num: b.room, name: `Room ${b.room}` }, room_wire: b.room === 200 || b.room > 1000 ? WIRE : { room_resource_id: 8, room_security_u32: 100 }, you: { object_id: b.id, col: b.col, row: b.row },
         vitals: { health: { value: b.hp, max: 100 }, mana: { value: 5, max: 20 }, vigor: { value: 80, max: 200 } }, objects: b.room === 200 ? this.floor : [] })),
       spells: of(b => b.id === 11 ? [{ id: 1, name: 'minor heal', targets: 1 }, { id: 2, name: 'light', targets: 0 }] : [{ id: 3, name: 'fireball', targets: 1 }]),
-      control: of((b, a) => ({ lease_state: [...this.leases.values()].includes(a) ? 'active' : 'available', lease_id: 'x' })), fleet: { fleet: agents.map(a => ({ agent: a, character: this.bots[a].character, autopilot: { running: true } })) } };
+      control: of((b, a) => this.seated === a ? { lease_state: 'blocked', holder: 'person', blocked_reason: 'agent is being played by a local Meridian client' } : ({ lease_state: [...this.leases.values()].includes(a) ? 'active' : 'available', lease_id: 'x' })), fleet: { fleet: agents.map(a => ({ agent: a, character: this.bots[a].character, autopilot: { running: true } })) } };
   }
   tool(name, a) {
     if (name === 'pilot') return { piloted: this.pilot };
+    if (name === 'chat' && this.chat) return { seq: { [a.agent]: this.chat.length }, messages: a.since ? this.chat.slice(a.since) : [] };
     if (name === 'commander_lease') {
       const agent = a.agents[0].agent;
-      if (a.action === 'acquire') { if (this.refuse[agent]) return { agents: [{ agent, granted: false, blocked_reason: this.refuse[agent] }] }; const t = `m59l_lease_for_${agent}`; this.leases.set(t, agent); return { lease_token: t, agents: [{ agent, granted: true }] }; }
+      if (a.action === 'acquire') { if (this.refuse[agent]) return { agents: [{ agent, granted: false, blocked_reason: this.refuse[agent] }] }; const t = `m59l_lease_for_${agent}`; this.leases.set(t, agent); return { lease_token: t, owner: a.owner, broker_pid: a.broker_pid, agents: [{ ...a.agents[0], granted: true }] }; }
       if (a.action === 'release') this.leases.delete(a.lease_token);
       return { agents: [{ agent, granted: this.leases.has(a.lease_token) }] };
     }
@@ -209,7 +211,7 @@ function four(change = () => {}, options = {}) {
   return { broker, cora, asked, st, client, dir, tick: ms => { now += ms; },
     async pass() { const c = ctx(); await provider.entries(c); await new Promise(r => setTimeout(r, 30)); return st; },
     async run(entry, args) { const c = ctx(); return runRequest({ entry, args }, await gatherEntries([provider], c), c); },
-    file: (version = 4) => renderPlanView({ version, pid: 500, ack: 0, allies: st.allies, notices: st.notices, sheet: st.sheet }).split('\n'), end: () => rmSync(dir, { recursive: true, force: true }) };
+    ctx, file: (version = 4) => renderPlanView({ version, pid: 500, ack: 0, allies: st.allies, notices: st.notices, sheet: st.sheet }).split('\n'), end: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('people are in the list and are asked; what became of it is told once', async () => {
@@ -364,6 +366,50 @@ test('protocol 5: the request, with the way the person looks', () => {
   const now = Date.now(), text = (v, p) => [`M59PLANREQ\t${v}\t${now}\t500\t${enc('h:1')}\tacc\tLeader\t10\t1`, p, 'END', ''].join('\n'), place = (v, p) => parsePlanRequest(text(v, p), now)?.place ?? null;
   assert.deepEqual(place(5, 'P\t7\t99\t8\t9\t270'), { resource: 7, security: 99, col: 8, row: 9, facing: 270 }); assert.deepEqual(place(5, 'P\t7\t99\t8\t9\t-'), { resource: 7, security: 99, col: 8, row: 9 });
   assert.deepEqual(place(5, 'P\t7\t99\t8\t9'), place(4, 'P\t7\t99\t8\t9')); assert.equal(place(4, 'P\t7\t99\t8\t9\t270'), null);
+});
+
+// ---- "Be one of my bots": the seat code in this process gets the lease the desk holds
+async function seatWorld() {
+  const w = four(() => {}, { autoTick: true }); w.log = []; w.client.version = 5; const log = console.error; w.quiet = () => { console.error = log; }; console.error = (...a) => w.log.push(a.join(' '));
+  w.pass5 = async ms => { w.tick(ms); await w.pass(); await new Promise(r => setTimeout(r, 600)); await w.pass(); }      // the desk's own half second;
+  await w.pass(); await w.pass(); assert.equal((await w.run('ally.line', { line: 'kermit hold' })).ok, true); return w;
+}
+const shown = w => w.file(5).join('\n') + JSON.stringify(w.st) + w.log.join('\n');
+test('the lease goes to the seat code of the same player and bot, and into no file, log or answer', async () => {
+  const w = await seatWorld(); try {
+    const got = await heldLease(w.ctx(), 't1'); assert.deepEqual([got.broker_pid, got.lease_token], [1234, 'm59l_lease_for_t1']);
+    assert.ok(!(JSON.stringify(got) + inspect(got) + JSON.stringify({ ...got })).includes('m59l_'));
+    assert.equal(await heldLease(w.ctx(), 't2'), null, 'not led'); assert.equal(await heldLease(w.ctx(), 'me'), null);
+    for (const change of [{ desk: { messages: [] } }, { desk: undefined }, { client: { ...w.client, pid: 501 } }, { client: { ...w.client, agent: 't2' } }]) assert.equal(await heldLease({ ...w.ctx(), ...change }, 't1'), null, JSON.stringify(change));
+    w.broker.pilot[0].human_held = false; assert.equal(await heldLease(w.ctx(), 't1'), null, 'a keeper has the controls'); w.broker.pilot[0].human_held = true;
+    await w.pass5(8000); assert.ok(w.broker.sent('commander_lease').some(a => a.action === 'heartbeat' && a.lease_token === got.lease_token), 'kept alive until the seat is taken');
+    assert.ok(!shown(w).includes('m59l_'), 'a token in a file, a log or an answer');
+    await w.run('ally.line', { line: 'kermit as you were' }); await w.pass5(1000); await w.pass5(1000); assert.equal(await heldLease(w.ctx(), 't1'), null, 'let go');
+  } finally { w.quiet(); w.end(); }
+});
+test('the seat is taken: the bot is shown as played by a person, and nobody is told he lost it', async () => {
+  for (const lent of [true, false]) {
+    const w = await seatWorld(); try {
+      if (lent) assert.ok(await heldLease(w.ctx(), 't1'));
+      w.broker.leases.clear(); if (lent) w.broker.seated = 't1';                   // the takeover ends the lease
+      for (let i = 0; i < 8; i++) await w.pass5(2500);
+      const row = w.file(5).find(l => l.startsWith('B\tt1')).split('\t'), said = JSON.stringify(w.st.notices ?? []);
+      if (lent) { assert.equal(row[3], 'person'); assert.equal(row[6], '0', 'not led any more'); assert.doesNotMatch(said, /no longer|command them/); }
+      else assert.match(said, /no longer listens/, 'a lease that was not lent is a loss, as before');
+    } finally { w.quiet(); w.end(); }
+  }
+});
+test('the seat did not come about and the lease ended: that is told, a little later', async () => {
+  const w = await seatWorld(); try { assert.ok(await heldLease(w.ctx(), 't1')); w.broker.leases.clear(); for (let i = 0; i < 8; i++) await w.pass5(2500); assert.match(JSON.stringify(w.st.notices), /no longer listens/); } finally { w.quiet(); w.end(); }
+});
+
+test('a bot he leads obeys his spoken word and answers in the list; a stranger is not heard', async () => {
+  const w = await seatWorld(); try {
+    w.broker.chat = [{ name: 'x', channel: 'say', text: 'before' }]; await w.run('ally.line', { line: 'kermit defensive' }); await w.pass5(1500); await w.pass5(1500);
+    w.broker.chat.push({ name: 'Stranger', channel: 'say', text: 'follow me' }); await w.pass5(1500); await w.pass5(1500); assert.ok(!w.file(5).some(l => l.startsWith('TK\t')));
+    w.broker.chat.push({ name: 'Leader', channel: 'say', text: 'follow me' }); for (let i = 0; i < 4; i++) await w.pass5(1500);
+    assert.equal(w.file(5).find(l => l.startsWith('BX\tt1')).split('\t')[5], 'follow'); assert.match(w.file(5).find(l => l.startsWith('TK\t')) ?? '', /\tt1\t\d+\tKermit\t/);
+  } finally { w.quiet(); w.end(); }
 });
 
 // ---- a protocol 4 client sees what it saw. The fixture was written by the desk from before protocol 5

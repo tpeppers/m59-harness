@@ -22,6 +22,7 @@ import { PERSON_KINDS } from './m59-person-orders.mjs';
 import { movementMapFile } from './m59-map-path.mjs';
 import { REMOTE_PID_BASE } from './m59-plan-relay.mjs';
 
+const SEATED_MS = 6_000;       // a borrowed body shows as a person's by then, or the lease ended for another reason
 const LEASE_MS = 20_000, BEAT_MS = 7_000, TICK_MS = 500;
 const PLAYING_MS = 3_000;        // how old "the broker says you are playing" may be
 const GONE_MS = 10_000;          // no request file for this long and the client is gone
@@ -143,6 +144,13 @@ const ASKED = { go: 'go there', hold: 'hold here', follow: 'follow me', assist: 
   retreat: 'retreat', support: 'help me', equip: 'wear', unequip: 'take off', use: 'use', eat: 'eat', errand: 'errand', receive: 'take my trade', give: 'give me', formation: 'formation', stance: 'stance', say: 'say' };
 const orderText = o => !o ? '' : [DOING[o.kind] + (o.name ? ` ${o.name}` : ''), o.detail].filter(Boolean).join(': ');
 
+// THE LEASE THE DESK HOLDS, FOR THE SEAT CODE IN THIS PROCESS (tools/plans/seat.mjs, "Be one of my bots").
+// It is found by the desk's own state of one client (`ctx.desk`, an object nobody outside this process has), so it is
+// that player's lease or none. The token is not enumerable: JSON, a log line and a desk file do not show it.
+const holders = new WeakMap();
+/** { broker_pid, lease_token } of a bot this player leads just now, else null. The desk keeps it alive as long as it lasts. */
+export async function heldLease(ctx, agent) { return await holders.get(ctx?.desk)?.(ctx, agent) ?? null; }
+
 // ---------------------------------------------------------------- the desk's side
 export function createAllyDesk({ fleet, now = Date.now, log = console.error, fetchImpl = fetch, makeOrders = null, loadMap = null,
   makeAlerts = createAlerts,
@@ -190,8 +198,9 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
         const character = p.rows.find(r => r.agent === agent)?.character;
         if (!character) refuse('is not in the game');
         const state = await reader.readAggregateState([agent]);
+        // The name and nothing else: a bot obeys the words of the one its lease is named after (m59-ally-talk.mjs).
         const { result } = await dispatchCommanderRequest(reader, 'acquire', { order_id: id(), ...binding(state.health.pid), generation: state.sequence,
-          agents: [{ agent, character }], owner: `${p.character} (client)`.slice(0, 80), lease_ms: LEASE_MS, interrupt_own_trip: true, pause_scripts: true }, { now: now() });
+          agents: [{ agent, character }], owner: p.character.slice(0, 80), lease_ms: LEASE_MS, interrupt_own_trip: true, pause_scripts: true }, { now: now() });
         const got = list(result?.agents)[0];
         if (!result?.lease_token || !got?.granted) refuse(got?.blocked_reason ?? 'cannot come now');
         p.held.set(agent, { token: result.lease_token, character, pid: state.health.pid, until: now() + LEASE_MS, beatAt: now() });
@@ -216,8 +225,26 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
         const a = list(result?.agents)[0];
         if (a?.granted === false) lost = a.blocked_reason ?? 'no longer yours to lead'; else l.until = now() + LEASE_MS;
       } catch (e) { if (now() > l.until || /lease|restart/i.test(why(e))) lost = why(e); }
-      if (lost && p.held.get(agent) === l) { p.held.delete(agent); p.told.delete(agent); tell(p, agent, `no longer listens: ${plain(lost, 'the harness took them back')}`, false); }
+      if (lost && p.held.get(agent) === l && l.lent) lentOut(p, agent, lost);
+      else if (lost && p.held.get(agent) === l) { p.held.delete(agent); p.told.delete(agent); tell(p, agent, `no longer listens: ${plain(lost, 'the harness took them back')}`, false); }
     }));
+  }
+
+  // The lease ends when the seat is taken. That is no loss to tell of; whether it was so, the next reads show.
+  function lentOut(p, agent, lost) { p.held.delete(agent); p.told.delete(agent); p.lent.set(agent, { at: now(), lost }); }
+  function seated(p) {
+    const person = a => p.rows.find(r => r.agent === a)?.driver === 'person';
+    for (const [agent, l] of [...p.held]) if (l.lent && person(agent)) lentOut(p, agent, null);
+    for (const [agent, l] of [...p.lent]) {
+      if (!p.held.has(agent) && !person(agent)) { if (now() - l.at < SEATED_MS) continue; if (l.lost) { tell(p, agent, `no longer listens: ${plain(l.lost, 'the harness took them back')}`, false); flush(p); } }
+      p.lent.delete(agent);
+    }
+  }
+  async function lend(ctx, agent) {
+    const p = people.get(ctx.client?.agent), l = p?.held.get(agent), good = () => p.pid === ctx.client.pid && !p.denied && agent !== p.agent && p.held.get(agent) === l && !l.letGo && now() < l.until;
+    if (!l || !good() || await notPlaying(ctx) || !good()) return null;
+    l.lent = true;
+    return Object.defineProperty({ broker_pid: l.pid }, 'lease_token', { value: l.token, enumerable: false });
   }
 
   // ---------------------------------------------------------------- what the person is told later
@@ -283,7 +310,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     p.ownRoom = Number(list(p.world.people).find(x => x.agent === p.agent)?.room?.num) || null;
     p.world.people = list(p.world.people).filter(x => x.agent !== p.agent);
     p.rows = allyRoster(p.world, orders, { agents: mates });
-    p.problem = null; noteAlerts(p); heardFrom(p);
+    p.problem = null; noteAlerts(p); seated(p); heardFrom(p);
   }
   // THE BARS, BETWEEN TWO READS. The full read asks every keeper of the fleet for its whole state, so it stays at
   // two seconds. This one asks only the listed bots, and only for three numbers (broker GET /rts/v1/vitals).
@@ -397,12 +424,12 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     let p = people.get(c.agent);
     if (!p || p.pid !== c.pid) {
       if (p && now() - p.seenAt < GONE_MS && p.held.size) return p;               // two clients for one character: the first keeps it
-      p = { agent: c.agent, pid: c.pid, held: new Map(), told: new Map(), news: new Map(), sent: new Set(), asked: new Map(), talk: [], heard: new Set(), alerts: null, pages: {}, link: { state: 'up', since: now(), why: null }, linkOk: now(), rows: [], world: null, playingAt: 0, readAt: 0, denied: 'asking the harness', problem: null };
+      p = { agent: c.agent, pid: c.pid, held: new Map(), lent: new Map(), told: new Map(), news: new Map(), sent: new Set(), asked: new Map(), talk: [], heard: new Set(), alerts: null, pages: {}, link: { state: 'up', since: now(), why: null }, linkOk: now(), rows: [], world: null, playingAt: 0, readAt: 0, denied: 'asking the harness', problem: null };
       people.set(c.agent, p);
     }
     p.character = c.character; p.seenAt = now(); p.client = c; p.agents = ctx.agents.map(a => a.agent).filter(a => /^[A-Za-z0-9_-]{1,64}$/.test(a)).slice(0, 40);
     if (!p.agents.includes(p.agent)) p.agents = [p.agent, ...p.agents.slice(0, 39)];
-    const st = ctx.desk;
+    const st = ctx.desk; holders.set(st, lend);
     p.notice = (text, ok) => { st.noticeSeq = Math.max(now(), (st.noticeSeq ?? 0) + 1); st.notices = [...st.notices ?? [], { seq: st.noticeSeq, ok, text }].slice(-12); };
     return p;
   }

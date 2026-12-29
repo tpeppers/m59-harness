@@ -173,6 +173,10 @@ F <order> <line|column|wedge> <facing>  formation; facing as in the P row above:
 An older client keeps protocol 1 or 2 and sees only the two rows. An older desk does not answer protocol 3, and a
 new client then falls back to 2 and 1 within a few seconds.
 
+The seat code ("be one of my bots") runs in the desk's process and asks `heldLease(ctx, agent)` of `m59-ally-desk.mjs`: `{ broker_pid, lease_token }` for a bot
+this very client leads, else null. The desk keeps that lease alive until the seat is taken; then it shows the bot as a person's and says nothing
+of a loss. The token is in no file, log or answer.
+
 What a protocol 4 client gets is held by `tools/fixtures/plan-desk-protocol4.json`, written by the desk from before protocol 5
 (form, file, answers and refusals). Do not write it again from newer code.
 
