@@ -426,7 +426,7 @@ test('alerts: one on the way back is not lost: a keeper replaced, a seat that en
   let w = createAlerts(); feed(w, row, 1000, 5000, 'now');
   assert.equal(feed(w, row, 5500, 15_000, 5000, { coming: ['t4'] }) + feed(w, gone, 15_500, 40_000, 5000, { coming: ['t4'] }) + feed(w, row, 40_500, 41_500, 5000), 0, 'its old silence is not counted when it is back');
   assert.equal(feed(w, row, 42_000, 50_000, 'now'), 0); assert.equal(feed(w, row, 50_500, 53_000, 50_000), 1, 'and the next drop is told as ever');
-  w = createAlerts(); feed(w, row, 1000, 5000, 'now'); assert.equal(feed(w, gone, 5500, 90_000, 5000, { coming: ['t4'] }), 0); assert.equal(feed(w, gone, 90_500, 100_000, 5000, { coming: ['t4'] }), 1, 'not for ever');
+  w = createAlerts(); feed(w, row, 1000, 5000, 'now'); assert.equal(feed(w, gone, 5500, 130_000, 5000, { coming: ['t4'] }), 0); assert.equal(feed(w, gone, 130_500, 140_000, 5000, { coming: ['t4'] }), 1, 'not for ever');
   w = createAlerts(); feed(w, row, 1000, 5000, 'now', { broker: 1 }); assert.equal(feed(w, gone, 5500, 25_000, null, { broker: 2 }), 0); feed(w, row, 25_500, 27_000, 'now', { broker: 2 });
   assert.equal(feed(w, gone, 27_500, 30_000, 27_000, { broker: 2 }), 1, 'found, and then lost');
 });

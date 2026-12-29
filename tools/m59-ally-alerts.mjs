@@ -12,8 +12,8 @@
 // The first look at anybody raises nothing but `hurt`: a gateway that starts while a bot is offline has not seen it lost.
 export const HURT_BELOW = 0.30, HURT_OVER = 0.50, UNDERWORLD = 1;
 const KEEP = 20, LOST_AFTER_MS = 1_000, UNSTUCK_MS = 20_000, SILENT_MS = 2_000;
-// How long somebody on the way back is waited for: a stop, the 45 s rejoin sweep and a login. After that it is lost all the same.
-const COMING_MS = 90_000;
+// How long somebody on the way back is waited for: a stop, the 45 s rejoin sweep, its 30 s pause after a second restart (95 s seen) and a login. After that it is lost all the same.
+const COMING_MS = 130_000;
 
 // Somebody who is lost is not standing there in good health: his row says what the roster says of one nobody sees.
 const unseen = row => Object.assign(row, { driver: 'offline', room: null, at: null, object_id: null, health: null, mana: null, vigor: null, alerts: [{ kind: 'lost', text: 'no contact' }] });

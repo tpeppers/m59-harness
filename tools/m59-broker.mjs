@@ -21923,7 +21923,7 @@ function comingBack(agent) {
     const told = readCarry(carryFile(STATE_FILE, agent), { agent, character: rosterEntry(agent)?.credentials?.character, maxAgeMs: 10_000 });
     if (told) cameToStop.set(agent, told.at);
   }
-  return now - (cameToStop.get(agent) ?? 0) < 75_000;
+  return now - (cameToStop.get(agent) ?? 0) < 120_000;
 }
 /** Its process has ended, nothing answers in its place (a spectate keeper would), and it left no word of coming back. */
 function keeperGone(agent) {
