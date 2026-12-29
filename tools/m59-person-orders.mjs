@@ -356,7 +356,7 @@ export class PersonOrders {
         col: place ? Math.floor(place.col) : null, row: place ? Math.floor(place.row) : null,
         objects: (d.marks ?? []).map(m => ({ id: m.object_id, name: m.name })), count: d.count ?? null,
         next: d.next ? { col: d.next.col, row: d.next.row, to: d.next.room, to_name: d.next.name, rooms_left: d.next.rooms_left } : null,
-        destination: d.destination ? { room: o.target.destination_room, name: d.destination.name } : null,
+        destination: d.destination ? { room: o.target.destination_room, name: d.destination.name } : null, destination_room: o.target.destination_room ?? null,
         name: o.object?.name ?? (o.target.name || null), shape: o.target.shape ?? null, facing: o.target.facing ?? null, item: o.target.item ?? null, amount: o.target.amount ?? null, spell: o.target.spell_name ?? null, harmful: o.action === 'cast' ? o.safety.harmful : null, leader: o.target.leader ?? null };
     });
   }

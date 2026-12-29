@@ -136,8 +136,10 @@ test('the new kinds reach a person through the real order book, and one whose ga
   assert.deepEqual([line.orders[0].formation, card(PERSON.agent).kind, card(PERSON.agent).col, card(PERSON.agent).row, card(PERSON.agent).from], [{ shape: 'line', place: 4 }, 'formation', 11, 14, 'Anna'], 'her own square on her card');
   for (const o of [{ kind: 'retreat' }, { kind: 'equip', item: 'mace' }, { kind: 'use', item: 'mace' }, { kind: 'give', item: 'mace', leader: 'Anna' }, { kind: 'rest' }]) { const r = await to([PERSON.agent], o); assert.equal(r.status, 202, JSON.stringify(r)); assert.deepEqual([card(PERSON.agent).kind, card(PERSON.agent).state], [o.kind, 'asked']);
     const old = await to([OLD], o); assert.deepEqual([old.status, old.code], [409, 'no-display'], JSON.stringify(old)); assert.match(old.error, /^[a-z].* /i); assert.deepEqual(book.drawn(OLD), []); }
+  await to([PERSON.agent], { kind: 'retreat' }); assert.deepEqual([card(PERSON.agent).destination_room, card(PERSON.agent).destination.room], [11, 11], 'the contract names destination_room');
   // Several people in one request: each a place of their own, in the order of the list.
-  DORA.kinds = CORA.kinds; await report(); const two = await to([OLD, PERSON.agent], { kind: 'formation', shape: 'column', facing: 0, col: 20, row: 20, leader: 'Anna', first_place: 2 }); assert.equal(two.status, 202, JSON.stringify(two));
+  DORA.kinds = CORA.kinds; await report(); await new Promise(r => setTimeout(r, 1100));      // each person's own limit: a refusal of one is no refusal of the request
+  const two = await to([OLD, PERSON.agent], { kind: 'formation', shape: 'column', facing: 0, col: 20, row: 20, leader: 'Anna', first_place: 2 }); assert.equal(two.status, 202, JSON.stringify(two));
   assert.deepEqual([OLD, PERSON.agent].map(a => [card(a).col, card(a).row]), [[18, 20], [16, 20]]); assert.deepEqual(two.orders.map(o => o.formation.place), [2, 3]);
   const picked = await to([PERSON.agent], { kind: 'rest' }, { pick: 'one' }); assert.deepEqual([picked.status, picked.code], [400, 'bad-request']); assert.equal((await to([PERSON.agent], { kind: 'give', leader: 'Anna' })).status, 400);
   // Which way she faces when nobody says: the bots' order book saw the leader walk.
