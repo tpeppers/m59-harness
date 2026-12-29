@@ -8,7 +8,7 @@
 // to the depot, put in every listed reagent it holds (less `keep`), walk back to where it started.
 //
 //   node tools/m59-fleet-repl.mjs  ->  dry depot-haul agents=t6
-//                                      depot-haul agents=t6 keep="kriipa claw:20"
+//                                      depot-haul agents=t6 keep=kriipa%20claw:20
 //   node tools/m59-depot-farm.mjs --fleet prod --agents t6,t8 --watch      runs this for a farmer whose pack is full
 //
 // THE ROAD IS WHATEVER walk() GIVES. From Ko'catan the depot (704, entered from Jasper) is on the mainland. Until a

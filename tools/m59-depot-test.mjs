@@ -234,7 +234,11 @@ try {
   });
   await ok('haulLine and the cooldown: a run that moved nothing waits an hour', () => {
     assert.equal(F.haulLine('t6'), 'depot-haul agents=t6');
-    assert.equal(F.haulLine('t6', { keep: 'kriipa claw:20', hall: 704, fallback: -1 }), 'depot-haul agents=t6 keep="kriipa claw:20" hall=704 fallback=-1');
+    assert.equal(F.haulLine('t6', { keep: 'kriipa claw:20', hall: 704, fallback: -1 }), 'depot-haul agents=t6 keep=kriipa%20claw:20 hall=704 fallback=-1');
+    // One token per argument as the REPL splits it, and the keep list comes back whole from its %20 decode.
+    const toks = F.haulLine('t6', { keep: 'kriipa claw:20,vial of solagh:40' }).split(/\s+/);
+    assert.equal(toks.length, 3);
+    assert.equal(decodeURIComponent(toks[2]), 'keep=kriipa claw:20,vial of solagh:40');
     assert.equal(F.cooldownAfter({ moved: true, now: 0 }), 20 * 60_000);
     assert.equal(F.cooldownAfter({ moved: false, now: 0 }), 60 * 60_000);
   });

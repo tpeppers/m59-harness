@@ -68,9 +68,11 @@ export function decideHauls(rows, { agents = [], names = [], at = DEFAULTS.at, m
   return { due, skip };
 }
 
-/** The REPL line for one haul. Pure. */
+/** The REPL line for one haul. Pure. The REPL splits a line on whitespace and knows no quotes, so a space is typed %20
+ *  (`m59-fleet-repl.mjs` unescape). Quoted, every haul with a keep list stopped at `""kriipa" is not item:keep` and moved
+ *  nothing: six in a row on 2026-12-29, both island farmers standing at 96% packs. */
 export function haulLine(agent, { keep = '', hall = 0, fallback = 0 } = {}) {
-  return ['depot-haul', `agents=${agent}`, ...(keep ? [`keep=${JSON.stringify(String(keep))}`] : []),
+  return ['depot-haul', `agents=${agent}`, ...(keep ? [`keep=${String(keep).replace(/%/g, '%25').replace(/\s/g, '%20')}`] : []),
     ...(Number(hall) ? [`hall=${Number(hall)}`] : []), ...(Number(fallback) ? [`fallback=${Number(fallback)}`] : [])].join(' ');
 }
 
