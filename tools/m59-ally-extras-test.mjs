@@ -273,6 +273,33 @@ test('formation: each to its own place, turned that way; round a leader it moves
   const { col, row } = w.anna; assert.ok(apart(w.bots.a, { col: col - 6, row }) <= 1, `${w.bots.a.col},${w.bots.a.row}`); assert.ok(apart(w.bots.b, { col: col - 8, row }) <= 1);
 });
 
+test('formation: one square off is not in place where it touches a neighbour, unless the place itself is taken', async () => {
+  const w = setup(); w.anna.col = 20; w.anna.row = 20; const place = n => formationSquare({ shape: 'line', place: n, facing: 90, leader: { col: 20, row: 20 } });
+  const p1 = place(1), p2 = place(2); assert.equal(apart(p1, p2), 2);
+  w.bots.a.col = p1.col - 1; w.bots.a.row = p1.row; w.bot('b', p2.col, p2.row);      // both would call it done, side by side
+  w.give(['a', 'b'], { kind: 'formation', leader: 'Anna', shape: 'line', facing: 90 }); await w.run(12);
+  assert.deepEqual([w.bots.a.col, w.bots.a.row], [p1.col, p1.row]); assert.equal(apart(w.bots.a, w.bots.b), 2); assert.match(w.state('a').order.detail, /^in place 1/);
+  // Somebody stands on it: then one off is as good as it gets, and nobody runs against him.
+  const v = setup(); v.anna.col = 20; v.anna.row = 20; v.bots.a.col = p1.col - 1; v.bots.a.row = p1.row; v.thing(9, 'Mallory', p1.col, p1.row, { is_player: true }); v.bot('b', p2.col, p2.row);
+  v.give(['a', 'b'], { kind: 'formation', leader: 'Anna', shape: 'line', facing: 90 }); await v.run(12); assert.equal(v.sent('move').length + v.sent('rts_move_intent').length, 0); assert.match(v.state('a').order.detail, /^in place 1/);
+});
+test('an order that closes a ring of followers is refused in words, for bots and for people', async () => {
+  const w = setup(); w.bot('b', 11, 11); w.bot('c', 12, 12); w.give(['b'], { kind: 'follow', leader: 'Bot-a' }); await w.run(2); w.orders.learn(w.read(['a', 'b', 'c']));      // as the gateway does with what it reads before every order
+  assert.throws(() => w.give(['a'], { kind: 'formation', leader: 'Bot-b', shape: 'line' }), e => e.code === 'bad-target' && /^Bot-b follows Bot-a already/.test(e.message));
+  w.give(['c'], { kind: 'formation', leader: 'Bot-b', shape: 'line' }); await w.run(1);
+  assert.throws(() => w.give(['a'], { kind: 'follow', leader: 'Bot-c' }), /^Error: Bot-c goes after Bot-b, who follows Bot-a already/);
+  w.give(['a'], { kind: 'formation', leader: 'Bot-c', shape: 'line', facing: 90, col: 20, row: 20 });            // a fixed square goes after nobody
+  // Anna, a person, was asked to follow Bob; Bob may not be asked to stand round her, and somebody else may.
+  w.orders.learn({ people: [{ agent: 'p1', character: 'Anna', order: { kind: 'follow', leader: 'Bob' } }] });
+  assert.match(w.orders.circle({ kind: 'formation', leader: 'Anna' }, ['Bob']), /^Anna follows Bob already/); assert.equal(w.orders.circle({ kind: 'formation', leader: 'Anna' }, ['Carl']), null);
+  assert.equal(w.orders.circle({ kind: 'follow', leader: 'Bob' }, ['Anna']), null, 'their own old order goes away with it');
+});
+test('a bot a person plays, or has just given back, does not call for help', () => {
+  const orders = { played: new Map(), state: () => ({ order: null, queued: [], recent: [] }) };
+  const world = { agents: ['a'], looks: { a: { room: { num: 1, name: 'Tos' }, you: { object_id: 1, col: 2, row: 2 }, vitals: {}, objects: [] } }, fleet: { fleet: [{ agent: 'a', character: 'Kermit', stalled: 'stood still (400s)' }] }, control: { a: {} } };
+  const stuck = (now, people = []) => allyRoster(world, orders, { now, people: new Set(people) })[0].alerts.some(x => x.kind === 'stuck');
+  assert.equal(stuck(1_000_000), true); assert.equal(stuck(1_010_000, ['a']), false); assert.equal(stuck(1_015_000), false); assert.equal(stuck(1_041_000), true);
+});
 test('formation without a direction: the way the leader walked, north when nobody saw him walk', async () => {
   const w = setup(); w.bot('b', 11, 11); w.give(['a'], { kind: 'follow', leader: 'Anna' }); await w.run(2); for (let i = 0; i < 6; i++) { w.anna.col++; await w.run(1); } assert.equal(w.orders.facingOf('anna'), 0); assert.equal(w.orders.facingOf('Bob'), 90);
   w.give(['a', 'b'], { kind: 'formation', leader: 'Anna', shape: 'column', col: 30, row: 20 }); await w.run(40); assert.deepEqual(['a', 'b'].map(a => [w.bots[a].col, w.bots[a].row]), [[30, 20], [28, 20]]); assert.equal(w.bots.a.facing, 0);

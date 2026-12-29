@@ -67,12 +67,17 @@ export const stanceOrders = {
     if (out === 'failed') { (b.spared ??= new Map()).set(id, t); b.guard = null; }
     return true;
   },
+  /** The one record of a leader's way: { at, facing } as headingOf keeps it, where he is now, and when he last took a step. */
+  heading(name, room, at) {
+    const key = name.trim().toLowerCase(), was = this.headings.get(key), here = was?.room === room;
+    const now = { ...headingOf(here ? was : was ? { at, facing: was.facing } : null, at), room, now: at, moved: here && was.now && apart(was.now, at) === 0 ? was.moved : this.now() };
+    this.headings.set(key, now); return now;
+  },
   /** Which way the leader walks, from any bot that sees him: a formation ordered without a direction takes his. */
   noteHeading(b, agent, world) {
     const s = this.scene(agent, world), name = s && this.leaderNameOf(b, world, s), him = name && s.others.find(o => same(o.name, name)), at = him && sq(him);
     if (!at) return;
-    const key = name.trim().toLowerCase(), was = this.headings.get(key);
-    this.headings.set(key, { ...headingOf(was?.room === s.room ? was : was ? { at, facing: was.facing } : null, at), room: s.room });
+    this.heading(name, s.room, at);
   },
   /** Keep in mind what the last seconds looked like: who lost health, and which creature came up to whom. */
   look(b, s, world) {

@@ -25,6 +25,7 @@ import { exitTakenFrom } from './m59-follow.mjs';
 import { leaderWord } from './m59-faculty-claim.mjs';
 import { plain } from './m59-plain-words.mjs';
 import { createAlerts } from './m59-ally-alerts.mjs';
+import { circleWords, goesAfter } from './m59-ally-circle.mjs';
 import { createTalkLog, spokenOrders } from './m59-ally-talk.mjs';
 import { errandOrders } from './m59-ally-errand.mjs';
 import { MORE_FIELDS, MORE_KINDS, MORE_SHAPES, PERSON_SHAPES, SIDE_KINDS, moreOrders, moreRules, purseOf, titleOf, whereTo } from './m59-ally-kinds.mjs';
@@ -201,6 +202,7 @@ export class AllyOrders {
     this.ears = new Map(); this.answers = [];      // agent -> where in its hearing we are; answers that wait for their order
     this.targets = new Map(); this.headings = new Map(); this.helped = new Map();
     this.alerts = createAlerts(); this.talk = createTalkLog();
+    this.names = new Map(); this.others = []; this.played = new Map();      // agent -> name; people and their orders; agent -> when a person last played it
     this.ticking = false; this.lastReadError = null; this.failedReads = 0;
   }
 
@@ -222,12 +224,14 @@ export class AllyOrders {
         agents.some(a => !/^[A-Za-z0-9_-]{1,64}$/.test(a ?? ''))) refuse('bad-order', 'agents must be 1-40 different names', 400);
     if (mode === 'queue')
       for (const agent of agents) if (this.book(agent).queue.length >= MAX_QUEUE) refuse('queue-full', `${agent} already has ${MAX_QUEUE} orders waiting`);
+    const ring = this.circle(checked, agents.map(a => this.names.get(a)));
+    if (ring) refuse('bad-target', ring);
     const at = this.now();
     return agents.map((agent, index) => {
       const lease = leaseOf(agent);
       const rec = { id, agent, kind: checked.kind, order: { ...checked }, lease, pid, state: 'accepted', detail: null,
                     at, changed_at: at, step: null, tries: 0, seen_at: at, count: 0, skip: new Map() };
-      if (checked.kind === 'formation') { rec.place = (checked.first_place ?? 1) + index; rec.facing = checked.facing ?? this.facingOf(checked.leader); }
+      if (checked.kind === 'formation') { rec.place = (checked.first_place ?? 1) + index; rec.places = (checked.first_place ?? 1) + agents.length - 1; rec.facing = checked.facing ?? this.facingOf(checked.leader); }
       const b = this.book(agent);
       if (b.lead && b.lead.lease !== lease) this.endLead(b);
       b.lead = { seen_at: this.now(), ...b.lead, agent, lease, pid, leader: checked.leader ?? b.lead?.leader ?? null };
@@ -247,6 +251,20 @@ export class AllyOrders {
       }
       return this.view(rec);
     });
+  }
+
+  /** Names, and what people were asked to do, from any read of the harness. */
+  learn(world) {
+    for (const r of list(world?.fleet?.fleet)) if (r?.agent && r.character) this.names.set(r.agent, r.character);
+    if (Array.isArray(world?.people)) this.others = world.people;
+  }
+  /** Would this order, given to these characters, close a ring of followers? A sentence, or null. */
+  circle(order, asked) {
+    const leader = goesAfter(order), after = new Map();
+    if (!leader) return null;
+    for (const p of this.others) if (p?.character && goesAfter(p.order)) after.set(p.character.trim().toLowerCase(), goesAfter(p.order));
+    for (const [agent, b] of this.agents) { const name = this.names.get(agent), to = goesAfter(b.current?.order); if (name && to) after.set(name.trim().toLowerCase(), to); }
+    return circleWords(leader, asked.filter(Boolean), after);
   }
 
   /** The player changed target while bots are assisting. null clears it: they come back and follow. */
@@ -330,7 +348,7 @@ export class AllyOrders {
         if (this.failedReads >= 3) for (const a of names) { const r = this.agents.get(a).current; if (r) this.set(r, 'stuck', 'no word from the harness'); }
         return;
       }
-      this.checkLeads(world);
+      this.learn(world); this.checkLeads(world);
       await Promise.all(names.map(agent => this.one(agent, world).catch(error => {
         const r = this.agents.get(agent).current;
         this.log(`[ally] ${agent}: ${error?.message || error}`);
@@ -911,12 +929,13 @@ export function allyRoster(world, orders = null, { agents = world.agents ?? [], 
     const health = part(v.health);
     const mine = orders?.state(agent) ?? { order: null, queued: [], recent: [] };
     const o = p ? { order: p.order ?? null, queued: [], recent: [...list(p.recent), ...mine.recent].slice(0, 5) } : mine;
-    const alerts = [];
+    const alerts = []; if (person) orders?.played?.set(agent, now);
     if (!seen) alerts.push({ kind: 'lost', text: 'no contact' });
     if (health && health.max > 0 && health.value <= 0) alerts.push({ kind: 'dead', text: 'has died' });
     else if (health && health.max > 0 && health.value / health.max <= LOW_HEALTH) alerts.push({ kind: 'hurt', text: 'badly hurt' });
     if (o.order?.state === 'stuck') alerts.push({ kind: 'stuck', text: o.order.detail ?? 'stuck' });
-    else if (row.stalled || row.needs_operator) alerts.push({ kind: 'stuck', text: 'needs help' });
+    // Nobody who is played by a person needs help, and what stood still under his hands says nothing about the bot after him.
+    else if (!person && (row.stalled || row.needs_operator) && now - (orders?.played?.get(agent) ?? -Infinity) > STILL_MS) alerts.push({ kind: 'stuck', text: 'needs help' });
     return { agent, character: row.character ?? null, driver: person ? 'person' : seen ? 'bot' : 'offline',
       room: seen ? { num: look.room.num, name: look.room.name ?? null } : null, at: seen ? sq(look.you) : null,
       object_id: seen ? look.you?.object_id ?? null : null,

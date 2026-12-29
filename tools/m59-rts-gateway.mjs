@@ -1557,7 +1557,7 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
     const agents = allyAgents(reader, body.agents ?? null);
     if (body.pick !== undefined && body.pick !== 'one') throw coded(400, 'bad-request', 'pick is "one"');
     // PEOPLE ARE ASKED, BOTS ARE DRIVEN. One call is one or the other, so that an answer means one thing.
-    const people = await peopleAmong(reader, agents);
+    const people = await peopleAmong(reader, agents, world => allies?.learn?.(world));
     if (people.size && people.size < agents.length) throw coded(400, 'mixed', 'bots and people take separate orders; send two');
     if (people.size) {
       if (body.mode !== undefined && !['replace', 'queue'].includes(body.mode)) throw coded(400, 'bad-order', 'mode is replace or queue');
@@ -1565,6 +1565,8 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
       const order = body.order?.kind === 'give' ? checkGive(body.order) : checkOrder(body.order, { person: true }), done = [], refused = [];
       for (const [n, agent] of agents.entries()) {
         try {
+          const ring = allies?.circle?.(order, [people.get(agent).character]);
+          if (ring) throw coded(409, 'bad-target', ring);
           if (body.mode === 'queue' && people.get(agent).order) throw coded(409, 'queue-full', 'a person takes one order at a time');
           done.push((await reader.personOrders('ask', { id, agent, order: order.kind === 'formation' ? { ...order, first_place: (order.first_place ?? 1) + n } : order, from: body.from ?? null, ...(order.kind === 'formation' ? { heading: allies?.facingOf?.(order.leader) } : {}) })).order);
         } catch (error) { refused.push({ agent, code: error.code ?? 'failed', error: plain(error.message), status: error.status }); }
@@ -1581,6 +1583,7 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
     // Refused here, with a reason, rather than a tick later: wrong roster, server, or no lease.
     const state = await reader.controlState(agents, { requireIdleKeeper: false, requireCommanderLease: !named && !body.pick });
     if (state.health.pid !== body.broker_pid) throw orderError(409, 'the broker restarted; acquire a new lease');
+    allies.learn?.(state);
     const refused = [];
     for (const agent of agents) {
       // A lease of another bot is not this one's. The broker says so again at every step.
@@ -1610,10 +1613,11 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
 }
 
 /** Which of these are people, by the harness's word. A bot's name costs no extra read. */
-async function peopleAmong(reader, agents) {
+async function peopleAmong(reader, agents, seen = () => {}) {
   const odd = agents.filter(a => !reader.allowedAgents.has(a));
   const known = agents.filter(a => reader.allowedAgents.has(a));
   const world = await reader.allyState(known.length ? known : [...reader.allowedAgents]).catch(error => { if (odd.length) throw error; return null; });
+  if (world) seen(world);
   const all = new Map((world?.people ?? []).map(p => [p.agent, p]));
   for (const a of agents) if (!all.has(a) && world?.control?.[a]?.holder === 'person') all.set(a, { agent: a });
   return new Map(agents.filter(a => all.has(a)).map(a => [a, all.get(a)]));

@@ -5,12 +5,13 @@
 //
 // These are METHODS OF THE ORDER BOOK (m59-ally-orders.mjs puts them on AllyOrders) and hold to its rules: every step
 // is a lease-bound broker call, done is what the world shows, a detail is a sentence for a player.
-import { formationSquare, headingOf, SHAPES_OF_FORMATION } from './m59-ally-formation.mjs';
+import { formationSquare, SHAPES_OF_FORMATION } from './m59-ally-formation.mjs';
 import { itemNameKey } from './m59-items.mjs';
 import { loadSpells } from './m59-spells.mjs';
 import { HEAL_COSTS } from './m59-recovery-heal.mjs';
 
 const STEP_TRIES = 3, SHOWS_MS = 6_000, REAIM_MS = 700, RECEIVE_MS = 60_000, TRADE_ASK_MS = 700, REACH = 3;
+const SETTLED_MS = 1_500;         // a leader who stood this long is not walking: now the places are taken exactly
 const CAST_TRIES = 5;             // casts that failed by a blow or by chance, before it is said
 const TOO_HURT = 0.35, FIT_TO_GO = 0.45, FULL = 0.999, BUFF_LASTS_MS = 3 * 60_000;
 // The server's own no to a sentence (user.kod user_no_*). Anything else that is heard is not about it.
@@ -482,7 +483,7 @@ export const moreOrders = {
   // ---------------------------------------------------------------- formation
   async do_formation(b, rec, s, world) {
     const o = rec.order, t = this.now(), n = rec.place, fixed = o.col !== undefined;
-    let leader = null, facing = o.facing;
+    let leader = null, facing = o.facing, still = 0;
     if (fixed) {
       if (!rec.post) rec.post = { room: this.roomOfName(world, o.leader) ?? await this.askWhere(o.leader) ?? s.room, col: o.col, row: o.row };
       if (!await this.toRoom(b, rec, s, world, rec.post.room)) return;
@@ -492,8 +493,7 @@ export const moreOrders = {
       if (!leader) { rec.goal = null; return void await this.do_follow(b, rec, s, world); }
       if (rec.step?.what === 'travel') return void await this.stopStep(b, rec);
       this.way(rec, s, null);
-      const key = o.leader.toLowerCase(), was = this.headings.get(key), now = headingOf(was?.room === s.room ? was : was ? { at: leader, facing: was.facing } : null, leader);
-      this.headings.set(key, { ...now, room: s.room }); facing ??= now.facing;
+      const way = this.heading(o.leader, s.room, leader); facing ??= way.facing; still = t - way.moved;
     }
     const want = formationSquare({ shape: o.shape, place: n, at: fixed ? rec.post : null, facing, leader, walkable: (c, r) => this.io.walkable(s.room, c, r) });
     if (!want) { if (rec.step) await this.stopStep(b, rec); return this.set(rec, 'stuck', `there is nowhere to stand for place ${n}`); }
@@ -508,11 +508,15 @@ export const moreOrders = {
     }
     if (rec.step?.what === 'walk') { if (apart(rec.step.to, want) <= (fixed ? 0 : 1) || t - rec.step.at < REAIM_MS) return; }
     else if (rec.step) return void await this.stopStep(b, rec);
-    // Round a moving leader one square off is in place; on a fixed square only when the last step cannot be made.
-    if (gap === 0 || (gap <= 1 && (!fixed || rec.tries))) { this.set(rec, 'doing', here); return void await this.face(rec, facing); }
+    // One square off is in place while the leader walks, and when the last step cannot be made. Not where it touches a
+    // neighbour's place: two that each stand one off, towards each other, block each other.
+    const taken = gap === 1 && s.others.some(x => { const at = sq(x); return at && at.col === want.col && at.row === want.row; });
+    const tight = gap === 1 && !fixed && !taken && !rec.tries && still > SETTLED_MS && [n - 2, n - 1, n + 1, n + 2].some(p => {
+      const next = p > 0 && p <= rec.places && formationSquare({ shape: o.shape, place: p, facing, leader, walkable: (c, r) => this.io.walkable(s.room, c, r) }); return next && apart(s.me, next) <= 1; });
+    if (gap === 0 || (gap <= 1 && !tight && (!fixed || rec.tries))) { this.set(rec, 'doing', here); return void await this.face(rec, facing); }
     if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', `cannot get to place ${n}: ${rec.refusal ?? 'something is in the way'}`); return; }
     rec.faced = null;
-    await this.walk(b, rec, s, want, `taking place ${n}`);
+    await this.walk(b, rec, s, want, tight ? here : `taking place ${n}`);
     if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', `cannot get to place ${n}: ${rec.refusal ?? 'something is in the way'}`);
   },
   /** Look that way, once. Nothing depends on it, so nothing is said when it does not work. */
