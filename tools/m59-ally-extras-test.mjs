@@ -209,7 +209,7 @@ test('rest until recovered; an attack ends it; poison with nobody near does not'
 
 test('retreat: to the nearest safe room, says so, and stays out of the next fight', async () => {
   const w = setup(); w.thing(5, 'giant rat', 11, 10, { life: 99 }); w.give(['a'], { kind: 'stance', stance: 'aggressive' }); w.give(['a'], { kind: 'attack', room: 1, target_id: 5, name: 'giant rat' }); await w.run(3); assert.equal(w.bots.a.job.kind, 'attack');
-  w.give(['a'], { kind: 'retreat' }); await w.run(3); assert.equal(w.bots.a.job?.kind, 'travel');
+  w.give(['a'], { kind: 'retreat' }); await w.run(1); assert.equal(w.bots.a.job?.kind, 'travel', 'off within the second, out of a fight too'); assert.equal(w.calls.findLast(([t]) => t === 'tactical_intent')[1].retreat, true);
   await w.run(8); assert.equal(w.bots.a.room, INN); assert.deepEqual([w.state('a').order.state, w.state('a').order.detail], ['doing', 'safe in Inn']);
   const n = w.sent('attack').length; w.thing(6, 'giant rat', 6, 5, { room: INN }); await w.run(10); assert.equal(w.sent('attack').length, n); assert.equal(w.state('a').order.detail, 'safe in Inn');
   w.give(['a'], { kind: 'retreat', room: 666 }); assert.match((await w.end('a')).join(), /failed,they will not go there: it kills people/);

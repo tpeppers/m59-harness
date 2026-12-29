@@ -105,6 +105,16 @@ for(const [index,source]of route.legs.entries()){
   assert.equal(await rests({vigor:50,threshold:10,owner:'commander:one',flatFor:91_000}),true,'led: no more vigor for a minute and a half, so it goes on');
   assert.equal(await rests({vigor:39,threshold:10,owner:'commander:one',flatFor:91_000}),false,'never below the reserve of the road');
   console.log('a rest ends at the vigor this body can reach');
+  // A retreat that waits ends the rest too, at half the health. Nothing else does, and not below that.
+  const called=async({health=12,ask={at:Date.now(),room:52},owner='commander:one',hitAgo=60_000}={})=>{
+   const vit={health:{value:health,max:20},vigor:{value:70,rest_threshold:80}},b={...s,name:'back',job:null,damagedAt:Date.now()-hitAgo,world:{...s.world,route:()=>({hops:[{to:52}]})},client:{...s.client,vitals:()=>vit,ailments:()=>[],room:{...s.client.room,objects:new Map()}}};
+   const released=[],p=Object.assign(Object.create(Autopilot.prototype),{s:b,mode:'goap',policy:{},claims:new Map(),stopping:false,inert:null,hold:{room:1},retreatAsked:ask,facultyOwner:()=>owner,facultyHeld:()=>false,commanderLeads:()=>owner.startsWith('commander:'),overmatchRested:()=>false,closeHealingSessionAtResume(){},note(){},releaseHold(w){released.push(w);this.hold=null;}});
+   const d=chooseSurvivalDecision(b,{strategy:'rest_safe',reason:'hurt',status:'recovering'}),may=p.retreatGoesOn();
+   if(may){assert.equal(await p.continueSurvivalDecisionStep(),false);assert.equal(d.outcome,'retreat');assert.equal(released.length,1);}
+   return may;
+  };
+  assert.equal(await called(),true);
+  for(const [what,o] of Object.entries({'under half':{health:9},'nobody asked':{ask:null},'asked long ago':{ask:{at:Date.now()-20_000,room:52}},'not led':{owner:'keeper'},'just hit':{hitAgo:1000}}))assert.equal(await called(o),false,what);
  }
  const pending=chooseSurvivalDecision(s,{strategy:'nearest_refuge',reason:captured.decision.original_reason,status:'pending'});
  assert.equal(await Autopilot.prototype.continueSurvivalDecisionStep.call(pilot),false);

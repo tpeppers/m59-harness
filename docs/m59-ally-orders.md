@@ -63,7 +63,7 @@ the others are accepted already. `M59_ALLY_ALL_KINDS=1` for the gateway lists th
 
 | kind | how it is done here |
 |---|---|
-| `retreat` | inns first, then other rooms without fighting, by nearness, never a hazard room. Up to three are tried. At 35 % health or less the bot takes a square nothing reaches first, and travels above 45 % |
+| `retreat` | inns first, then other rooms without fighting, by nearness, never a hazard room. Up to three are tried. At 35 % health or less the bot takes a square nothing reaches first, and travels above 45 %. It is the one order that may end a rest at a wall: at half the health or more, not hit for 6 s, not ailing, no creature within 3 squares. All others wait for the rest and say `resting at a wall until well (75 %)` |
 | `support` | comes within three squares, casts once. No spell, no mana, no reagent are said before anything is sent |
 | `equip`, `unequip`, `eat` | over when the inventory shows it. A cursed thing is not put on |
 | `use` | over when sent and not contradicted |

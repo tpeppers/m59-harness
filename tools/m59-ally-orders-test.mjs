@@ -471,6 +471,7 @@ test('what the harness says is put into a sentence, and Meridian\'s own words ar
   for (const [raw, said] of [['tactical: object_blocked', 'something is standing in the way'], ['movement_deviation', 'the ground there turns them back'],
     ['RTS context-intent lost work; owner is inert:travelling to 27', 'seeing to their own safety first'], ['RTS move-intent lost work; owner is combat:7', 'seeing to their own safety first'], ['RTS move-intent lost work; owner is keeper', 'you no longer command them'], ['tactical: health is unknown or at/below 35%; returning control', 'too badly hurt to go on'],
     ['ended by keeper:play_dead; owner is inert:walking to cover, only tired', 'resting, too tired to go on'],
+    ['RTS journey waits; owner is inert:resting at a wall (75%)', 'resting at a wall until well (75 %)'], ['RTS journey waits; owner is inert:resting at a wall, only tired', 'resting, too tired to go on'],
     ['commander lease lost movement for t1; owner is script:x', 'you no longer command them'], ['some_new_code', 'it could not be done'], ['TypeError: x is not a function', 'it could not be done'],
     ['', 'it could not be done'], ['You are too tired to cast blink!', 'You are too tired to cast blink!'], ['the mace is too heavy', 'the mace is too heavy']]) assert.equal(plain(raw), said, raw);
   assert.match(castRefusal("Hey!  You almost hit Kermit!  Good thing your safety was on!"), /^their safety stopped it: Hey! You almost/);
@@ -553,6 +554,13 @@ test('a moment without word from the bot is waited out, and no reason is made up
   // A reason that only the harness understands is not shown as one.
   const u = setup(); u.refuse.travel = 'RTS xyzzy_code {inner}'; u.give(['a'], { kind: 'go', room: 4 }); await u.run(20, () => !u.state('a').order);
   assert.deepEqual([u.state('a').recent[0].state, u.state('a').recent[0].detail], ['failed', 'cannot get there']);
+});
+test('after a hand-back it says that they are no longer yours, not what they are at', async () => {
+  for (const blocked_reason of ['work is held; owner is inert:walking to cover', 'keeper is already inert: travelling', 'a is busy: walk to 3']) {
+    const w = setup(); w.give(['a'], { kind: 'go', room: 4 }); await w.run(1); const read = w.read.bind(w);
+    w.read = names => { const out = read(names); out.control.a = { lease_state: 'blocked', blocked_reason }; return out; };
+    await w.run(2); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['lease-ended', 'you no longer command them'], blocked_reason);
+  }
 });
 test('a heartbeat that goes unanswered does not cost the leader the bot; a claim that is gone does', async () => {
   const F = ['work', 'movement'], row = { agent: 'a', character: 'Bot-a' }; let t = 0; const now = () => t;

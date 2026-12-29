@@ -210,7 +210,21 @@ for (const why of ['lease', 'health', 'stand down']) {
   endOwnWalk(wall.s, { policy: {} }, 'mine', 'test'); assert.equal(wall.cancels, 0); assert.equal(currentSurvivalDecision(wall.s).id, id);
   const free = world(); endOwnWalk(free.s, { policy: {} }, 'mine', 'test'); assert.equal(free.cancels, 1, 'nothing to protect: as before');
 }
-const { giveWayToKeeper, requireNotToCover } = await import('./m59-tactical-job.mjs');
+const { giveWayToKeeper, requireNotToCover, retreatMayGo } = await import('./m59-tactical-job.mjs');
+{ // A RETREAT MAY END A REST AT A WALL, and only then: half its health, unhurt for 6 s, nothing near, a quiet room with a way to it.
+  const body = ({ hp = 100, hitAgo = 60_000, foe = null, ails = [], hops = [{ to: 52 }] } = {}) => ({ damagedAt: Date.now() - hitAgo, world: { route: () => ({ hops }) },
+    client: { selfId: 1, self: { col: 14, row: 39 }, vitals: () => ({ health: { value: hp, max: 200 } }), ailments: () => ails, room: { objects: new Map(foe ? [[9, { id: 9, flags: OF.ATTACKABLE, ...foe }]] : []) } } });
+  const inn = { room: 52 };
+  assert.equal(retreatMayGo(body(), inn), true); assert.equal(retreatMayGo(body({ foe: { col: 18, row: 39 } }), inn), true);
+  for (const [what, b, to = inn] of [['under half', body({ hp: 99 })], ['just hit', body({ hitAgo: 5_000 })], ['a creature at 3', body({ foe: { col: 17, row: 41 } })], ['poisoned', body({ ails: ['poison'] })],
+    ['no way', body({ hops: [] })], ['a room to fight in', body(), { room: 597 }], ['nobody', null]]) assert.equal(retreatMayGo(b, to), false, what);
+  const by = { foe: { col: 15, row: 39 } }; assert.equal(retreatMayGo(body(by), { riding: true }), true, 'on the way it walks past them'); assert.equal(retreatMayGo(body({ ...by, hitAgo: 100 }), { riding: true }), false, 'until one hits it');
+}
+{ // The request says so to the keeper; any other journey does not.
+  for (const retreat of [true, undefined]) { const { s, args } = fixture(), keeper = { policy: {} }; s.travel = async () => ({ arrived: true });
+    startTacticalJob(s, keeper, { ...args, action: 'travel', target: { destination_room: 9 }, retreat }, () => {}); await s.job.promise;
+    assert.equal(keeper.retreatAsked?.room, retreat ? 9 : undefined); assert.equal(s.job.retreat, retreat); }
+}
 // THE LED JOURNEY PAUSES WHILE THE KEEPER SEEKS OR HOLDS A WALL. It used to walk on beside the keeper: one follower was
 // taken off its wall 120 times in four minutes and went from 192 to 151 health.
 const { chooseSurvivalDecision, currentSurvivalDecision, finishSurvivalDecision } = await import('./m59-survival-decision.mjs');
@@ -222,10 +236,10 @@ for (const [strategy, status] of [['nearest_refuge', 'pending'], ['route_refuge'
   await turn(); step(); await turn(); sent = sent.filter(x => x !== 'stand'); assert.deepEqual(sent, [0]);
   chooseSurvivalDecision(s, { strategy, status, reason: 'hurt' }); const id = currentSurvivalDecision(s).id;
   step(); await turn(); step(); await s.job.promise; assert.deepEqual(sent, [0], `${strategy}: no step beside the keeper's`);
-  const st = tacticalJobStatus(s.job, { ...args, started_at: first.started_at }); assert.equal(st.state, 'failed'); assert.match(st.reason, /owner is inert:walking to cover/);
+  const st = tacticalJobStatus(s.job, { ...args, started_at: first.started_at }); const phase = status === 'recovering' ? /owner is inert:resting at a wall \(100%\)/ : /owner is inert:walking to cover/; assert.equal(st.state, 'failed'); assert.match(st.reason, phase, 'and names what it is at');
   assert.equal(cancels, 0, 'the keeper goes on'); assert.equal(currentSurvivalDecision(s).id, id);
   const next = { ...args, order_id: '3'.repeat(32), control_token: '3'.repeat(32) };
-  assert.throws(() => startTacticalJob(s, { policy: {} }, next, () => {}), /owner is inert:walking to cover/, 'and no new one starts');
+  assert.throws(() => startTacticalJob(s, { policy: {} }, next, () => {}), phase, 'and no new one starts');
   assert.throws(() => requireNotToCover(s, 'move-intent'), /owner is inert/);
   const walk = { ...s, job: { kind: 'move', done: false, controlToken: 'w', leaseToken: 'l', tacticalId: 'w', startedAt: 1 }, cancelledMovementTokens: new Set() };
   chooseSurvivalDecision(walk, { strategy, status, reason: 'hurt' }); assert.throws(() => giveWayToKeeper(walk, {}, 'w', 'move'), /owner is inert/);

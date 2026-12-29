@@ -25,6 +25,7 @@ const SAID = [
   [/its keeper (?:was restarted|has stopped)/i, 'they are restarting; call them again in a moment'],
   [/no longer owned by this commander/i, 'you no longer command them'],
   // The lease holds; the keeper has the body for a while. Not the same as having lost them.
+  [/owner is inert:resting at a wall(?: \((\d+)%\))?$/i, m => `resting at a wall until well${m[1] ? ` (${m[1]} %)` : ''}`],
   [/owner is inert:.*, only tired$/i, 'resting, too tired to go on'],
   [/owner is (?:inert:(?:travelling|walking to cover)|combat)\b/i, 'seeing to their own safety first'],
   [/owner is inert\b/i, 'they are busy with something else'],
@@ -56,7 +57,7 @@ export function plain(text, otherwise = 'it could not be done') {
   for (let was = null; was !== s;) { was = s; s = s.replace(/^(?:error|tactical|RTS|refused|failed): */i, '').trim(); }
   if (!s) return otherwise;
   if (/^[a-z][a-z0-9_:-]*$/.test(s) && /[_:]/.test(s)) return CODES[s.split(':')[0]] ?? otherwise;
-  for (const [re, words] of SAID) if (re.test(s)) return words;
+  for (const [re, words] of SAID) { const m = re.exec(s); if (m) return typeof words === 'function' ? words(m) : words; }
   return INSIDE.test(s) ? otherwise : s.slice(0, 200);
 }
 

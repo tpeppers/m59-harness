@@ -11002,6 +11002,7 @@ const TOOLS = [
       agent: { type: 'string' }, action: { type: 'string', enum: ['attack', 'exit', 'travel'] },
       order_id: { type: 'string' }, binding: { type: 'object' }, target: { type: 'object' },
       control_token: { type: 'string' }, lease_token: { type: 'string' },
+      retreat: { type: 'boolean', description: 'travel only: a retreat to a safe room; it may end a rest at a wall (retreatMayGo)' },
       retarget: { type: 'boolean', description: 'travel only: the walk or journey this lease already has running goes on to this room' },
       server_host: { type: 'string' }, server_port: { type: 'number' },
     }, required: ['agent', 'action', 'order_id', 'binding', 'target', 'control_token',

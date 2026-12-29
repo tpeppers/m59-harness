@@ -8,6 +8,8 @@ import { OF, blocksMovement } from './m59-parse.mjs';
 import { rtsJobReport } from './m59-rts-safety.mjs';
 import { attackRefusal } from './m59-plain-words.mjs';
 import { keepsAlive, liveMoveOrder } from './m59-move-origin.mjs';
+import { isNoCombatRoom } from './m59-hazards.mjs';
+import { hazardReason } from './m59-map.mjs';
 import { currentSurvivalDecision, isActiveRecoveryDecision } from './m59-survival-decision.mjs';
 
 const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
@@ -115,7 +117,7 @@ export function tacticalJobStatus(job, args, now = Date.now(), session = null) {
   // A travel job its own guard stopped was cancelled by the mechanism, not by a person: it failed, and says why.
   // The keeper took the body to keep it alive (to a wall, to rest): nothing failed, and the order may go on afterwards.
   const saved = job.done && keepsAlive(job.cancelledBy?.by);
-  const reason = saved ? `ended by ${job.cancelledBy.by_label ?? 'the keeper'}; owner is inert:walking to cover${onlyTired(session, now)}` : job.stopReason ?? (job.done && report.failed ? report.failed : null);
+  const reason = saved ? `ended by ${job.cancelledBy.by_label ?? 'the keeper'}; ${ownCare(session, now)}` : job.stopReason ?? (job.done && report.failed ? report.failed : null);
   return { order_id: job.tacticalId, observed_at: now,
     state: !job.done ? 'running' : job.stopReason || saved ? 'failed' : report.cancelled ? 'cancelled' : report.failed ? 'failed' : 'completed',
     ...(reason ? { reason: String(reason).slice(0, 240) } : {}) };
@@ -149,8 +151,32 @@ export function onlyTired(session, now = Date.now()) {
     return Number.isFinite(vigor) && vigor <= 80 && max > 0 && h.value >= max && !(c.ailments?.() ?? []).length && now - (session.damagedAt || 0) > 6_000 ? ', only tired' : '';
   } catch { return ''; }
 }
+/** What it is at, by name: on its way to a wall, or sitting at one and how well it is. */
+export function ownCare(session, now = Date.now()) {
+  const d = session ? currentSurvivalDecision(session) : null, h = session?.client?.vitals?.()?.health, max = h?.max ?? h?.scale_max, tired = onlyTired(session, now);
+  const rests = isActiveRecoveryDecision(d) && d.status === 'recovering' && !walksToCover(session);
+  return `owner is inert:${rests ? `resting at a wall${tired || !(max > 0) ? '' : ` (${Math.floor(100 * h.value / max)}%)`}` : 'walking to cover'}${tired}`;
+}
+/**
+ * A RETREAT IS ITSELF A WAY TO SAFETY, so it may end a rest at a wall that any other order waits for: with half the
+ * health or more, not hit for 6 s, not ailing, nothing that could attack within 3 squares, and only to a quiet room that
+ * a way is known to. `riding` is asked on the way: there only the health and the last hit count. Hit again, the keeper
+ * takes over as always.
+ */
+export const RETREAT_CALM_MS = 6_000, RETREAT_ASK_MS = 5_000;
+export function retreatMayGo(session, { room = null, riding = false, now = Date.now() } = {}) {
+  try {
+    const c = session.client, h = c.vitals()?.health, max = h?.max ?? h?.scale_max, me = c.self;
+    if (!(max > 0) || !(h.value >= max / 2) || now - (session.damagedAt || 0) < RETREAT_CALM_MS) return false;
+    if (riding) return true;
+    if ((c.ailments?.() ?? []).length || !me || !isNoCombatRoom(room) || hazardReason(room)) return false;
+    for (const o of c.room.objects.values())
+      if (o.id !== c.selfId && (o.flags & OF.ATTACKABLE) && !(o.flags & OF.PLAYER) && Math.max(Math.abs(o.col - me.col), Math.abs(o.row - me.row)) <= 3) return false;
+    return session.world.route(room, { avoid: session.barredRooms?.size ? new Set(session.barredRooms) : null })?.hops?.length > 0;
+  } catch { return false; }
+}
 export function requireNotToCover(session, what) {
-  if (keeperSaves(session)) throw new Error(`RTS ${what} waits; owner is inert:walking to cover${onlyTired(session)}`);
+  if (keeperSaves(session)) throw new Error(`RTS ${what} waits; ${ownCare(session)}`);
 }
 /**
  * END AN ORDER'S WALK, AND ONLY THAT. `cancelMovement` stops whatever moves the body and makes the keeper choose
@@ -224,7 +250,9 @@ export function startTacticalTravel(session, keeper, args, authority) {
   requireThat(args.target && Object.keys(args.target).length === 1 && Number.isSafeInteger(destination) && destination > 0,
     'travel needs exactly one destination_room');
   // Whose body it is comes first: a journey that may not start must not touch the one under way.
-  authority('tactical-intent'); requireNotToCover(session, 'journey');
+  authority('tactical-intent');
+  if (args.retreat === true && keeper) keeper.retreatAsked = { at: Date.now(), room: destination };      // the keeper ends its rest itself, when it may
+  requireNotToCover(session, 'journey');
   const c = checkTacticalBinding(session, args);
   requireThat(destination !== args.binding.room, 'already in that room');
   const confined = Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms.map(Number) : [];
@@ -271,7 +299,7 @@ export function startTacticalTravel(session, keeper, args, authority) {
     // again later (Autopilot.suspendPreemptedOrder, keyed on `to`). This one belongs to a lease that
     // may be over by then, so an interrupted leased journey ends, and the commander gives it again.
   }, { controlToken: args.control_token, leaseToken: args.lease_token });
-  job.tacticalId = args.order_id; job.course = course;
+  job.tacticalId = args.order_id; job.course = course; if (args.retreat === true) job.retreat = true;
   return { accepted: true, order_id: args.order_id, started_at: job.startedAt };
 }
 

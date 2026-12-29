@@ -30,6 +30,7 @@ import { pvpWindowMs, survivalEdgeVerdict } from '../m59-survival-edge.mjs';
 import { recentPvpDeathRooms } from '../m59-pvp-return.mjs';
 import { JAM_MEASURE_MS, JAM_TTL_MS, REPLAN_MS, jamObservation, recoveryObservationKey, validJamOwner } from '../m59-survival-jam.mjs';
 import { traceBody, traceRefuge, traceSurvival, traceSurvivalOperation } from '../m59-survival-trace.mjs';
+import { RETREAT_ASK_MS, retreatMayGo } from '../m59-tactical-job.mjs';
 import { recordTactic } from '../m59-tactics.mjs';
 import { sameRoomIslandBridgePlan } from '../m59-world.mjs';
 import { claimExclusiveSpot, claimSpot, farmVigorWorkReady, healAllowOf, pct, releaseSpot, rememberSpotClaimPartner, REST_VIGOR_CAP, SPAWN_FILE, scriptedWalkDefersVigorRest, TRAVEL_VIGOR_FLOOR, spotOccupancy, TRAVEL_FORWARD_BIAS, UNREACHABLE_SPOT_MS, vigorOf, vigorPct } from '../m59-autopilot.mjs';
@@ -461,6 +462,14 @@ export class SafeSpotsPart {
     return !!g && g.client === this.s.client && now < g.until && !!this.commanderLeads?.() && (vigorOf(v) ?? 0) >= (this.policy?.travelVigorFloor ?? TRAVEL_VIGOR_FLOOR);
   }
 
+  /** A person's order to retreat waits for this rest, or is under way, and may go on as this body is (retreatMayGo). */
+  retreatGoesOn(now = Date.now()) {
+    const a = this.retreatAsked, job = this.s.job;
+    if (!this.commanderLeads?.()) return false;
+    if (job && !job.done && !job.cancelled && job.retreat) return retreatMayGo(this.s, { riding: true, now });
+    return !!a && now - a.at < RETREAT_ASK_MS && retreatMayGo(this.s, { room: a.room, now });
+  }
+
   async continueSurvivalDecisionStep() {
     const s=this.s,d=currentSurvivalDecision(s),client=s.client;
     const receipt=this._safeLogoffRecovery;
@@ -494,6 +503,13 @@ export class SafeSpotsPart {
     // (and for one that is poisoned, recovering from a death or inside a spent healing session's higher line).
     const whole=d.status==='recovering' && this.restIsOver(v);
     const overmatchReady=!whole && !scriptedReady && !farmReady && this.overmatchRested?.(v)===true;
+    if (!whole && !scriptedReady && !farmReady && !overmatchReady && d.status==='recovering' && this.retreatGoesOn()) {
+      this._safeLogoffRecovery=null;
+      this.note('the rest at the wall ends for a retreat to a safe room',{to:this.retreatAsked?.room??null,health:v?.health?.value??null});
+      finishSurvivalDecision(s,d.id,'retreat','the person who leads calls it back to a safe room');
+      if(this.hold)this.releaseHold('a retreat to a safe room');
+      return false;
+    }
     if (whole || scriptedReady || farmReady || overmatchReady) {
       const hold=this.hold, refuge=d.chosen_refuge;
       if ((d.strategy==='rest_safe' || sameLogoff) && d.status==='recovering' && hp===1 && !!hold &&

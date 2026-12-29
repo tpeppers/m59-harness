@@ -72,6 +72,8 @@ const CIRCLING_MS = 12_000;      // moving, but no nearer the spot for this long
 const CLAIM_MS = 6_000;          // renewed every tick while a bot is still fetching the item
 const CLOSE_ENOUGH = 3;          // squares: near enough when the spot itself cannot be reached
 const STEP_TRIES = 3;
+// Why the lease ended. What the bot is at now is no reason for it: after a hand-back it goes about its own business at once.
+const leaseOver = c => !c?.lead_lost && /owner is|already inert|\bis busy\b/i.test(c?.blocked_reason ?? '') ? 'you no longer command them' : plain(c?.lead_lost ?? c?.blocked_reason, 'you no longer command them');
 const MOVING = new Set(['walk', 'travel']);     // steps the harness turns into one another without a stop between
 const LEADS_MS = 3_000;
 const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this long is said to be that
@@ -382,9 +384,10 @@ export class AllyOrders {
         else await this.io.call('cancel_action', { agent, control_token: b.stopping.token, lease_token: b.stopping.lease,
           server_host: this.io.server.host, server_port: this.io.server.port }).catch(() => null);
         b.stopping.at = this.now();
-        return;
+        // A retreat does not wait for the last packet to be over. Is the body still busy, it asks again.
+        if (b.current?.kind !== 'retreat') return;
       }
-      if (t - b.stopping.at < 700) return;      // the packet already on its way
+      if (b.current?.kind !== 'retreat' && t - b.stopping.at < 700) return;      // the packet already on its way
       b.stopping = null;
     }
     if (await this.sideline(b, agent, world)) return;
@@ -394,7 +397,7 @@ export class AllyOrders {
     if (world.control?.[agent]?.lease_state !== 'active')
       // Standing down is what an ended lease already did.
       return rec.kind === 'stand_down' ? this.finish(b, 'done', 'as you were')
-        : this.finish(b, 'lease-ended', plain(world.control?.[agent]?.lead_lost ?? world.control?.[agent]?.blocked_reason, 'you no longer command them'));
+        : this.finish(b, 'lease-ended', leaseOver(world.control?.[agent]));
     const s = this.scene(agent, world);
     if (!s) { if (t - rec.seen_at > STALL_MS) this.set(rec, 'stuck', 'cannot see where they are'); return; }
     rec.seen_at = t;
@@ -470,7 +473,7 @@ export class AllyOrders {
   }
   tactical(b, rec, s, world, action, target, detail) {
     if (!rec.safeSince) this.set(rec, 'doing', detail);      // asking again while they see to their safety is not news
-    return this.start(b, rec, 'tactical_intent', { action, order_id: randomBytes(16).toString('hex'), binding: this.binding(rec, s, world), target, ...(action === 'travel' && MOVING.has(rec.step?.what) ? { retarget: true } : {}) },
+    return this.start(b, rec, 'tactical_intent', { action, order_id: randomBytes(16).toString('hex'), binding: this.binding(rec, s, world), target, ...(action === 'travel' && MOVING.has(rec.step?.what) ? { retarget: true } : {}), ...(action === 'travel' && rec.kind === 'retreat' ? { retreat: true } : {}) },
       { what: action, room: s.room, target });
   }
   /** How this very step stands: running, completed, failed or cancelled with a reason, or gone. */
