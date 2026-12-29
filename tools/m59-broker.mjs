@@ -10798,6 +10798,11 @@ const TOOLS = [
             if (p instanceof KeeperProxy) await p.refreshSnapshot();
             if (!p.running) throw new Error('keeper is stopped; start it before acquiring commander control');
             if (!byScript && p?.inert) throw new Error(`keeper is already inert: ${p.inert.why || 'another controller holds it'}`);
+            // A keeper that starts again brings its claims with it (a person had the body meanwhile). One of this broker's own
+            // leases that is over is nobody's: without this it kept the bot from its player until the claim ran out.
+            const dead = new Set(COMMANDER_FACULTIES.map(f => p.facultyOwner(f)).filter(o => o?.startsWith(`commander:${process.pid}:`) &&
+              ![...commanderLeases.records.values()].some(r => r.owner === o && !r.releasedAt && r.expiresAt > Date.now())));
+            for (const by of dead) await p.releaseFaculties({ faculties: COMMANDER_FACULTIES, by });
             const foreign = COMMANDER_FACULTIES
               .map(faculty => ({ faculty, owner: p.facultyOwner(faculty) }))
               // A script's or a standing bot's claim is set aside by the keeper, if it may be (pauseRefusal).

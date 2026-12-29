@@ -45,8 +45,8 @@ try {
   // The gate's own claim ends, which makes the broker look for a client.
   const gate = rig.run(['-e', 'setInterval(()=>{},1000)'], { name: 'gate' });
   assert.equal((await rig.mcp('pilot', { action: 'claim', agent: 't1', pid: gate.pid, operator_speech: false })).keeper_was_running, true, 'the broker knows its keeper runs'); await sleep(1500); await rig.mcp('pilot', { action: 'release', agent: 't1' });
-  // Only a bot whose keeper has it back can be claimed for a client; the sweep that brings it back runs every 45 s. Then any client that comes or goes makes the broker look.
-  await until(() => /\[rejoin\] t1 .*is back/.test(readFileSync(rig.file('broker.log'), 'utf8')), 100_000, 't1 with its keeper again'); await rig.mcp('pilot', { action: 'rearm' }); await sleep(14_000); seen.afterSeat = (await claim())?.pid === window.pid;
+  // The broker looks once right away, and again while it brings the bot back (every 45 s). Without the fix it claims in that time.
+  seen.afterSeat = !!await until(async () => (await claim())?.pid === window.pid, 75_000, 'a claim').catch(() => false);
   if (seen.afterSeat) await rig.mcp('pilot', { action: 'release', agent: 't1' });
   // A broker that starts while the window is open.
   const old = (await rig.health()).pid; process.kill(old); await until(() => rig.health().then(() => false, () => true), 10_000, 'the old broker to go'); await rig.startBroker(); await sleep(14_000); seen.atStart = (await claim())?.pid === window.pid;
