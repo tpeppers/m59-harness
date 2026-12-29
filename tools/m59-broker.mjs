@@ -294,7 +294,7 @@ import { rtsCastArityOk, rtsJobReport,
 import { COMMANDER_SCHEMA, COMMERCE_SCHEMA, COMMANDER_FACULTIES,
          COMMANDER_DEFAULT_TTL_MS, CommerceQuoteStore, CommanderLeaseStore,
          bindCommerceOfferEcho, canonicalCommerceItems, canonicalCommerceProvenance,
-         callOffOwnTrip, isOutsideWork, commerceItemsEqual, commanderSettings,
+         callOffOwnTrip, heartbeatRow, isOutsideWork, commerceItemsEqual, commanderSettings,
          exactRtsRoomBinding, fleetIdentity, leaseTiming, quoteTiming, redactControlArgs,
          resolveCommerceInventoryOrigins, tradeFingerprint } from './m59-rts-command.mjs';
 import { ledBy } from './m59-faculty-claim.mjs';
@@ -4544,8 +4544,8 @@ class KeeperProxy {
     return this._applyCommanderFaculties(result);
   }
 
-  async heartbeatFaculties(options = {}) {
-    const result = await keeperAction(this.name, this._index, 'commander_heartbeat', options);
+  async heartbeatFaculties(options = {}, wait = {}) {
+    const result = await keeperAction(this.name, this._index, 'commander_heartbeat', options, wait);
     if (result?.error) throw new Error(result.error);
     return this._applyCommanderFaculties(result);
   }
@@ -10734,7 +10734,7 @@ const TOOLS = [
       if (a.action === 'acquire') {
         const outcomes = [], candidates = [];
         for (const row of requested) {
-          let byScript = false;            // a script's journey: its keeper ends it with the claim below
+          let byScript = false;            // a script's journey: its keeper ends it with the claim below. Or a walk for its life: nobody ends that
           try {
             // routedSession: a character a person handed to a spectate keeper may have no proxy yet.
             const s = routedSession(row.agent);
@@ -10758,7 +10758,7 @@ const TOOLS = [
                 cancel: () => keeperAction(mine.name, mine._index, 'cancel', { why: 'a commander called this character',
                   origin: { source: 'operator', name: 'commander_lease' } }) });
               if (!off.free) throw new Error(`agent cannot come now: ${off.why}`);
-              byScript = off.script === true;
+              byScript = off.script === true || off.safety === true;
             }
             if (!byScript && s.job && !s.job.done) throw new Error(`agent is busy: ${s.job.label}`);
             const p = commanderKeeper(row.agent);
@@ -10847,44 +10847,36 @@ const TOOLS = [
       }
       if (a.action !== 'heartbeat') throw new Error(`unknown commander lease action ${a.action}`);
 
-      const outcomes = [], retained = [];
-      for (const row of record.agents) {
-        try {
+      // Together, and none waits long: one slow keeper must not cost the leader the others.
+      const wait = { timeoutMs: 5_000 };
+      const outcomes = await Promise.all(record.agents.map(row => heartbeatRow(row, {
+        faculties: COMMANDER_FACULTIES,
+        check: async () => {
           const s = routedSession(row.agent);
           if (!s) throw new Error('agent session is absent');
           // THE PERSON TOOK CONTROL BACK. Their client holds the connection again and the spectate keeper
           // the claim was made on is stopping: the lease ends here, not when its claim happens to lapse.
           if (await humanHeldNow(row.agent)) throw new Error('a person took the controls back');
-          s.need();
           exactRosterAuthority(s, row);
           requireControlEndpoint(s, record.server.host, record.server.port);
           const p = commanderKeeper(row.agent);
-          if (!p?.running) throw new Error('running keeper is no longer available for fail-back');
-          if (p instanceof KeeperProxy) {
-            // The keeper's /state is deliberately cached. Immediately after acquire it
-            // can still describe the pre-claim generation, so refreshing that snapshot
-            // and treating it as ownership revoked a valid lease on its first heartbeat.
-            // Renewal is the authoritative operation in the process that owns the claims.
-            const renewed = await p.heartbeatFaculties({
-              by: record.owner,
-              leaseMs: Math.max(1000, record.expiresAt - Date.now()),
-            });
-            for (const faculty of COMMANDER_FACULTIES)
-              if (!renewed.renewed?.includes(faculty))
-                throw new Error(`${faculty} is no longer owned by this commander`);
-          } else {
-            for (const faculty of COMMANDER_FACULTIES)
-              if (p.facultyOwner(faculty) !== record.owner)
-                throw new Error(`${faculty} is no longer owned by this commander`);
-          }
-          retained.push(row);
-          outcomes.push({ agent: row.agent, character: row.character, granted: true });
-        } catch (error) {
-          await releaseCommanderClaims(record, [row]);
-          outcomes.push({ agent: row.agent, character: row.character, granted: false,
-                          blocked_reason: String(error?.message || error) });
-        }
-      }
+          if (!p) throw new Error('running keeper is no longer available for fail-back');
+          // Behind a keeper process neither "not in game" nor an old snapshot says anything about the claim: the
+          // character may be logged off to save its life, and is back in ten seconds. The keeper itself is asked below.
+          if (p instanceof KeeperProxy) return;
+          s.need();
+          if (!p.running) throw new Error('running keeper is no longer available for fail-back');
+        },
+        renew: async () => {
+          const p = commanderKeeper(row.agent);
+          // Renewal is the authoritative operation in the process that owns the claims; its /state is cached and may
+          // still describe the time before the claim.
+          if (p instanceof KeeperProxy) return p.heartbeatFaculties({ by: record.owner, leaseMs: Math.max(1000, record.expiresAt - Date.now()) }, wait);
+          return { renewed: COMMANDER_FACULTIES.filter(f => p.facultyOwner(f) === record.owner) };
+        },
+      })));
+      const retained = record.agents.filter((row, i) => outcomes[i].granted);
+      await Promise.all(record.agents.filter((row, i) => !outcomes[i].granted).map(row => releaseCommanderClaims(record, [row])));
       record.agents = retained;
       if (!retained.length) {
         commanderLeases.release(record.token);
@@ -10892,10 +10884,8 @@ const TOOLS = [
       }
       commanderLeases.renew(record.token, a.lease_ms ?? COMMANDER_DEFAULT_TTL_MS);
       const leaseMs = record.expiresAt - Date.now();
-      for (const row of retained) {
-        const p = commanderKeeper(row.agent);
-        if (p) await p.heartbeatFaculties({ by: record.owner, leaseMs });
-      }
+      await Promise.all(retained.filter(row => !row.quietSince).map(row =>
+        Promise.resolve(commanderKeeper(row.agent)?.heartbeatFaculties({ by: record.owner, leaseMs }, wait)).catch(() => null)));
       for (const out of outcomes) Object.assign(out, commanderKeeperState(out.agent));
       return { ...commanderLeaseView(record, outcomes), owner: record.clientOwner,
                lease_token: record.token };

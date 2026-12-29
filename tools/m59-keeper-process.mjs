@@ -97,7 +97,7 @@ import { DemandSnapshot } from './runtime/demand-snapshot.mjs';
 import { DeferredLatest } from './runtime/deferred-latest.mjs';
 import { fallJumpsIn, selectDeclaredFall } from './m59-falljump.mjs';
 import { declaredJumpNear, livePreconditionState } from './m59-jump-precondition.mjs';
-import { moveOrigin, movementReport, withMoveOrder , exceptionCancelRefusal } from './m59-move-origin.mjs';
+import { keepsAlive, liveMoveOrder, moveOrigin, movementReport, withMoveOrder , exceptionCancelRefusal } from './m59-move-origin.mjs';
 import { DORMANCY_ENV, decodeDormancy, normalizeDormancy, withLogoff, dormancyVerdict } from './m59-dormancy.mjs';
 import { PENDING_ENV } from './runtime/pending-successors.mjs';
 import { PvpStrategyHost } from './m59-pvp-strategy.mjs';
@@ -3539,8 +3539,10 @@ const server = createServer(async (req, res) => {
               mayYield: Array.isArray(args.mayYield ?? args.may_yield)
                 ? (args.mayYield ?? args.may_yield) : [],
             });
+            // What keeps it alive goes on, whoever leads: his orders wait for it (tacticalJob, "owner is inert").
+            const forItsLife = () => keepsAlive(autopilot.inert?.origin) || keepsAlive(liveMoveOrder(session)?.origin);
             // The walk of the script that stood aside is not its claim: it goes on until it is ended.
-            if (pauseOthers && result.granted.length && session.job && !session.job.done && !session.job.leaseToken) {
+            if (pauseOthers && !forItsLife() && result.granted.length && session.job && !session.job.done && !session.job.leaseToken) {
               const origin = { source: 'operator', name: 'commander_lease' };
               autopilot.cancelJourney('a commander leads this character', null, origin);
               result.stopped = session.job?.label ?? null;
@@ -3549,12 +3551,17 @@ const server = createServer(async (req, res) => {
             // planning may have set off since the broker looked: until it has let go, every step of the new commander
             // is refused as busy ("lost work; owner is inert"). End it here, and answer when the body is his.
             if (name === 'commander_claim' && isCommander(args.by) && result.granted.length) {
-              for (const until = Date.now() + 4000; Date.now() < until;) {
-                const trip = autopilot.inert?.travelling && !autopilot.inert.cancelled, job = session.job && !session.job.done && !session.job.leaseToken;
-                if (!trip && !job && !autopilot.inert?.travelling) break;
-                if (trip || job && !session.job.cancelled) autopilot.cancelJourney('a commander leads this character', null, { source: 'operator', name: 'commander_lease' });
-                await new Promise(r => setTimeout(r, 50));
-              }
+              // A walk for its life is not ended, and a trip of its own that such a walk interrupted ends after it: that may
+              // take longer than an answer should, so it goes on for a while behind the answer.
+              const letGo = (async () => {
+                for (const until = Date.now() + 30_000; Date.now() < until && autopilot.commanderLeads();) {
+                  const trip = autopilot.inert?.travelling && !autopilot.inert.cancelled, job = session.job && !session.job.done && !session.job.leaseToken;
+                  if (!trip && !job && !autopilot.inert?.travelling || keepsAlive(autopilot.inert?.origin)) break;
+                  if (!forItsLife() && (trip || job && !session.job.cancelled)) autopilot.cancelJourney('a commander leads this character', null, { source: 'operator', name: 'commander_lease' });
+                  await new Promise(r => setTimeout(r, 50));
+                }
+              })().catch(e => console.error('[lease] ending its own trip: ' + e.message));
+              await Promise.race([letGo, new Promise(r => setTimeout(r, 4000))]);
             }
             // The broker decides who owns a faculty from /state: a cached copy refused the next commander.
             stateCache.invalidate();

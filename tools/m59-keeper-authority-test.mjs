@@ -46,6 +46,28 @@ assert.equal(call('autopilot_free', { by: 'director' }).busy, null);
 assert.deepEqual(call('autopilot_yield', { by: 'director' }).released, ['work']);
 call('commander_claim', { by: 'rts', faculties: ['work'], leaseMs: 120000 });
 assert.ok(keeper.claims.get('work').until - Date.now() <= 30000, 'RTS keeps its shorter lease');
+{ // A PERSON CALLS A BOT THAT IS SAVING ITS LIFE. He leads it from that moment; the walk is not ended. A routine trip is.
+  const { keepsAlive, keeperOrigin, liveMoveOrder } = await import('./m59-move-origin.mjs');
+  const claim = new AsyncFunction('name', 'args', 'autopilot', 'json', 'stateCache', 'isCommander', 'session', 'errandHold', 'exceptionCancelRefusal', 'keepsAlive', 'liveMoveOrder',
+    `switch (name) { ${source.slice(start, end)} }`);
+  const by = 'commander:1:lease_a', args = { by, faculties: ['work', 'movement', 'economy', 'social'], leaseMs: 20000, pauseOthers: true };
+  const run = async (trip, order = null) => {
+    const ended = [], s = { cancelMovement: () => ({}), moveOrder: order }, a = Object.assign(Object.create(Autopilot.prototype), { running: true, claims: new Map(), policy: {}, s, note() {}, progress() {}, clearSurvivalJam() {},
+      inert: trip && { why: 'travelling to 61', travelling: true, origin: keeperOrigin(trip) }, cancelJourney(why) { ended.push(why); this.inert = null; } });
+    let out; const from = Date.now(); const done = claim('commander_claim', args, a, x => { out = x; }, { invalidate() {} }, isCommander, s, null, () => null, keepsAlive, liveMoveOrder);
+    return { a, s, ended, done, get out() { return out; }, ms: () => Date.now() - from };
+  };
+  const life = await run('survival_exit'); await life.done;
+  assert.deepEqual([life.out.granted.length, life.ended.length, !!life.a.inert, life.ms() < 500], [4, 0, true, true], 'granted at once, and the walk goes on');
+  assert.equal(life.a.facultyOwner('work'), 'inert:travelling to 61', 'so his orders are told to wait');
+  const town = await run('town_trip'); await town.done; assert.deepEqual([town.out.granted.length, town.ended.length], [4, 1]);
+  const nested = await run('town_trip', { kind: 'shelter', origin: keeperOrigin('shelter') }); await new Promise(r => setTimeout(r, 200));
+  assert.equal(nested.ended.length, 0, 'on its way to a wall during a routine trip'); nested.s.moveOrder = null; await nested.done; assert.equal(nested.ended.length, 1, 'after it the routine trip ends');
+}
+{ // ONE SLOW OR LOGGED-OFF BOT DOES NOT END A LEAD: the broker asks the keeper, not its own old picture of the character.
+  const text = readToolSource(new URL('./m59-broker.mjs', import.meta.url), 'utf8'), from = text.indexOf('heartbeatRow(row, {'), part = text.slice(from, text.indexOf('record.agents = retained;', from));
+  assert.ok(from > 0 && part.indexOf('if (p instanceof KeeperProxy) return;') < part.indexOf('s.need();'), 'no "not in game" for a keeper process');
+}
 const broker = readToolSource(new URL('./m59-broker.mjs', import.meta.url), 'utf8');
 assert.match(broker, /s instanceof KeeperProxy && \['claim', 'heartbeat', 'yield', 'busy', 'free'\][\s\S]{0,200}keeperAction/);
 assert.match(broker, /committed: s instanceof KeeperProxy \? st\?\.committed/,

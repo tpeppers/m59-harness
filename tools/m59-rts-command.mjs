@@ -3,6 +3,7 @@
 // keeping the capability stores here makes expiry/replay behavior testable offline.
 
 import { randomBytes } from 'node:crypto';
+import { keepsAlive } from './m59-move-origin.mjs';
 
 export const COMMANDER_SCHEMA = 'm59-rts-commander/v1';
 export const COMMERCE_SCHEMA = 'm59-rts-commerce/v1';
@@ -83,6 +84,8 @@ export async function callOffOwnTrip({ state, refresh, cancel, inert, heldBy = (
     if (!why && !busy) return { free: true, called_off: asked > 0 };
     if (s?.hold) return { free: false, why: `on an errand: ${s.hold.why ?? 'held'}` };
     const by = s?.movement?.order?.origin?.source ?? null;
+    // Out of a room that would kill it, or on its way to a wall: it is led from now on, and that goes first.
+    if (keepsAlive(s?.movement?.order?.origin) || keepsAlive(inert()?.origin)) return { free: true, safety: true };
     // A script that names no origin is known by the claim it holds.
     if (scriptsPause && (['fleetscript', 'bot'].includes(by) || by && by !== 'keeper' && isOutsideWork(heldBy()))) return { free: true, script: true };
     if (by && by !== 'keeper') return { free: false, why: `${why ?? busy}, ordered by ${by}` };
@@ -97,6 +100,26 @@ export async function callOffOwnTrip({ state, refresh, cancel, inert, heldBy = (
     }
     await sleep(everyMs);
   }
+}
+
+// A BOT THAT DOES NOT ANSWER ONE HEARTBEAT IS NOT LOST. It may be out of the game for ten seconds to save its life, or the
+// PC may be slow. Its keeper ends the claim by itself when nobody renews it, so nothing is held for ever by waiting:
+// only a claim the keeper says is gone, or a keeper silent for longer than a claim lasts, ends the lead.
+export const QUIET_MS = 20_000;
+export async function heartbeatRow(row, { check, renew, faculties, now = Date.now }) {
+  const lost = why => ({ agent: row.agent, character: row.character, granted: false, blocked_reason: why });
+  const held = { agent: row.agent, character: row.character, granted: true };
+  let got;
+  try { await check(); } catch (error) { return lost(String(error?.message || error)); }
+  try { got = await renew(); }
+  catch (error) {
+    row.quietSince ??= now();
+    const why = String(error?.message || error);
+    return now() - row.quietSince < QUIET_MS ? { ...held, waiting_for: why } : lost(why);
+  }
+  row.quietSince = null;
+  const gone = faculties.find(f => !got?.renewed?.includes(f));
+  return gone ? lost(`${gone} is no longer owned by this commander`) : held;
 }
 
 const opaque = prefix => `${prefix}_${randomBytes(24).toString('base64url')}`;

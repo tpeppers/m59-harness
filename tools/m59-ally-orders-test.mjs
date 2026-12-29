@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { walkOnTo } from './m59-tactical-job.mjs';
 import { AllyOrders, ORDER_KINDS, allyRoster, checkOrder, followSquare } from './m59-ally-orders.mjs';
-import { callOffOwnTrip } from './m59-rts-command.mjs';
+import { callOffOwnTrip, heartbeatRow } from './m59-rts-command.mjs';
 import { rtsStepSquare } from './m59-rts-safety.mjs';
 import { attackRefusal, castRefusal, listenAfterCast, plain } from './m59-plain-words.mjs';
 
@@ -407,7 +407,8 @@ test('their own safety comes first: every order waits for it, says so, and goes 
     const w = setup(); w.corridor = 60; setUp(w); w.give(['a'], order); await w.run(2); const a = w.bots.a, what = `${order.kind} ${kind}`; assert.equal(a.job.kind, kind, what);
     a.own = 'inert:travelling to 61'; w.over(a, 'failed', `RTS move lost work; owner is ${a.own}`); const from = w.calls.length;
     await w.run(30); assert.deepEqual([w.state('a').order?.state, w.state('a').order?.detail], ['doing', 'seeing to their own safety first'], what);
-    const asked = w.calls.slice(from).filter(([t]) => /_intent$/.test(t)).length; assert.ok(asked >= 5 && asked <= 16, `${what}: asked ${asked} times in 30 s`);
+    const says = new Set(); for (let i = 0; i < 12; i++) { await w.run(0.5); says.add(w.state('a').order.detail); } assert.deepEqual([...says], ['seeing to their own safety first'], 'said once, not in turns');
+    const asked = w.calls.slice(from).filter(([t]) => /_intent$/.test(t)).length; assert.ok(asked >= 5 && asked <= 19, `${what}: asked ${asked} times in 36 s`);
     a.own = null; await w.run(3); assert.equal(a.job?.kind, kind, `${what} goes on`); assert.notEqual(w.state('a').order.detail, 'seeing to their own safety first');
   }
 });
@@ -523,6 +524,24 @@ const caller = states => { let i = 0, cancels = 0; const at = () => states[Math.
   return { io: { refresh: async () => { i++; }, state: at, inert: () => at().inert ?? null, cancel: async () => { cancels++; return { cancelled: true }; } },
     opts: { now: () => t, sleep: async ms => { t += ms; } }, cancels: () => cancels }; };
 const trip = source => ({ inert: { why: 'travelling to 2005' }, movement: { order: { origin: { source } } } });
+test('calling a bot that is saving its life: led at once, and its walk goes on', async () => {
+  for (const name of ['survival_exit', 'shelter', 'underworld_escape']) {
+    const c = caller([{}, { inert: { why: 'travelling to 61' }, movement: { order: { origin: { source: 'keeper', name } } } }]);
+    assert.deepEqual([await callOffOwnTrip(c.io, c.opts), c.cancels()], [{ free: true, safety: true }, 0], name); }
+  const c = caller([{}, { inert: { why: 'travelling to 2005' }, movement: { order: { origin: { source: 'keeper', name: 'town_trip' } } } }, {}]);
+  assert.deepEqual([(await callOffOwnTrip(c.io, c.opts)).called_off, c.cancels()], [true, 1]);
+});
+test('a heartbeat that goes unanswered does not cost the leader the bot; a claim that is gone does', async () => {
+  const F = ['work', 'movement'], row = { agent: 'a', character: 'Bot-a' }; let t = 0; const now = () => t;
+  const beat = (renew, check = async () => {}) => heartbeatRow(row, { check, renew, faculties: F, now });
+  const well = async () => ({ renewed: F }), slow = async () => { throw new Error('The operation was aborted due to timeout'); };
+  assert.equal((await beat(well)).granted, true);
+  for (t of [5000, 10000, 24000]) { const r = await beat(slow); assert.deepEqual([r.granted, /timeout/.test(r.waiting_for)], [true, true], `at ${t}`); }
+  assert.equal((await beat(well)).waiting_for, undefined); t = 40000; assert.equal((await beat(slow)).granted, true, 'counted anew after an answer');
+  t = 60001; assert.deepEqual([(await beat(slow)).granted], [false], 'not for ever');
+  assert.match((await beat(async () => ({ renewed: ['work'] }))).blocked_reason, /movement is no longer owned/);
+  assert.match((await beat(well, async () => { throw new Error('a person took the controls back'); })).blocked_reason, /took the controls/);
+});
 test('calling a bot off its own trip: its own ends, anybody else\'s does not', async () => {
   let c = caller([{}, trip('keeper'), { inert: { why: 'travelling to 2005' } }, {}]);
   assert.deepEqual([await callOffOwnTrip(c.io, c.opts), c.cancels()], [{ free: true, called_off: true }, 1]);

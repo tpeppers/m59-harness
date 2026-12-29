@@ -437,7 +437,8 @@ export class AllyOrders {
         server_host: this.io.server.host, server_port: this.io.server.port });
       // `extended`: the walk or journey under way goes on to the new aim, under the order id it already had.
       rec.step = out?.extended ? { ...rec.step, ...step, ...(step.what === 'walk' ? { at: this.now(), best: undefined, trail: undefined } : {}) } : { ...step, tool, token, at: this.now(), started_at: out?.started_at ?? null };
-      rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null; rec.safeSince = null; rec.safeUntil = 0;
+      rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null; rec.safeUntil = 0;
+      if (rec.safeSince) { rec.safeSince = null; this.set(rec, 'doing', step.what === 'walk' ? 'coming' : 'on the way'); }
       return true;
     } catch (error) {
       const why = String(error?.message || error).slice(0, 300);
@@ -451,7 +452,7 @@ export class AllyOrders {
     }
   }
   walk(b, rec, s, to, detail) {
-    this.set(rec, 'doing', detail);
+    if (!rec.safeSince) this.set(rec, 'doing', detail);      // asking again while they see to their safety is not news
     // Over a walk of its own that still runs: aimed anew, not stopped and started.
     return this.start(b, rec, 'move_intent', { room: s.room, col: to.col, row: to.row, max_steps: 400, ...(MOVING.has(rec.step?.what) ? { retarget: true } : {}) },
       { what: 'walk', room: s.room, to });
@@ -463,7 +464,7 @@ export class AllyOrders {
              room: s.room, room_resource_id: wire.room_resource_id, room_security_u32: wire.room_security_u32 };
   }
   tactical(b, rec, s, world, action, target, detail) {
-    this.set(rec, 'doing', detail);
+    if (!rec.safeSince) this.set(rec, 'doing', detail);      // asking again while they see to their safety is not news
     return this.start(b, rec, 'tactical_intent', { action, order_id: randomBytes(16).toString('hex'), binding: this.binding(rec, s, world), target, ...(action === 'travel' && MOVING.has(rec.step?.what) ? { retarget: true } : {}) },
       { what: action, room: s.room, target });
   }
