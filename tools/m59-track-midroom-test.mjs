@@ -86,4 +86,22 @@ function fixture({ tracks, strikes = {}, at = wp(2) }) {
   ok(r.rode === true, 'the exact key still rides');
 }
 
+// A TRACK IS BOARDED AT THE STATION'S OWN SQUARE. The conversion used to add one to the row and the
+// column. Streets of Tos (50) into Frisconar's (53): the track's last station is the shop door, r25c24,
+// and the body was sent to r26c25, up on the block behind the wall, so it paced to and fro at the door.
+// The door and the walls here are the real room's.
+{
+  const { readFileSync } = await import('node:fs');
+  const { sharedRoomGeometry } = await import('./m59-roo.mjs');
+  const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url), 'utf8'));
+  const tos = sharedRoomGeometry(map.rooms[50]), door = { x: 1584, y: 1625 };
+  const { s } = fixture({ tracks: { '49:52>53': { waypoints: [{ x: 1251, y: 2768 }, door] } }, at: wp(24, 30) });
+  s.world.geometry = tos;
+  const boarded = [];
+  s.walkTo = async (col, row) => { boarded.push({ col, row }); s.client.self = { ...wp(col, row), row, col }; return { arrived: true }; };
+  await s.rideTrack(null, 53);
+  assert.deepEqual(boarded, [{ col: 24, row: 25 }], 'boarded on the door square, not one down and one right of it');
+  ok(map.rooms[50].goExits.some(e => e.to === 53 && e.row === boarded[0].row && e.col === boarded[0].col), 'which is a door of the room');
+}
+
 console.log(`m59-track-midroom-test: ${passed} passed`);

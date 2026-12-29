@@ -8152,7 +8152,7 @@ export function sessionWalkPrototype(deps) {
     if (!track?.waypoints?.length && fromRoom == null && c.self) {
       const me = c.self, g = this.world?.geometry ?? null;
       const nearest = t => Math.min(...t.waypoints.filter(wp => !g || typeof g.walkable !== 'function'
-        || g.walkable(Math.floor(wp.y / KOD_FINENESS) + 1, Math.floor(wp.x / KOD_FINENESS) + 1))
+        || g.walkable(Math.floor(wp.y / KOD_FINENESS), Math.floor(wp.x / KOD_FINENESS)))
         .map(wp => Math.hypot(wp.x - me.x, wp.y - me.y)));
       const best = tracksLeavingBy(here, Number(toRoom), loadTracks(), ignoreStrikes ? {} : undefined)
         .map(o => ({ ...o, d: nearest(o.track) })).sort((a, b) => a.d - b.d)[0];
@@ -8172,10 +8172,15 @@ export function sessionWalkPrototype(deps) {
     const me0 = c.self;
     if (!me0) return { rode: false, why: 'own position unknown' };
     const JOIN_WITHIN = Number(process.env.M59_TRACK_JOIN_WITHIN || 640);
+    // THE STATION'S OWN SQUARE: wire position / 64, no +1 (x = col*64 + 32, see walkFine's callers).
+    // The +1 that stood here boarded every track one row and one column off. Streets of Tos (50) into
+    // Frisconar's (53): the last station is the door, r25c24, and the body was sent to r26c25, up on
+    // the block behind the wall. It reached the door square, went to and fro along that wall for
+    // 4-20 s, and only then did leaveVia take the door, first try. m59-track-midroom-test.mjs.
     let joinAt = -1, joinDist = Infinity;
     for (let i = 0; i < track.waypoints.length; i++) {
       const wp = track.waypoints[i];
-      const row = Math.floor(wp.y / KOD_FINENESS) + 1, col = Math.floor(wp.x / KOD_FINENESS) + 1;
+      const row = Math.floor(wp.y / KOD_FINENESS), col = Math.floor(wp.x / KOD_FINENESS);
       if (geo && typeof geo.walkable === 'function' && !geo.walkable(row, col)) continue;
       const d = Math.hypot(wp.x - me0.x, wp.y - me0.y);
       if (d < joinDist) { joinDist = d; joinAt = i; }
@@ -8185,8 +8190,8 @@ export function sessionWalkPrototype(deps) {
     const started = Date.now();
     if (joinDist > KOD_FINENESS) {
       const wp = track.waypoints[joinAt];
-      const board = await this.walkTo(Math.floor(wp.x / KOD_FINENESS) + 1,
-                                      Math.floor(wp.y / KOD_FINENESS) + 1,
+      const board = await this.walkTo(Math.floor(wp.x / KOD_FINENESS),
+                                      Math.floor(wp.y / KOD_FINENESS),
                                       { maxSteps: 60, movementGeneration, controlToken }).catch(() => null);
       if (this.movementWasCancelled(movementGeneration, controlToken))
         return { rode: false, left_room: false, cancelled: true, boarded: false,
