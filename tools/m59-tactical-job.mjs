@@ -1,6 +1,7 @@
 // Exact one-shot viewer orders. This module owns no sockets and changes no policy.
 // The caller provides the keeper's endpoint/faculty authority check. All nested
 // mover packets retain that guard through Pacer, including door stand/go helpers.
+import { spreadEdges } from './m59-world.mjs';
 import { withPacketScope } from './m59-packet-scope.mjs';
 import { setIntentTarget } from './m59-intent-observations.mjs';
 import { OF, blocksMovement } from './m59-parse.mjs';
@@ -48,10 +49,35 @@ export function tacticalExitDescriptor(exit) {
 }
 
 const EXIT_KEYS = ['kind', 'destination_room', 'col', 'row', 'how', 'trigger'];
-const sameTacticalExits = (exits, target) => exits.filter(exit => {
-  const descriptor = tacticalExitDescriptor(exit);
-  return EXIT_KEYS.every(key => descriptor[key] === target?.[key]);
-});
+const at = (spot, target) => !!spot && spot.col === target.col && spot.row === target.row;
+
+// THE DOOR A CLICK NAMES. Two bots in one room measure from different squares, so one may word the
+// same door differently (`how` counts the openings it found) or put another opening of a wall first,
+// and a merged snapshot keeps one wording. Word for word first; else the same kind, destination and
+// door: a `go` tile by its square, a region by its trigger, a wall by its side and an opening both
+// know. Everything that fits is returned, and the caller refuses more than one.
+function sameTacticalExits(exits, target) {
+  if (!target) return [];
+  const rows = exits.map(exit => ({ exit, d: tacticalExitDescriptor(exit) }));
+  const exact = rows.filter(({ d }) => EXIT_KEYS.every(key => d[key] === target[key]));
+  if (exact.length) return exact.map(({ exit }) => exit);
+  const side = /, then cross (north|south|east|west)\b/.exec(text(target.how, 240))?.[1];
+  return rows.flatMap(({ exit, d }) => {
+    if (d.kind !== target.kind || d.destination_room !== target.destination_room || d.trigger !== target.trigger) return [];
+    if (exit.kind === 'go') return at(exit.stand_on, target) ? [exit] : [];
+    if (exit.kind === 'region')
+      return at(exit.stand_on, target) || exit.trigger_targets?.some(t => at(t.stand_on, target)) ? [exit] : [];
+    if (exit.kind !== 'edge' || !side || exit.direction !== side) return [];
+    if (at(exit.stand_on, target)) return [exit];
+    const opening = spreadEdges([exit]).find(o => at(o.stand_on, target));
+    if (!opening) return [];
+    // The opening that was clicked is walked to first; the bot's own favourite stays behind it.
+    const { stand_on, fine_stand_on, edge_target, fine_path, steps_away } = exit;
+    return [{ ...opening, alternates: [
+      { ...stand_on, fine_stand_on, edge_target, fine_path, steps: steps_away, ...(exit.verified === false ? { grid_only: true } : {}) },
+      ...exit.alternates.filter(o => !at(o, target))] }];
+  });
+}
 
 export function selectTacticalExit(exits, target, room, confine = []) {
   requireThat(target && Number.isSafeInteger(target.destination_room) && target.destination_room > 0,

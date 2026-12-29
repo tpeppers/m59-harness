@@ -237,6 +237,31 @@ assert.throws(() => selectTacticalExit([exit, exit], target, 7), /ambiguous/);
 assert.throws(() => selectTacticalExit([exit], { ...target, col: 61 }, 7), /changed/);
 assert.throws(() => selectTacticalExit([exit], target, 7, [7]), /confinement/);
 assert.equal(selectTacticalExit([exit], target, 8), exit, 'same-room go uses position confirmation');
+{ // Another bot's wording of the same door.
+  const go = { kind: 'go', to: 9, stand_on: { col: 4, row: 5 }, reachable: false, how: 'mine' };
+  const of = (e, more) => ({ ...tacticalExitDescriptor(e), ...more });
+  assert.equal(selectTacticalExit([go], of(go, { how: 'theirs' }), 7), go, 'other words, same tile');
+  for (const other of [{ destination_room: 8 }, { kind: 'region' }, { col: 5 }, { trigger: 'row < 3' }])
+    assert.throws(() => selectTacticalExit([go], of(go, { how: 'theirs', ...other }), 7), /changed/, JSON.stringify(other));
+  assert.throws(() => selectTacticalExit([go, { ...go, how: 'also mine' }], of(go, { how: 'theirs' }), 7), /ambiguous/);
+  assert.equal(selectTacticalExit([go, { ...go, how: 'also mine' }], of(go), 7), go, 'word for word is no guess');
+  const how = (c, r, side, n) => `walk_to {"col":${c},"row":${r}} (r${r}c${c}), fine-position at x=1, y=2 in KOD units, then cross ${side} — ${n} other square(s) on that boundary also cross`;
+  const spot = (col, row) => ({ col, row, fine_stand_on: { x: col * 64, y: row * 64 }, edge_target: { x: 0, y: row * 64 }, fine_path: [], steps: 3 });
+  const { col, row, steps, ...first } = spot(1, 20);
+  const west = { kind: 'edge', direction: 'west', to: 70, stand_on: { col, row }, ...first, steps_away: steps, reachable: true, verified: true, alternates: [spot(1, 24), { ...spot(1, 28), grid_only: true }], how: how(1, 20, 'west', 2) };
+  assert.equal(selectTacticalExit([west], of(west, { how: how(1, 20, 'west', 5) }), 7), west, 'same opening, other count');
+  const theirs = { kind: 'edge', destination_room: 70, col: 1, row: 28, how: how(1, 28, 'west', 5), trigger: '' };
+  const taken = selectTacticalExit([west], theirs, 7);
+  assert.deepEqual([taken.stand_on, taken.fine_stand_on, taken.alternates.map(o => o.row)], [{ col: 1, row: 28 }, { x: 64, y: 28 * 64 }, [20, 24]], 'the clicked opening of the shared wall');
+  assert.equal(taken.verified, false, 'with the doubt this bot has about that opening');
+  for (const [other, why] of [[{ row: 32 }, 'an opening this bot does not know'], [{ destination_room: 71 }, 'another room'],
+    [{ how: how(1, 28, 'north', 5) }, 'another wall at the same corner'], [{ how: 'somewhere' }, 'no wall named'], [{ kind: 'go' }, 'another kind']])
+    assert.throws(() => selectTacticalExit([west], { ...theirs, ...other }, 7), /changed/, why);
+  assert.throws(() => selectTacticalExit([west, { ...west, how: 'twin' }], theirs, 7), /ambiguous/, 'two walls fit');
+  const zone = { kind: 'region', to: 27, stand_on: { col: 4, row: 16 }, reachable: true, trigger: 'row > 14', how: 'a', trigger_targets: [{ stand_on: { col: 2, row: 15 } }] };
+  assert.equal(selectTacticalExit([zone], of(zone, { how: 'b', col: 2, row: 15 }), 7), zone);
+  assert.throws(() => selectTacticalExit([zone], of(zone, { how: 'b', trigger: 'row > 40' }), 7), /changed/);
+}
 // Scenery on the nearest square beside the target: never aimed at, and a side that turns out blocked is left for another.
 for (const [refuse, state, error] of [[['8,7'], 'completed'], [['8,7', '7,8', '9,7', '7,9', '8,9'], 'failed', /object_blocked/], [null, 'failed', /cancelled by its commander/]]) {
   sent = [];
