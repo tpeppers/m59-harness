@@ -210,6 +210,15 @@ for (const why of ['lease', 'health', 'stand down']) {
   endOwnWalk(wall.s, { policy: {} }, 'mine', 'test'); assert.equal(wall.cancels, 0); assert.equal(currentSurvivalDecision(wall.s).id, id);
   const free = world(); endOwnWalk(free.s, { policy: {} }, 'mine', 'test'); assert.equal(free.cancels, 1, 'nothing to protect: as before');
 }
+{ // A FIGHT WAITS FOR THE WALL TOO: none is begun from a rest there, and one under way sends nothing more once the keeper has chosen a wall.
+  const { chooseSurvivalDecision, currentSurvivalDecision, finishSurvivalDecision } = await import('./m59-survival-decision.mjs');
+  const rest = fixture(); chooseSurvivalDecision(rest.s, { strategy: 'rest_safe', status: 'recovering', reason: 'hurt' }); sent = [];
+  assert.throws(() => startTacticalJob(rest.s, { policy: {} }, rest.args, () => {}), /owner is inert:resting at a wall/); assert.equal(rest.s.job, undefined);
+  finishSurvivalDecision(rest.s, currentSurvivalDecision(rest.s).id, 'recovered', 'well'); startTacticalJob(rest.s, { policy: {} }, rest.args, () => {}); await rest.s.job.promise;
+  assert.equal(rest.s.job.error, undefined); assert.ok(sent.includes(202), 'well again, it fights');
+  const mid = fixture(); sent = []; startTacticalJob(mid.s, { policy: {} }, mid.args, () => {}); chooseSurvivalDecision(mid.s, { strategy: 'nearest_refuge', status: 'approaching', reason: 'hurt' }); await mid.s.job.promise;
+  assert.deepEqual(sent, []); assert.match(mid.s.job.error, /owner is inert:walking to cover/);
+}
 const { giveWayToKeeper, requireNotToCover, retreatMayGo } = await import('./m59-tactical-job.mjs');
 { // A RETREAT MAY END A REST AT A WALL, and only then: half its health, unhurt for 6 s, nothing near, a quiet room with a way to it.
   const body = ({ hp = 100, hitAgo = 60_000, foe = null, ails = [], hops = [{ to: 52 }] } = {}) => ({ damagedAt: Date.now() - hitAgo, world: { route: () => ({ hops }) },

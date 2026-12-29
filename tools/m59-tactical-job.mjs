@@ -317,6 +317,9 @@ export function startTacticalJob(session, keeper, args, authority) {
   requireThat(['attack', 'exit', 'travel'].includes(args.action), 'unsupported action');
   if (args.action === 'travel') return startTacticalTravel(session, keeper, args, authority);
   authority('tactical-intent');
+  // A fight waits for a bot that seeks its wall or rests there, like every order but a retreat (retreatMayGo): an attack
+  // sent out again from 60 % two seconds after its keeper had saved it, over and over (lab, 2026-12-29).
+  requireNotToCover(session, args.action);
   const c = checkTacticalBinding(session, args);
   const roomObject = c.room.id;
   const deadline = Date.now() + 120_000;
@@ -332,7 +335,6 @@ export function startTacticalJob(session, keeper, args, authority) {
   };
   if (args.action === 'attack') targetIdentity = { nameRsc: currentTarget().nameRsc };
   else {
-    requireNotToCover(session, 'exit');
     // The click names a row this keeper published (m59-exit-rows.mjs). World.exits() measures from
     // where the body stands NOW and may put the same door on another square a few steps later, so
     // the published rows answer first; they are gone once the room or its doors change.
@@ -358,8 +360,9 @@ export function startTacticalJob(session, keeper, args, authority) {
     const maximum = health?.max ?? health?.scale_max;
     requireThat(Number.isFinite(health?.value) && maximum > 0 && health.value / maximum > 0.35,
       'health is unknown or at/below 35%; returning control');
+    requireNotToCover(session, kind);
     if (args.action === 'attack') currentTarget();
-    else { requireNotToCover(session, kind); requireThat(kind !== 'attack', 'exit orders do not authorize combat'); }
+    else { requireThat(kind !== 'attack', 'exit orders do not authorize combat'); }
   };
   const job = session.startJob(args.action === 'attack' ? 'attack' : 'exit',
     `tactical ${args.action}`, async generation => {
