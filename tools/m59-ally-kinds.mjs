@@ -471,7 +471,8 @@ export const moreOrders = {
     // One inn that cannot be reached is not all of them. A room that was named is.
     if (!o.room && !rec.step && rec.tries >= STEP_TRIES) {
       (rec.shut ??= []).push(rec.haven);
-      const other = rec.shut.length < STEP_TRIES ? safeRoomFrom(s.room, this.io, rec.shut) : null;
+      // No way on from here is no way on to the next inn either: the map leads there over the same floor.
+      const other = rec.shut.length < STEP_TRIES && !rec.noWayOn ? safeRoomFrom(s.room, this.io, rec.shut) : null;
       if (!other) return this.finish(b, 'failed', `${rec.refusal ?? 'cannot get there'} (${rec.shut.map(r => this.io.roomName?.(r) ?? `room ${r}`).join(', ')})`);
       rec.haven = other; rec.tries = 0;
     }

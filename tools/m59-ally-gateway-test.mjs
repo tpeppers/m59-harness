@@ -101,7 +101,7 @@ test('places keep the order of the list when somebody is refused; pick changes o
   await post('/v1/ally/orders', many({ t1: L1, t2: L2 }, { kind: 'stand_down' }));
 });
 test('the kinds, the alerts and the talk are in the roster and the link', async () => {
-  const a = await get('/v1/allies'), l = await get('/v1/link'); assert.ok(a.order_kinds.includes('go')); assert.ok(!a.order_kinds.includes('support'), 'accepted, but not listed before it was seen to work'); assert.deepEqual(l.order_kinds, a.order_kinds); assert.equal(a.orders, true); assert.ok(Array.isArray(a.alert_events) && Array.isArray(a.talk));
+  const a = await get('/v1/allies'), l = await get('/v1/link'); assert.ok(a.order_kinds.includes('go')); for (const k of ['retreat', 'support', 'errand', 'receive', 'formation', 'say']) assert.ok(a.order_kinds.includes(k), `${k} was seen to work`); assert.deepEqual(l.order_kinds, a.order_kinds); assert.equal(a.orders, true); assert.ok(Array.isArray(a.alert_events) && Array.isArray(a.talk));
 });
 
 test('a new target for those who assist', async () => { assert.equal((await post('/v1/ally/focus', { lease_token: LEASE, target: null })).assisting, 0); });

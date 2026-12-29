@@ -38,7 +38,7 @@ export const ORDER_KINDS = Object.freeze([
  * What clients are told this harness can do (`order_kinds`). A kind stands here once it was seen to work on a real server,
  * not when it is only accepted. M59_ALLY_ALL_KINDS=1 lists the rest too, for labs and for clients being built.
  */
-const PROVEN = new Set(['retreat', 'stance', 'say', 'equip', 'unequip', 'use', 'eat', 'receive', 'errand', 'formation']);
+const PROVEN = new Set(['retreat', 'stance', 'say', 'equip', 'unequip', 'use', 'eat', 'receive', 'errand', 'formation', 'support']);
 export const LISTED_KINDS = Object.freeze(ORDER_KINDS.filter(k => process.env.M59_ALLY_ALL_KINDS === '1' || !MORE_KINDS.includes(k) || PROVEN.has(k)));
 export const LIVE_STATES = Object.freeze(['queued', 'accepted', 'doing', 'stuck']);
 export const MAX_QUEUE = 8;
@@ -60,6 +60,8 @@ const REAIM_CLOSE = 5;
 const STALE_ROOM_MS = 5_000;     // the fleet still names this room though the leader is out of sight: he is between two rooms
 const STILL_MS = 30_000;         // on a journey and within ROAM squares of one spot for this long: said
 const STILL_END_MS = 90_000;     // and for this long: that journey is stopped, and set out on again
+const LOST_MS = 90_000;          // on a journey, always moving, and in no room it had not been in for this long: said
+const LOST_END_MS = 150_000;     // and for this long: there is no way on there for it, and the next try would walk the same floor
 const ROAM = 4;                  // a walker that circles moves all the time and gets nowhere
 const LIMIT_MS = { go: 45 * 60_000, attack: 3 * 60_000, take: 2 * 60_000, cast: 60_000, bring: 45 * 60_000, support: 10 * 60_000, equip: 60_000, unequip: 60_000, use: 60_000, eat: 60_000, errand: 60 * 60_000 };
 const OFFER_MS = 60_000;         // how long an offer stays open for the player to take
@@ -502,8 +504,13 @@ export class AllyOrders {
         // A new room is progress. Standing, or walking round and round one spot, is not.
         if (rec.step.in !== s.room) { if (rec.step.in !== undefined) rec.tries = 0; rec.step.in = s.room; }
         const still = t - Math.max(rec.step.at, rec.spot.at);
+        // From wall to wall of a big room and back is movement too. Only a room that is new on this journey is progress.
+        if (rec.trek?.to !== room) rec.trek = { to: room, been: new Set(), at: t };
+        if (!rec.trek.been.has(s.room)) { rec.trek.been.add(s.room); rec.trek.at = t; }
+        const lost = t - Math.max(rec.step.at, rec.trek.at);
+        if (lost > LOST_END_MS) { rec.refusal = `they go to and fro in ${here} and find no way on`; rec.tries = STEP_TRIES; rec.noWayOn = true; await this.stopStep(b, rec); return false; }
         if (still > STILL_END_MS) { rec.refusal = `they got stuck in ${here}`; rec.tries++; await this.stopStep(b, rec); return false; }
-        if (still > STILL_MS) this.set(rec, 'stuck', `getting nowhere in ${here}${far}`);
+        if (still > STILL_MS || lost > LOST_MS) this.set(rec, 'stuck', `getting nowhere in ${here}${far}`);
         else this.set(rec, 'doing', `on the way, in ${here}${far}`);
         // Who is followed went on: the journey goes on after him. It is not ended here and begun again there.
         // Refused (outside its rooms, say): it stops, and the refusal is counted and said like any other.

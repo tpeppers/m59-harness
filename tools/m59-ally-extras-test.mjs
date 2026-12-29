@@ -226,6 +226,14 @@ test('receive: a trade that was finished on the bot\'s side before the order ans
   // Less than was agreed, or something else that came in, is not it.
   w.give(['a'], { kind: 'receive', leader: 'Anna', item: 'apple', amount: 10 }); await w.run(4); w.bots.a.pack.apple = 17; assert.match((await w.end('a', 70)).join(), /failed,you offered nothing/);
 });
+test('a journey that walks a big room up and down is said and ended, not called on the way for ever', async () => {
+  const w = setup(), step = w.step.bind(w), start = w.t; let to = 60;
+  w.step = () => { const b = w.bots.a; if (b.job?.kind === 'travel') { b.job.n = 0; if (b.col === to) to = to === 60 ? 5 : 60; b.col += Math.sign(to - b.col); } step(); };
+  w.give(['a'], { kind: 'retreat' }); await w.run(60); assert.match(w.state('a').order.detail, /^on the way, in Tos/, 'a big room takes its time');
+  await w.run(60, () => w.state('a').order?.state === 'stuck'); assert.match(w.state('a').order.detail, /^getting nowhere in Tos/); assert.ok(w.t - start < 100_000, `${w.t - start}`);
+  const end = await w.end('a', 120); assert.deepEqual(end, ['failed', 'they go to and fro in Tos and find no way on (Inn)']); assert.ok(w.t - start < 165_000, `${w.t - start}`);
+  assert.equal(w.bots.a.job, null, 'it is stopped');
+});
 test('retreat: the walk to shelter is not turned into a journey half way', async () => {
   const w = setup({ hp: 20 }); w.give(['a'], { kind: 'retreat' }); await w.run(1); assert.equal(w.state('a').order.detail, 'too badly hurt to travel; taking shelter here'); await w.run(1); assert.equal(w.sent('travel').length, 0);
 });
