@@ -37,4 +37,4 @@ is hurt or moves, the seat is given back at once. It needs a client that can wai
 Files, both under `substrate/client-context/` and never in git: `seat-door-<fleet>.json` (ports and the key of the control
 port, mode 600, gone when the door stops) and `seat-proxy/<fleet>/`. Log: `substrate/seat-door-<fleet>.log`.
 
-Tests: `m59-seat-door-test.mjs`, `m59-seat-desk-test.mjs`, `m59-seat-watch-test.mjs`.
+Tests: `m59-seat-door-test.mjs`, `m59-seat-desk-test.mjs`, `m59-seat-watch-test.mjs`. `m59-seat-window-lab.mjs` plays the second window with the real client on a hidden desktop (its head says how).

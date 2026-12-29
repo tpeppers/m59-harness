@@ -18,8 +18,8 @@ const ps = script => execFileSync('powershell', ['-NoProfile', '-NonInteractive'
 
 export default t => {
   const { sleep, until, ask, windows, shot, manage, openRow } = t, note = (...a) => console.log('    ', ...a);
-  // As the test's own row(), but the live desk has more rows than the pretend one, and fills them in as it goes.
-  const row = (m, text) => until(async () => { const n = (await ask(`send ${m.list.hwnd} 395 0 0`)).result; for (let i = 0; i < n; i++) { await ask(`send ${m.list.hwnd} 390 ${i} 0`); await ask(`send ${m.panel.hwnd} 273 ${(1 << 16) | m.list.id} ${m.list.hwnd}`); const d = (await windows()).find(w => w.hwnd === m.detail.hwnd); if (d?.text.includes(text)) { note(`row ${i + 1} of ${n}`); return d.text; } } }, 40_000, `a row that says "${text}"`);
+  // As the test's own row(), but the live desk has more rows than the pretend one, and fills them in as it goes; ours come last.
+  const row = (m, text) => until(async () => { const n = (await ask(`send ${m.list.hwnd} 395 0 0`)).result; for (let i = n - 1; i >= 0; i--) { await ask(`send ${m.list.hwnd} 390 ${i} 0`); await ask(`send ${m.panel.hwnd} 273 ${(1 << 16) | m.list.id} ${m.list.hwnd}`); const d = (await windows()).find(w => w.hwnd === m.detail.hwnd); if (d?.text.includes(text)) { note(`row ${i + 1} of ${n}`); return d.text; } } }, 40_000, `a row that says "${text}"`);
   let lab, proxy, me, one, context, root, m, log = '';
   const post = async (path, body) => { const { labJson } = await import(pathToFileURL(join(mcs, 'protocol', 'lab-broker.mjs')).href); return (await labJson(lab.allies.port, path, body && { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${lab.allies.token}` }, body: JSON.stringify(body) })).data; };
   const tool = async (name, args) => { const { labJson } = await import(pathToFileURL(join(mcs, 'protocol', 'lab-broker.mjs')).href); const { data } = await labJson(lab.allies.broker.port, '/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }); return JSON.parse(data.result.content[0].text); };
@@ -37,6 +37,8 @@ export default t => {
   const inBody = async () => { const at = await pick(); let w = null; await until(async () => { w ??= second(); return w && await playing(w.ProcessId); }, 60_000, 'the second window in the game').catch(async e => { if (w) await shotOf(w.ProcessId, 'second-stuck'); await shot('first-stuck'); await say(); throw e; }); return { w, ms: performance.now() - at }; };
   const free = async w => { await until(() => !second(), 20_000, 'the second window to close'); await until(async () => !(await piloted()).some(p => p.agent === one.agent), 20_000, 'the bot to be free'); await until(async () => (await post('/v1/allies')).allies.find(a => a.agent === one.agent)?.driver === 'bot', 60_000, 'its keeper'); void w; };
 
+  // Its keeper needs up to ten seconds after a seat before it can be led again.
+  const settled = async () => { const row = async () => (await post('/v1/allies')).allies.find(a => a.agent === one.agent); let since = null; await until(async () => { const a = await row(); if (a?.driver !== 'bot' || !a.health) since = null; else since ??= performance.now(); await sleep(400); return since && performance.now() - since > 12_000; }, 60_000, 'the bot to settle'); const a = await row(); note('it does:', a.room?.name, a.activity, a.cannot_command ?? 'free'); };
   const steps = {
     async lab_begins() {
       // Where does a process land that a hidden one starts, twice removed, as the service starts the broker and the broker its desk?
@@ -64,6 +66,8 @@ else spawn(process.execPath, [__filename, 'on'], { ...o, detached: true }).unref
       await until(async () => (await post('/v1/allies')).allies?.length >= 2, 90_000, 'the bots');
       await t.start({ user: mine.account, password: mine.password, port: ports[0], server: `127.0.0.1:${mine.port}`, context, started: async pid => { await tool('pilot', { action: 'claim', agent: me.agent, pid }); } });
       await until(async () => playing(t.pid()), 40_000, 'the game').catch(async e => { await shot('no-login'); throw Error(e.message + log.slice(-500)); });
+      // Its keeper may have walked it out before this window took it.
+      await lab.sendTo(0, 'UtilGoNearSquare', ` what OBJECT ${me.id} where OBJECT ${lab.roomId} new_row INT 6 new_col INT 6 fine_row INT 32 fine_col INT 32 max_distance INT 0`);
       await until(() => /seat\.take/.test(plan()), 60_000, 'the row').catch(e => { throw Error(`${e.message}: ${plan().slice(0, 900)}`); }); note(plan().split('\n').filter(l => /seat\./.test(l)).join(' | '));
     },
     async in_and_back() {
@@ -73,11 +77,12 @@ else spawn(process.execPath, [__filename, 'on'], { ...o, detached: true }).unref
       m = await manage(); await row(m, 'its window closes'); await openRow(m); const at = performance.now(); await free(w); note(`by the row: window closed and bot at work after ${((performance.now() - at) / 1000).toFixed(1)} s`); await say(); await shot('back');
     },
     async a_bot_led_already() {
-      await t.say('order fleet follow'); const mine = async () => (await post('/v1/allies')).allies.find(a => a.agent === one.agent); await until(async () => /follow/.test(JSON.stringify((await mine())?.order ?? '')), 30_000, 'it to follow').catch(async e => { throw Error(`${e.message}: ${JSON.stringify(await mine()).slice(0, 900)}`); }); const { w, ms } = await inBody(); note(`led already: in after ${(ms / 1000).toFixed(1)} s`); await shot('led-meanwhile');
+      await settled();
+      await t.say('order fleet follow'); const mine = async () => (await post('/v1/allies')).allies.find(a => a.agent === one.agent); await until(async () => (await mine())?.led_by, 30_000, 'it to be led').catch(async e => { throw Error(`${e.message}: ${JSON.stringify(await mine()).slice(0, 900)}`); }); const { w, ms } = await inBody(); note(`led already: in after ${(ms / 1000).toFixed(1)} s`); await shot('led-meanwhile');
       m = await manage(); await row(m, 'its window closes'); await openRow(m); await free(w); await say();
     },
-    async closing_the_window() { const { w } = await inBody(), top = (await ask('windows ' + w.ProcessId)).find(x => x.hwnd === x.top && /meridian/i.test(x.cls)); await ask(`post ${top.hwnd} 16 0 0`); await free(w); await say(); },
-    async own_body_hurt() { const { w } = await inBody(); await lab.sendTo(me.id, 'LoseHealth', ' amount INT 5'); const at = performance.now(); await free(w); note(`hurt: back after ${((performance.now() - at) / 1000).toFixed(1)} s`); assert.match(plan(), /was hurt/); },
+    async closing_the_window() { await settled(); const { w } = await inBody(), top = (await ask('windows ' + w.ProcessId)).find(x => x.hwnd === x.top && /meridian/i.test(x.cls)); await ask(`post ${top.hwnd} 16 0 0`); await free(w); await say(); },
+    async own_body_hurt() { await settled(); const { w } = await inBody(); await lab.sendTo(me.id, 'LoseHealth', ' amount INT 5'); const at = performance.now(); await free(w); note(`hurt: back after ${((performance.now() - at) / 1000).toFixed(1)} s`); await until(() => /was hurt/.test(plan()), 5000, 'the reason').catch(e => { throw Error(e.message + ': ' + plan().split('\n').filter(l => /^S\t/.test(l)).slice(-2).join(' | ')); }); },
     async lab_ends() { await t.stop().catch(e => note(e.message)); proxy?.kill(); if (root) for (const f of readdirSync(join(root, 'substrate')).filter(f => /^seat-door.*log$/.test(f))) note(readFileSync(join(root, 'substrate', f), 'utf8').slice(-1500)); await lab?.stop(); },
   };
   for (const [name, fn] of Object.entries(steps)) if (name !== 'lab_ends') steps[name] = () => fn().catch(async e => { await shot('no-' + name).catch(() => {}); await say().catch(() => {}); throw e; });
