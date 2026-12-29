@@ -33,6 +33,7 @@ import { protectedReceived } from '../m59-received.mjs';
 import { runReagentCoop } from '../m59-reagent-coop-runtime.mjs';
 import { countsOf, overlayRequests } from '../m59-reagent-autobalance.mjs';
 import * as skills from '../m59-skills.mjs';
+import { isNeverSold } from '../m59-never-sell.mjs';
 import { BANKS, FOOD_SHOP, ITEM_VALUE, MARKET_STOPS, REST_VIGOR_CAP, TITHE_FLEET, VIGOR_CAP, hungerNeedsTown, purchaseEnabled, reagentTargetFor, splitBySourcing, townDestinations , townTable } from '../m59-autopilot.mjs';
 
 // How far around the square it stood on a stack dropped by the unarmed remedy is reserved (dibs `near`). The drop lands
@@ -384,6 +385,7 @@ export class ShoppingPart {
       if (heldBack.has(Number(o.id))) return 'held back: enchanted or dedicated, just delivered, or bound for the hall';
       if (this.wontDrop?.has?.(o.id)) return 'the server will not let it be put down';
       if (skills.itemIsProtected(name, duty)) return "bound to a duty: the chalice, a holder's cargo, a curse-cycle keep or the training weapon";
+      if (isNeverSold(name)) return 'never sold or dropped: a depot reagent (substrate/never-sell.json)';
       if (skills.isCursedItem(c, o, name)) return 'cursed: a drop does not put it down';
       if (intentForSession(s, { id: o.id, name })?.state === 'keep') return 'an operator keep veto';
       if (s?.lootDisposition?.(o)?.action === 'keep') return 'a loot policy keeps it';

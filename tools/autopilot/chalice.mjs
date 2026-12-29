@@ -1374,7 +1374,7 @@ export class ChalicePart {
         const worn = new Set((c.equipment?.()?.equipped ?? []).map(e => e.id));
         const pack = (c.inventory || []).map(o => ({ id: o.id, amount: o.amount,
           name: c.rsc.get(o.nameRsc) || '', equipped: worn.has(o.id) }));
-        const plan = planRoom({ pack, roomFor: cap?.room_for ?? null, protect: this.protectedItemNames(),
+        const plan = planRoom({ pack, roomFor: cap?.room_for ?? null, protect: this.dropProtectedNames?.() ?? this.protectedItemNames(),
           policy: this.policy.overfarm ?? undefined });
         if (plan.enough === false) return skip('no room for the chalice and nothing cheap enough to drop');
         if (plan.drops.length) {
@@ -2142,7 +2142,7 @@ export class ChalicePart {
     const worn = new Set((c.equipment?.()?.equipped ?? []).map(e => e.id));
     const pack = (c.inventory || []).map(o => ({ id: o.id, amount: o.amount, name: c.rsc.get(o.nameRsc) || '',
       equipped: worn.has(o.id) }));
-    const plan = planRoom({ pack, roomFor: cap?.room_for ?? null, protect: this.protectedItemNames(),
+    const plan = planRoom({ pack, roomFor: cap?.room_for ?? null, protect: this.dropProtectedNames?.() ?? this.protectedItemNames(),
       policy: this.policy.overfarm ?? undefined });
     for (const d of plan.drops) {
       const o = (c.inventory || []).find(x => x.id === d.id);
