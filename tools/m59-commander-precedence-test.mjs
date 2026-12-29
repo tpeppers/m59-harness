@@ -93,6 +93,17 @@ check('survival is never claimable by a commander', !keeper().claimFaculties({ f
   check('and so does a script\'s, for a caller that did not ask to pause', (await call('fleetscript', DRILL, false)).free === false);
   check('who counts as outside work', isOutsideWork(DRILL) && isOutsideWork('dum/x') && !isOutsideWork('keeper') && !isOutsideWork('inert:travelling') && !isOutsideWork(ME));
 }
+{ // WHILE A PERSON LEADS, THE KEEPER'S ROUTINE TRIPS DO NOT START; those that keep the bot alive do
+  const { keeperOrigin } = await import('./m59-move-origin.mjs');
+  const mk = () => { const noted = [], ap = keeper({ note: w => noted.push(w), travelGuard: () => ({}) }); ap.goes = o => ap.travel(61, { origin: keeperOrigin(o), maxHops: 1 }).catch(() => ({ reason: 'set off' })).then(r => ({ r, dropped: noted.some(n => /own trip dropped/.test(n)) })); return ap; };
+  const ROUTINE = ['town_trip', 'hunt_relocation', 'wall_relocation', 'conflict_response', 'bt_farm', 'bt_farm_home', 'gate_vault', 'gate_clear', 'chalice', 'chalice_refill', 'chalice_park', 'roam_home', 'resume_journey'];
+  for (const o of ROUTINE) { const ap = mk(); lead(ap); const { r, dropped } = await ap.goes(o); check(`${o} waits`, dropped && /person commands/.test(r.reason)); }
+  for (const o of ['survival_exit', 'shelter', 'safe_spot', 'retreat', 'underworld_escape', 'pvp_survival']) { const ap = mk(); lead(ap); check(`${o} goes first`, !(await ap.goes(o)).dropped); }
+  const ap = mk(); lead(ap); ap.releaseFaculties({ faculties: ALL, by: ME }); check('and after the lease the routine goes on', !(await ap.goes('wall_relocation')).dropped);
+  const { GOAPKeeper } = await import('./m59-keeper-goap.mjs'); let hops = 0;
+  const goap = led => GOAPKeeper.prototype._travelOneHop.call({ client: { room: { num: 5 } }, session: { ap: { commanderLeads: () => led }, travel: async () => { hops++; return { arrived: true }; } }, _roomName: () => null }, 9);
+  await goap(true); check('nor the planner\'s own hop', hops === 0); await goap(false); check('which it takes when nobody leads', hops === 1);
+}
 { // both doors, and the one fixed sentence
   const read = f => readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8');
   const k = read('./m59-keeper-process.mjs'), b = read('./m59-broker.mjs');

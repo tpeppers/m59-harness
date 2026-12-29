@@ -42,7 +42,8 @@ import { recentPvpDeathRooms } from '../m59-pvp-return.mjs';
 const OWN_BUSINESS = new Set(['town_trip', 'town_trip_drop', 'hunt_relocation', 'spawn_cap_relocation', 'station_approach', 'station_return', 'food_shopping',
   'reagent_shopping', 'farm_supply_buy', 'farm_supply_delivery', 'provision', 'purchase_funds', 'sell_circuit', 'vault_run', 'stockpile_withdraw', 'roam', 'roam_home',
   'desk_travel', 'desk_deposit', 'guild_tithe', 'guild_wants', 'signet_return', 'share_spare', 'town_favor_buy', 'town_favor_deliver', 'wand_duty', 'errand',
-  'partner', 'follow', 'travel_hunt', 'resume_journey']);
+  'partner', 'follow', 'travel_hunt', 'resume_journey', 'bt_farm', 'bt_farm_home', 'wall_relocation', 'conflict_response', 'gate_vault', 'gate_clear',
+  'chalice', 'chalice_cargo_buy', 'chalice_delivery', 'chalice_park', 'chalice_refill', 'chalice_refill_return']);
 
 export class TravelPart {
   // @part 1

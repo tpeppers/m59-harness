@@ -22,6 +22,9 @@ const SAID = [
   [/illusion wall/i, 'an illusion closes the way there; Dispel Illusions opens it for half a minute'],
   [/^no route\b|not in the graph|no exit to the next hop/i, 'there is no way there on foot'],
   [/deadline expired|timed? ?out waiting/i, 'it took too long'],
+  // The lease holds; the keeper has the body for a while. Not the same as having lost them.
+  [/owner is (?:inert:(?:travelling|walking to cover)|combat)\b/i, 'seeing to their own safety first'],
+  [/owner is inert\b/i, 'they are busy with something else'],
   [/lease (?:expired|was released|is over)|unknown commander lease|has no commander owner|lost (?:work|movement|economy|social)\b|no longer lead/i, 'you no longer command them'],
   [/already held by commander lease/i, 'somebody else commands them'],
   [/cancelled(?: or superseded| before)|superseded/i, 'they were stopped'],

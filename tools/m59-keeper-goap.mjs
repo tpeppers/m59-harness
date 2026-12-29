@@ -305,6 +305,8 @@ export class GOAPKeeper {
    * each hop.
    */
   async _travelOneHop(to) {
+    // A person leads: where this character goes is theirs to say (OWN_BUSINESS in autopilot/travel.mjs, the same rule).
+    if (this.session?.ap?.commanderLeads?.()) return { sent: false, arrived: false, reason: 'a person commands this character' };
     const c = this.client;
     const hereRaw = c?.room?.num ?? c?.room?.id;
     if (hereRaw == null)
@@ -586,7 +588,7 @@ export class GOAPKeeper {
           this._stuckCount = 0;
           this._lastPosKey = posKey;
         }
-        if (this._stuckCount >= 10) {
+        if (this._stuckCount >= 10 && !this.session?.ap?.commanderLeads?.()) {
           console.error(`[goap] ${this.policy.agent} forcing room change to unstick`);
           this._stuckCount = 0;
           this._lastPosKey = null;

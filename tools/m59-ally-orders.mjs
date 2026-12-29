@@ -41,6 +41,8 @@ const FOLLOW_NEAR = 2;
 const WHERE_MS = 1_500;          // how old the answer to "where is he" may be
 const LOST_WAY_MS = 3_000;       // a follower no nearer for this long takes the leader's own way instead
 const NO_WAY = /illusion wall|one-way drop/i;    // the harness is sure of these; "no route" alone may be a room it has not made out yet
+const SAFETY_MS = 120_000;       // the bot's own keeper has the body, to keep it alive: the order waits this long
+const SAFETY_ASK_MS = 2_000;     // and asks this often whether it is over
 const REAIM_MS = 700;            // a follower's walk is aimed again at most this often
 const REAIM_FAR_MS = 3_000;      // and this often while he is still far from the last aim: each new aim costs a stride
 const REAIM_CLOSE = 5;
@@ -61,6 +63,7 @@ const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this lon
 /** The bot is through a door and one of the two sides has not heard yet. Nothing was refused; it is asked again. */
 const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|room generation changed|room wire identity changed/;
 /** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
+const OWN_SAFETY = /owner is (?:inert|combat)\b/i;      // the lease holds, the keeper has the body just now
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
 const takeReason = failed => {
@@ -340,6 +343,7 @@ export class AllyOrders {
     if (rec.dropStep) { rec.dropStep = false; if (await this.stopStep(b, rec)) return; }
     const limit = LIMIT_MS[rec.kind];
     if (limit && t - rec.at > limit) return this.finish(b, 'failed', 'it took too long');
+    if (!rec.step && t < (rec.safeUntil ?? 0)) return;
     await this[`do_${rec.kind}`](b, rec, s, world);
   }
 
@@ -351,20 +355,33 @@ export class AllyOrders {
     return true;
   }
 
+  /**
+   * THE KEEPER KEEPS THE BOT ALIVE FIRST. While it walks out of danger every step here is refused; the lease holds.
+   * The order waits and asks now and then, and goes on when the body is free. Too long, and it is a refusal like any other.
+   */
+  ownSafety(rec, why) {
+    const t = this.now(); rec.busySince = null;
+    if (!rec.safeSince || t - rec.safeUntil > 5 * SAFETY_ASK_MS) rec.safeSince = t;      // not one long wait: a new one
+    rec.safeUntil = t + SAFETY_ASK_MS;
+    if (t - rec.safeSince > SAFETY_MS) { rec.safeSince = null; rec.refusal = this.words(rec, why); rec.tries = STEP_TRIES; return; }
+    this.set(rec, 'doing', this.words(rec, why));
+  }
+
   /** Send one call. Returns true once it is under way; false while the body is busy or the call was refused. */
   async start(b, rec, tool, args, step) {
+    if (this.now() < (rec.safeUntil ?? 0)) return false;
     const token = tool === 'tactical_intent' ? args.order_id : `ally.${randomBytes(12).toString('hex')}`;
     try {
       const out = await this.io.call(tool, { ...args, agent: rec.agent, control_token: token, lease_token: rec.lease,
         server_host: this.io.server.host, server_port: this.io.server.port });
       // `extended`: the walk or journey under way goes on to the new aim, under the order id it already had.
       rec.step = out?.extended ? { ...rec.step, ...step, ...(step.what === 'walk' ? { at: this.now(), best: undefined, trail: undefined } : {}) } : { ...step, tool, token, at: this.now(), started_at: out?.started_at ?? null };
-      rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null;
+      rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null; rec.safeSince = null; rec.safeUntil = 0;
       return true;
     } catch (error) {
       const why = String(error?.message || error).slice(0, 300);
-      // `owner is inert`: the last journey is still winding down on the bot's own side. It is busy, not lost.
-      if (/\bbusy\b|still walking|combat override|owner is inert/i.test(why) || BETWEEN_ROOMS.test(why)) {
+      if (OWN_SAFETY.test(why)) { this.ownSafety(rec, why); return false; }
+      if (/\bbusy\b|still walking|combat override/i.test(why) || BETWEEN_ROOMS.test(why)) {
         rec.busySince ??= this.now();
         if (this.now() - rec.busySince > BUSY_MS) { rec.busySince = null; rec.refusal = this.words(rec, why); rec.tries++; }
         else this.set(rec, rec.state === 'stuck' ? 'stuck' : 'doing', 'finishing what they were doing');
@@ -407,6 +424,7 @@ export class AllyOrders {
     if (t - st.at >= REAIM_MS) {
       const own = await this.stepState(rec);
       if (rec.step !== st) return null;
+      if (own.state !== 'running' && OWN_SAFETY.test(own.reason ?? '')) { rec.step = null; this.ownSafety(rec, own.reason); return null; }
       if (own.state === 'completed' || own.state === 'failed') { st.raw = own.reason ?? own.state; st.why = own.reason ? this.words(rec, own.reason, 'something is in the way') : 'something is in the way'; return 'ended'; }
     }
     // Moving is not getting there: a body can circle a rise for minutes. No nearer for this long is over too.
@@ -447,10 +465,11 @@ export class AllyOrders {
         else this.set(rec, 'doing', `on the way, in ${here}${far}`);
         // Who is followed went on: the journey goes on after him. It is not ended here and begun again there.
         // Refused (outside its rooms, say): it stops, and the refusal is counted and said like any other.
-        if (rec.step.target.destination_room !== room && !await this.tactical(b, rec, s, world, 'travel', { destination_room: room }, rec.detail) && !rec.busySince)
+        if (rec.step.target.destination_room !== room && !await this.tactical(b, rec, s, world, 'travel', { destination_room: room }, rec.detail) && !rec.busySince && !rec.safeSince)
           await this.stopStep(b, rec);
         return false;
       }
+      if (OWN_SAFETY.test(st.reason ?? '')) { rec.step = null; this.ownSafety(rec, st.reason); return false; }
       rec.step = null; rec.refusal = this.words(rec, st.reason, `they gave up in ${here}`);
       rec.tries = NO_WAY.test(st.reason ?? '') ? STEP_TRIES : rec.tries + 1;      // the map will not be another one in five seconds
     }

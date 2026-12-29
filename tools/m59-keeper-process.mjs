@@ -71,7 +71,7 @@ import { lootPolicyStatus } from './m59-loot-policy-runtime.mjs';
 import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
 import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
-import { startTacticalJob, tacticalJobStatus, walkCourse, walkOnTo } from './m59-tactical-job.mjs';
+import { startTacticalJob, endOwnWalk, requireNotToCover, tacticalJobStatus, walkCourse, walkOnTo } from './m59-tactical-job.mjs';
 import { listenAfterCast } from './m59-plain-words.mjs';
 import { audioView } from './m59-audio-observations.mjs';
 import { intentObservation,setIntentTarget } from './m59-intent-observations.mjs';
@@ -2234,7 +2234,7 @@ const server = createServer(async (req, res) => {
             return;
           }
           case 'rts_move_intent': {
-            const c = requireKeeperRtsAuthority(args, 'move-intent');
+            const c = requireKeeperRtsAuthority(args, 'move-intent'); requireNotToCover(session, 'move-intent');
             const col = Number(args.col), row = Number(args.row);
             if (!Number.isSafeInteger(col) || !Number.isSafeInteger(row)) {
               json({ error: 'move intent destination must be an integer col/row square' }, 400);
@@ -2261,7 +2261,7 @@ const server = createServer(async (req, res) => {
             }
             // A journey of the same lease too: the follower who has come into his leader's room walks up to him.
             if (args.retarget === true && old && !old.done && ['move', 'travel'].includes(old.kind) && old.leaseToken === leaseToken) {
-              session.cancelMovement(old.controlToken, 'RTS walk aimed at a newer square',
+              endOwnWalk(session, autopilot, old.controlToken, 'RTS walk aimed at a newer square',
                                      { origin: moveOrigin(args.origin ?? null, { source: 'operator', name: 'rts_controller' }) });
               await Promise.race([old.promise.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
               requireKeeperRtsAuthority(args, 'move-intent');
@@ -2612,7 +2612,7 @@ const server = createServer(async (req, res) => {
               return;
             }
             if (job.kind === 'move' || job.kind === 'travel' || job.kind.startsWith('context:')) {
-              json(session.cancelMovement(job.controlToken, 'RTS controller cancellation',
+              json(endOwnWalk(session, autopilot, job.controlToken, 'RTS controller cancellation',
                                           { origin: moveOrigin(args.origin ?? null, { source: 'operator', name: 'rts_controller' }) }));
               return;
             }

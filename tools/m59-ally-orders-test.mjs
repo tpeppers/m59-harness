@@ -59,6 +59,7 @@ class World {
       if (b.trade && this.t - b.trade.at > 2000 && this.answer) { if (this.answer === 'yes') b.pack[a.item] -= b.trade.n; b.trade = null; }
       return { held: b.pack[a.item], trade: b.trade ? 'open' : null };
     }
+    if (b.own && !['commander_give', 'safety'].includes(tool)) throw new Error(`RTS ${a.action ?? tool} lost work; owner is ${b.own}`);
     if (this.between?.(b)) throw new Error(`RTS ${tool} authority lost: session is in room ${b.room - 1}, not ${b.room}`);
     if (a.retarget && b.job?.kind === 'travel' && a.action === 'travel') { if (this.refuse.travel) throw new Error(this.refuse.travel); b.job.a = { ...b.job.a, target: a.target }; return { extended: true, order_id: b.job.token, started_at: b.job.at }; }
     // The rule of the bot's own process, not a copy of it.
@@ -401,6 +402,25 @@ test('follow: a journey under way does not ride on to a room it may not enter; i
     const asked = w.calls.slice(before).filter(([t]) => t === 'tactical_intent').length; assert.ok(asked <= 3, `asked ${asked} times`);
   }
 });
+test('their own safety comes first: every order waits for it, says so, and goes on afterwards', async () => {
+  for (const [order, kind, setUp] of [[{ kind: 'follow', leader: 'Bot-you' }, 'travel', w => w.bot('you', 5, 5, 4)], [{ kind: 'go', room: 4 }, 'travel', () => {}], [{ kind: 'go', room: 1, col: 30, row: 10 }, 'move', () => {}], [{ kind: 'follow', leader: 'Bot-you' }, 'move', w => w.bot('you', 30, 10)]]) {
+    const w = setup(); w.corridor = 60; setUp(w); w.give(['a'], order); await w.run(2); const a = w.bots.a, what = `${order.kind} ${kind}`; assert.equal(a.job.kind, kind, what);
+    a.own = 'inert:travelling to 61'; w.over(a, 'failed', `RTS move lost work; owner is ${a.own}`); const from = w.calls.length;
+    await w.run(30); assert.deepEqual([w.state('a').order?.state, w.state('a').order?.detail], ['doing', 'seeing to their own safety first'], what);
+    const asked = w.calls.slice(from).filter(([t]) => /_intent$/.test(t)).length; assert.ok(asked >= 5 && asked <= 16, `${what}: asked ${asked} times in 30 s`);
+    a.own = null; await w.run(3); assert.equal(a.job?.kind, kind, `${what} goes on`); assert.notEqual(w.state('a').order.detail, 'seeing to their own safety first');
+  }
+});
+test('their own safety: not waited for without end, and a lost lease is still said to be one', async () => {
+  const w = setup(); w.bots.a.own = 'inert:travelling to 61'; w.give(['a'], { kind: 'go', room: 4 }); await w.run(110); assert.equal(w.state('a').order.state, 'doing');
+  await w.run(20); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['failed', 'seeing to their own safety first']);
+  const l = setup(); l.bots.a.own = 'keeper'; l.give(['a'], { kind: 'go', room: 4 }); await l.run(5); assert.equal(l.state('a').recent[0].detail, 'you no longer command them');
+});
+test('follow: a journey under way that is refused a new aim for the bot\'s own safety is not ended', async () => {
+  const w = setup(); w.corridor = 40; w.bot('you', 5, 5, 2); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(3); const token = w.bots.a.job.token;
+  w.bots.a.own = 'inert:walking to cover'; w.bots.you.room = 3; await w.run(4); assert.equal(w.bots.a.job?.token, token); assert.equal(w.sent('cancel_action').length, 0);
+  w.bots.a.own = null; await w.run(4); assert.equal(w.bots.a.job.a.target.destination_room, 3);
+});
 test('follow: while he walks on, their walk goes on; when he turns back it is aimed anew; either way it can be stopped', async () => {
   const w = setup(); const you = w.bot('you', 24, 10); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(1.5); const token = w.bots.a.job.token;
   for (let i = 0; i < 8; i++) { you.col += 2; await w.run(1); assert.equal(w.bots.a.job.token, token, 'one walk'); }
@@ -430,7 +450,7 @@ test('follow: where the straight way is blocked he takes the way the leader went
 
 test('what the harness says is put into a sentence, and Meridian\'s own words are kept', () => {
   for (const [raw, said] of [['tactical: object_blocked', 'something is standing in the way'], ['movement_deviation', 'the ground there turns them back'],
-    ['RTS context-intent lost work; owner is inert:travelling to 27', 'you no longer command them'], ['tactical: health is unknown or at/below 35%; returning control', 'too badly hurt to go on'],
+    ['RTS context-intent lost work; owner is inert:travelling to 27', 'seeing to their own safety first'], ['RTS move-intent lost work; owner is combat:7', 'seeing to their own safety first'], ['RTS move-intent lost work; owner is keeper', 'you no longer command them'], ['tactical: health is unknown or at/below 35%; returning control', 'too badly hurt to go on'],
     ['commander lease lost movement for t1; owner is script:x', 'you no longer command them'], ['some_new_code', 'it could not be done'], ['TypeError: x is not a function', 'it could not be done'],
     ['', 'it could not be done'], ['You are too tired to cast blink!', 'You are too tired to cast blink!'], ['the mace is too heavy', 'the mace is too heavy']]) assert.equal(plain(raw), said, raw);
   assert.match(castRefusal("Hey!  You almost hit Kermit!  Good thing your safety was on!"), /^their safety stopped it: Hey! You almost/);

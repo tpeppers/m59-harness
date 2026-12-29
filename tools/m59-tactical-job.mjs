@@ -6,6 +6,8 @@ import { setIntentTarget } from './m59-intent-observations.mjs';
 import { OF, blocksMovement } from './m59-parse.mjs';
 import { rtsJobReport } from './m59-rts-safety.mjs';
 import { attackRefusal } from './m59-plain-words.mjs';
+import { liveMoveOrder } from './m59-move-origin.mjs';
+import { currentSurvivalDecision, isActiveRecoveryDecision } from './m59-survival-decision.mjs';
 
 const text = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 const requireThat = (test, message) => { if (!test) throw new Error(`tactical: ${message}`); };
@@ -103,6 +105,25 @@ export function tacticalJobStatus(job, args, now = Date.now()) {
 // packet and a new one starts from there. Every check below is made again first, for the new room.
 export const TRAVEL_DEADLINE_MS = 45 * 60_000;
 const RETARGET_WAIT_MS = 1_500;
+/** The keeper is walking the body to cover. That is over in seconds; until then an order does not pull it the other way. */
+const walksToCover = session => { const o = liveMoveOrder(session); return o?.kind === 'shelter' && o.origin?.source === 'keeper'; };
+export function requireNotToCover(session, what) {
+  if (walksToCover(session)) throw new Error(`RTS ${what} waits; owner is inert:walking to cover`);
+}
+/**
+ * END AN ORDER'S WALK, AND ONLY THAT. `cancelMovement` stops whatever moves the body and makes the keeper choose
+ * anew how to stay alive. While the keeper is doing that (out of a deadly room, to a wall, resting there) it is the
+ * wrong call: on 2026-12-28, in three lab runs, orders ended fourteen trips out and nineteen walks to a wall, and
+ * 51 times the keeper then chose to log off, some of them in full health. Here only this order's token ends.
+ */
+export function endOwnWalk(session, keeper, token, why, options) {
+  if (!keeper?.inert && !walksToCover(session) && !isActiveRecoveryDecision(currentSurvivalDecision(session)))
+    return session.cancelMovement?.(token, why, ...(options ? [options] : []));
+  session.cancelledMovementTokens?.add(token);
+  const job = session.job;
+  if (job && !job.done && job.controlToken === token) { job.cancelled = true; job.cancelRequestedAt = Date.now(); }
+  return { cancelled: true, note: 'this order ended; what the keeper does to stay alive goes on' };
+}
 /**
  * A WALK THAT GOES ON. `course.to` is where it ends; a newer aim that lies beyond it is `course.next`, and the walk
  * goes there when it has reached the first. `walkOnTo` says whether this job may be led on so: the same lease, the
@@ -141,7 +162,7 @@ async function retargetTravel(session, keeper, args, authority) {
         return { accepted: true, extended: true, order_id: old.tacticalId, started_at: old.startedAt };
       }
     }
-    session.cancelMovement(old.controlToken, 'RTS journey aimed at a newer room', { origin: { source: 'operator', name: 'rts_controller' } });
+    endOwnWalk(session, keeper, old.controlToken, 'RTS journey aimed at a newer room', { origin: { source: 'operator', name: 'rts_controller' } });
     await Promise.race([old.promise.catch(() => {}), new Promise(r => setTimeout(r, RETARGET_WAIT_MS))]);
   }
   const { retarget, ...fresh } = args;
@@ -151,6 +172,8 @@ export function startTacticalTravel(session, keeper, args, authority) {
   const destination = args.target?.destination_room;
   requireThat(args.target && Object.keys(args.target).length === 1 && Number.isSafeInteger(destination) && destination > 0,
     'travel needs exactly one destination_room');
+  // Whose body it is comes first: a journey that may not start must not touch the one under way.
+  authority('tactical-intent'); requireNotToCover(session, 'journey');
   const c = checkTacticalBinding(session, args);
   requireThat(destination !== args.binding.room, 'already in that room');
   const confined = Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms.map(Number) : [];
@@ -178,7 +201,7 @@ export function startTacticalTravel(session, keeper, args, authority) {
       const job = session.job;
       if (job && !job.done && job.controlToken === args.control_token && !job.cancelled && !job.stopReason) {
         job.stopReason = String(error.message).replace(/^tactical: /, '');
-        session.cancelMovement?.(args.control_token, `tactical travel stopped: ${job.stopReason}`);
+        endOwnWalk(session, keeper, args.control_token, `tactical travel stopped: ${job.stopReason}`);
       }
       throw error;
     }

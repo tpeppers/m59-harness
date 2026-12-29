@@ -167,6 +167,36 @@ for (const why of ['lease', 'health', 'stand down']) {
   assert.deepEqual(walked, [20, 30], 'the first aim is reached, then the newest'); next(j, { col: 40, me: { col: 21, row: 10 } }); stop = true; end('second');
   assert.equal(await run, 'second'); assert.deepEqual(walked, [20, 30], 'a cancelled walk goes nowhere else'); assert.equal(j.course.over, true);
 }
+// THE KEEPER KEEPS THE BOT ALIVE FIRST. On a trip of its own, on its way to a wall, or resting there: an order does not
+// start over it, and an order that ends does not end it. (Each cancel made the keeper choose anew, often to log off.)
+{
+  const { endOwnWalk, requireNotToCover } = await import('./m59-tactical-job.mjs');
+  const { chooseSurvivalDecision, currentSurvivalDecision } = await import('./m59-survival-decision.mjs');
+  const { withMoveOrder, keeperOrigin } = await import('./m59-move-origin.mjs');
+  const world = () => { const f = fixture(); f.s.cancelledMovementTokens = new Set(); f.s.movementGeneration = 3; f.cancels = 0; f.s.cancelMovement = () => { f.cancels++; return { cancelled: true }; }; Object.assign(f.args, { action: 'travel', target: { destination_room: 9 } }); return f; };
+  const trip = world(), own = { policy: {}, inert: { why: 'travelling to 61', travelling: true } };      // out of a room that would kill it
+  const authority = what => { throw Error(`RTS ${what} lost work; owner is inert:${own.inert.why}`); };
+  for (const retarget of [false, true]) assert.throws(() => startTacticalJob(trip.s, own, { ...trip.args, ...(retarget ? { retarget } : {}) }, authority), /owner is inert:travelling/);
+  assert.equal(trip.cancels, 0); assert.equal(trip.s.job, undefined, 'nothing was started and nothing was ended');
+  // It begins while a leased journey runs: that journey ends, the trip does not.
+  const late = world(), keeper = { policy: {}, inert: null }; let go;
+  late.s.travel = async () => { await new Promise(r => { go = r; }); await late.s.pacer.submit('move', () => sent.push('moved')); };
+  const receipt = startTacticalJob(late.s, keeper, late.args, what => { if (keeper.inert) authority(what); }); await new Promise(r => setTimeout(r, 5));
+  keeper.inert = own.inert; sent = []; go(); await late.s.job.promise;
+  assert.deepEqual([sent, late.cancels, late.s.job.cancelled, late.s.cancelledMovementTokens.has(late.args.control_token)], [[], 0, true, true]);
+  assert.match(tacticalJobStatus(late.s.job, { ...late.args, started_at: receipt.started_at }).reason, /owner is inert:travelling/);
+  // On its way to a wall.
+  const wall = world();
+  await withMoveOrder(wall.s, { kind: 'shelter', to: 'r3c4', origin: keeperOrigin('shelter') }, async () => {
+    assert.throws(() => startTacticalJob(wall.s, { policy: {} }, wall.args, () => {}), /owner is inert:walking to cover/); assert.equal(wall.s.job, undefined);
+    endOwnWalk(wall.s, { policy: {} }, 'mine', 'test'); assert.equal(wall.cancels, 0);
+  });
+  requireNotToCover(wall.s, 'journey');
+  // Resting there: a step may start, and its end leaves the choice alone.
+  chooseSurvivalDecision(wall.s, { strategy: 'rest_safe', status: 'recovering', reason: 'hurt' }); const id = currentSurvivalDecision(wall.s).id;
+  endOwnWalk(wall.s, { policy: {} }, 'mine', 'test'); assert.equal(wall.cancels, 0); assert.equal(currentSurvivalDecision(wall.s).id, id);
+  const free = world(); endOwnWalk(free.s, { policy: {} }, 'mine', 'test'); assert.equal(free.cancels, 1, 'nothing to protect: as before');
+}
 // TRAVEL: the room changes, the lease does not. A refused packet ends the walk instead of being retried.
 {
   const setup = () => {
