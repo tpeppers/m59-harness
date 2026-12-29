@@ -458,6 +458,14 @@ test('alerts: the row of one who is lost turns offline with the event, and back 
   assert.equal(at(10_500, 9900, { gone: ['t4'] }), here + 1); assert.equal(at(11_000, 9900, { gone: ['t4'] }), 'offline   lost 2', 'its process ended: a second is enough');
   at(12_000, 12_000); assert.equal(at(13_500, 12_000, { gone: ['t4'], coming: ['t4'] }), here + 2);
 });
+test('alerts: a keeper that is only busy has eight seconds; one that says it is out, or has ended, is told at once', () => {
+  const row = { agent: 't4', character: 'Bot t4', driver: 'bot', room: { num: 101, name: 'Tos' }, health: { value: 90, max: 100 }, alerts: [] };
+  // Asked every 400 ms, last heard at 1000: after how long is it lost?
+  const after = more => { const w = createAlerts(); for (let t = 1000; t <= 12_000; t += 400) { w.note([{ ...row }], t, { t4: 1000 }, more); if (w.list().length) return t - 1000; } return null; };
+  const busy = after({ gone: [], out: [] }); assert.ok(busy >= 8000 && busy < 8800, `busy: ${busy}`);
+  assert.ok(after({ gone: [], out: ['t4'] }) <= 2000); assert.ok(after({ gone: ['t4'], out: [] }) <= 1400); assert.ok(after({}) < 2800, 'an older broker');
+  assert.equal(after({ gone: [], out: ['t4'], coming: ['t4'] }), null, 'on its way back');
+});
 test('talk: which words are orders, and whom they are for', () => {
   for (const [said, kind] of [['Follow me!', 'follow'], ['please follow me', 'follow'], ['stop', 'stand_down'], ['As you were.', 'stand_down'], ['hold here', 'hold'], ['attack my target', 'attack'], ['heal me please', 'heal'], ['rest', 'rest'], ['Retreat!!', 'retreat'],
     ['do not follow me', null], ['he said follow me', null], ['give me all your money', null], ['', null], ['attack Mallory', null]]) assert.equal(heardOrder(said), kind, said);

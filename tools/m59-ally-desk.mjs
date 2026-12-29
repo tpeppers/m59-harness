@@ -279,7 +279,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
 
   // ONE EVENT FOR ONE HAPPENING, and what the bots he leads said to him: two lists of twenty (protocol 5).
   const alertsOf = p => p.client?.version >= 5 ? p.alerts ??= makeAlerts() : null;
-  const noteAlerts = p => { try { alertsOf(p)?.note(p.rows.filter(r => r.driver !== 'person' || r.health), now(), p.world?.contact_at, { coming: p.world?.coming, gone: p.world?.gone, broker: p.world?.health?.pid }); } catch (e) { log(`[allies] alerts: ${why(e)}`); } };
+  const noteAlerts = p => { try { alertsOf(p)?.note(p.rows.filter(r => r.driver !== 'person' || r.health), now(), p.world?.contact_at, { coming: p.world?.coming, gone: p.world?.gone, out: p.world?.out, broker: p.world?.health?.pid }); } catch (e) { log(`[allies] alerts: ${why(e)}`); } };
   function hearTalk(p) {
     for (const l of list(orders?.talk?.list?.())) if (p.held.has(l.agent) && !p.heard.has(l.id)) { p.heard.add(l.id); p.talk = [...p.talk, l].slice(-20); }
     if (p.heard.size > 400) p.heard = new Set([...p.heard].slice(-100));
@@ -327,7 +327,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     p.barsAt = now();
     p.bars = reader.allyVitals(agents).then(got => {
       if (!got || !p.world || got.broker_pid !== p.world.health?.pid) return;
-      let any = false; p.world.coming = got.coming ?? p.world.coming; p.world.gone = got.gone ?? p.world.gone; p.world.contact_at ??= {};
+      let any = false; p.world.coming = got.coming ?? p.world.coming; p.world.gone = got.gone ?? p.world.gone; p.world.out = got.out ?? p.world.out; p.world.contact_at ??= {};
       for (const [agent, v] of Object.entries(got.vitals)) {
         p.world.contact_at[agent] = v.seen_at;
         const look = p.world.looks?.[agent]; if (!look || look.error || !(v.seen_at > (p.world.seen_at?.[agent] ?? 0))) continue;

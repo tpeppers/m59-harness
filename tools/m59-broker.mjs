@@ -4148,6 +4148,7 @@ class KeeperProxy {
   async vitalsNow() {
     if (this._vitalsAt && Date.now() - this._vitalsAt < 250) return this._vitals;
     return this._vitalsInFlight ??= keeperGet(this.name, this._index, 'vitals').then(v => {
+      if (v && !v.error && v.agent === this.name) this._saysOut = !v.live;      // no answer is no word: it may only be busy
       if (v && !v.error && v.agent === this.name && v.live) { this._vitals = { health: v.health, mana: v.mana, vigor: v.vigor }; this._vitalsAt = Date.now(); }
       return this._vitals ?? null;
     }).finally(() => { this._vitalsInFlight = null; });
@@ -21931,6 +21932,9 @@ function keeperGone(agent) {
   return s instanceof KeeperProxy && s._processAlive() === false && Date.now() - (s._vitalsAt || 0) > 500 && !comingBack(agent);
 }
 
+/** Its keeper answers, and says that it is not in the game. */
+const keeperOut = agent => { const s = sessions.get(agent); return s instanceof KeeperProxy && s._saysOut === true && !comingBack(agent); };
+
 // How this broker knows a character's client: the names it wrote in its files have to match these.
 function clientIdentity(agent) {
   const c = rosterEntry(agent)?.credentials ?? {};
@@ -22362,6 +22366,7 @@ async function brokerRtsRead(url) {
     contact_at: Object.fromEntries(agents.map(agent => [agent, sessions.get(agent)?._vitalsAt || null])),
     coming: agents.filter(comingBack),
     gone: agents.filter(keeperGone),
+    out: agents.filter(keeperOut),
     paused_work: Object.fromEntries(agents.map(agent => [agent, commanderKeeper(agent)?._state?.autopilot_status?.paused?.name ?? null])),
     ...(url.searchParams.has('people') ? { people: personOrders.allyRows() } : {}),
     native_clients: nativeClients,
@@ -22484,7 +22489,7 @@ function serveHttp(port, dashboardPort = null, { handle = null } = {}) {
       if (!brokerRtsReadAuthorized(req)) return reply(brokerLoopbackRequest(req) ? 401 : 403, { error: 'authorized loopback read required', code: 'forbidden' });
       const names = new URL(req.url, 'http://127.0.0.1').searchParams.getAll('agent').map(cleanRtsReadAgent);
       if (!names.length || names.length > RTS_READ_MAX_AGENTS || names.some(n => !n)) return reply(400, { error: 'name the agents', code: 'bad-request' });
-      return reply(200, { broker_pid: process.pid, vitals: await quickVitals([...new Set(names)]), coming: names.filter(comingBack), gone: names.filter(keeperGone) });
+      return reply(200, { broker_pid: process.pid, vitals: await quickVitals([...new Set(names)]), coming: names.filter(comingBack), gone: names.filter(keeperGone), out: names.filter(keeperOut) });
     }
     if (req.method === 'GET' &&
         (req.url === '/rts/v1/read' || req.url.startsWith('/rts/v1/read?'))) {
