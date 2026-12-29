@@ -2239,7 +2239,7 @@ const server = createServer(async (req, res) => {
             if (String(args.server_host).toLowerCase() !== String(credHost).toLowerCase() ||
                 Number(args.server_port) !== Number(credPort))
               throw new Error('tactical status server mismatch');
-            json(tacticalJobStatus(session.job, args));
+            json(tacticalJobStatus(session.job, args, Date.now(), session));
             return;
           }
           case 'rts_move_intent': {

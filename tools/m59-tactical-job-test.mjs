@@ -189,6 +189,14 @@ for (const why of ['lease', 'health', 'stand down']) {
   for (const [origin, words] of [[keeperOrigin('play_dead'), /owner is inert:walking to cover/], [keeperOrigin('town_trip'), null], [{ source: 'operator', name: 'rts_controller' }, null]]) {
     const status = tacticalJobStatus({ tacticalId: 'i', controlToken: 'c', leaseToken: 'l', startedAt: 1, kind: 'travel', done: true, cancelled: true, cancelledBy: { by: origin, by_label: 'x', at: 1 } }, { order_id: 'i', control_token: 'c', lease_token: 'l', started_at: 1 });
     if (words) assert.match(status.reason, words); else assert.doesNotMatch(String(status.reason), /inert/); }
+  { // What it says of itself: tired only when nothing else is wrong. The words change, not what happens.
+    const { onlyTired } = await import('./m59-tactical-job.mjs');
+    const s = (hp, vigor, ailments = [], damagedAt = 0) => ({ damagedAt, client: { vitals: () => ({ health: { value: hp, max: 200 }, vigor: { value: vigor } }), ailments: () => ailments } });
+    assert.equal(onlyTired(s(200, 78)), ', only tired');
+    for (const other of [s(191, 78), s(200, 80), s(200, 78, ['poison']), s(200, 78, [], Date.now() - 1000), {}, null]) assert.equal(onlyTired(other), '');
+    const status = tacticalJobStatus({ tacticalId: 'i', controlToken: 'c', leaseToken: 'l', startedAt: 1, kind: 'travel', done: true, cancelled: true, cancelledBy: { by: keeperOrigin('play_dead'), by_label: 'x', at: 1 } }, { order_id: 'i', control_token: 'c', lease_token: 'l', started_at: 1 }, Date.now(), s(200, 78));
+    assert.equal(status.state, 'failed'); assert.match(status.reason, /owner is inert:walking to cover, only tired$/);
+  }
   // On its way to a wall.
   const wall = world();
   await withMoveOrder(wall.s, { kind: 'shelter', to: 'r3c4', origin: keeperOrigin('shelter') }, async () => {

@@ -470,6 +470,7 @@ test('follow: where the straight way is blocked he takes the way the leader went
 test('what the harness says is put into a sentence, and Meridian\'s own words are kept', () => {
   for (const [raw, said] of [['tactical: object_blocked', 'something is standing in the way'], ['movement_deviation', 'the ground there turns them back'],
     ['RTS context-intent lost work; owner is inert:travelling to 27', 'seeing to their own safety first'], ['RTS move-intent lost work; owner is combat:7', 'seeing to their own safety first'], ['RTS move-intent lost work; owner is keeper', 'you no longer command them'], ['tactical: health is unknown or at/below 35%; returning control', 'too badly hurt to go on'],
+    ['ended by keeper:play_dead; owner is inert:walking to cover, only tired', 'resting, too tired to go on'],
     ['commander lease lost movement for t1; owner is script:x', 'you no longer command them'], ['some_new_code', 'it could not be done'], ['TypeError: x is not a function', 'it could not be done'],
     ['', 'it could not be done'], ['You are too tired to cast blink!', 'You are too tired to cast blink!'], ['the mace is too heavy', 'the mace is too heavy']]) assert.equal(plain(raw), said, raw);
   assert.match(castRefusal("Hey!  You almost hit Kermit!  Good thing your safety was on!"), /^their safety stopped it: Hey! You almost/);

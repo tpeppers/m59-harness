@@ -25,6 +25,7 @@ const SAID = [
   [/its keeper (?:was restarted|has stopped)/i, 'they are restarting; call them again in a moment'],
   [/no longer owned by this commander/i, 'you no longer command them'],
   // The lease holds; the keeper has the body for a while. Not the same as having lost them.
+  [/owner is inert:.*, only tired$/i, 'resting, too tired to go on'],
   [/owner is (?:inert:(?:travelling|walking to cover)|combat)\b/i, 'seeing to their own safety first'],
   [/owner is inert\b/i, 'they are busy with something else'],
   [/lease (?:expired|was released|is over)|unknown commander lease|has no commander owner|lost (?:work|movement|economy|social)\b|no longer lead/i, 'you no longer command them'],

@@ -79,7 +79,7 @@ export function checkTacticalBinding(session, args) {
   return c;
 }
 
-export function tacticalJobStatus(job, args, now = Date.now()) {
+export function tacticalJobStatus(job, args, now = Date.now(), session = null) {
   requireThat(job && job.tacticalId === args.order_id && job.controlToken === args.control_token &&
     job.leaseToken === args.lease_token && job.startedAt === args.started_at,
     'the exact accepted job is no longer available');
@@ -87,7 +87,7 @@ export function tacticalJobStatus(job, args, now = Date.now()) {
   // A travel job its own guard stopped was cancelled by the mechanism, not by a person: it failed, and says why.
   // The keeper took the body to keep it alive (to a wall, to rest): nothing failed, and the order may go on afterwards.
   const saved = job.done && keepsAlive(job.cancelledBy?.by);
-  const reason = saved ? `ended by ${job.cancelledBy.by_label ?? 'the keeper'}; owner is inert:walking to cover` : job.stopReason ?? (job.done && report.failed ? report.failed : null);
+  const reason = saved ? `ended by ${job.cancelledBy.by_label ?? 'the keeper'}; owner is inert:walking to cover${onlyTired(session, now)}` : job.stopReason ?? (job.done && report.failed ? report.failed : null);
   return { order_id: job.tacticalId, observed_at: now,
     state: !job.done ? 'running' : job.stopReason || saved ? 'failed' : report.cancelled ? 'cancelled' : report.failed ? 'failed' : 'completed',
     ...(reason ? { reason: String(reason).slice(0, 240) } : {}) };
@@ -109,8 +109,15 @@ export const TRAVEL_DEADLINE_MS = 45 * 60_000;
 const RETARGET_WAIT_MS = 1_500;
 /** The keeper is walking the body to cover. That is over in seconds; until then an order does not pull it the other way. */
 const walksToCover = session => { const o = liveMoveOrder(session); return o?.kind === 'shelter' && o.origin?.source === 'keeper'; };
+/** Why it seeks a wall, for the words only: in full health, not ailing, not hit just now and under the 80 vigor that rest gives back, it is tired and in no danger. */
+export function onlyTired(session, now = Date.now()) {
+  try {
+    const c = session?.client, v = c?.vitals?.(), h = v?.health, vigor = v?.vigor?.value, max = h?.max ?? h?.scale_max;
+    return Number.isFinite(vigor) && vigor < 80 && max > 0 && h.value >= max && !(c.ailments?.() ?? []).length && now - (session.damagedAt || 0) > 6_000 ? ', only tired' : '';
+  } catch { return ''; }
+}
 export function requireNotToCover(session, what) {
-  if (walksToCover(session)) throw new Error(`RTS ${what} waits; owner is inert:walking to cover`);
+  if (walksToCover(session)) throw new Error(`RTS ${what} waits; owner is inert:walking to cover${onlyTired(session)}`);
 }
 /**
  * END AN ORDER'S WALK, AND ONLY THAT. `cancelMovement` stops whatever moves the body and makes the keeper choose
