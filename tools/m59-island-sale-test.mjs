@@ -34,6 +34,8 @@ process.env.M59_GUILD_PLAN = join(scratch, 'no-guild-plan.json');      // the ri
 process.env.M59_STORAGE_DIR = join(scratch, 'storage');
 process.env.M59_INVENTORY_INTENT_DIR = join(scratch, 'intent');
 process.env.M59_REAGENT_RESERVE_FILE = join(scratch, 'reagent-reserve.json');
+// The rig sells island reagents on purpose: a checkout's own never-sell list (m59-never-sell.mjs) must not decide this test.
+process.env.M59_NEVER_SELL_FILE = join(scratch, 'no-never-sell.json');
 
 let pass = 0, fail = 0;
 const ok = (label, cond, detail = '') => {

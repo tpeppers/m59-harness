@@ -877,6 +877,68 @@ a storage door that answers the recorded password (the one live walk, 2026-12-12
 `hall_withdraw {agent, wants: []}` by a member standing in 704 does both: the passage, then a
 read-and-record of every chest.
 
+### Never sold: the depot reagents (`substrate/never-sell.json`, `m59-never-sell.mjs`)
+
+Operator, 2026-12-29: "make sure you mark things as not to be sold". `substrate/never-sell.json`
+(gitignored; shape `substrate/never-sell.example.json`, `node tools/m59-never-sell.mjs --example`)
+names items NO character ever offers to a merchant or drops to make room — farmer, carrier or
+driller, over every loadout ceiling and over the island ten-cast cap (`m59-island-sale.mjs`). Names
+match WHOLE through `itemNameKey`: `vial of solagh` holds "vials of solagh", not every vial. Prod
+lists the ten Goal B island reagents (`yrxl sap`, `shaman blood`, `vial of solagh`, `firesand`, ...).
+
+Where it bites, and only there:
+
+| path | how |
+|---|---|
+| every merchant sale (town sell, island sale, `sellAll`, a hand-typed `sell`) | `saleBlocked` in `m59-inventory-intent.mjs` refuses by live name, inside `sellOne` |
+| the sale plan: `sale_plan`, the keeper's sell trigger, `make_space`, the eject pile | `inventorySalePlan` (`m59-skills.mjs`) blocks the row with the never-sell reason, after the loadout ceiling |
+| loot swaps (overfarm `planPickup`), chalice room-making, the retreat's make-room | `dropProtectedNames()` (autopilot `inventory.mjs`) = protected names + the list; never-sold names lose their carry floors there, so no overage is offered |
+| a reserve drop (`reserveDropRules`) | refused with the never-sell reason |
+
+**It is deliberately NOT in `protectedItemNames()`.** That list doubles as the co-op deposit filter
+and the giveable larder, and an item in it is undepositable — the 2026-09-17 deadlock (unsellable and
+undepositable at once). So `trade`, `supply`, `give` and `hall_withdraw` deposits between our own
+characters still move these items; only merchants and the floor are closed. Carry weight is still
+real: a pack full of never-sold stock holds its sell trip ("full of what it keeps") — which is the
+moment the depot haul below takes it away.
+
+**Keep the list to what is farmed for the depot.** A mainland gem on it would clog every CV skeleton
+farmer's pack with emeralds it can no longer sell. `node tools/m59-never-sell-test.mjs` pins every path.
+
+### The depot farm: farm, haul, count (`island-depot-*`, `depot-haul`, `m59-depot-farm.mjs`, `m59-depot.mjs`)
+
+Goal B (every island-reagent spell to 99 for every plan) by FARMING, not buying. Three pieces:
+
+1. **The farm** — strategies in `substrate/farm-strategies.example/`: `island-depot-shamans` (2133,
+   shamans first: blood 40%, sap 13%, moss, fern, claws, seraphym), `island-depot-avars` (2115: fern
+   30%, claws 15%, uncut 8%), `island-depot-dragonflies` (2125: eyes 30%, moss 20%, fern 15%). Their
+   `lootOnly` is `_island-depot-loot.mjs` — the ten reagents, coin and food; keep its reagent half
+   equal to `never-sell.json` (`m59-depot-test` pins the example). Copy into
+   `substrate/farm-strategies/` and `autopilot action=start agent=<a> mode=farm farm_strategy=island-depot-shamans`.
+2. **The haul** — `depot-haul agents=<a> [keep=item:n] [hall=704] [fallback=713|-1]` (FleetScript):
+   reads the pack, walks to the depot, puts in every listed item less `keep`, walks back. The road is
+   whatever `walk()` gives. When the depot walk fails while the body is still ON the island (no
+   crossing in the router yet), it deposits in the island's hall instead — `islandHall()`:
+   a Ko'catan hall in `storage/guild-halls.json`, else one with chest readings, else 713 — and says
+   so. `node tools/m59-depot-farm.mjs --fleet prod --agents <a,b> --watch` is the trigger: a farmer
+   whose pack is ≥ 80% (under the keeper's 90% sale) and holds ≥ 50 hauled units gets one haul through
+   the REPL, one at a time, fullest first; never a piloted or dead body; 20 min between hauls, 60 after
+   one that moved nothing. `--once --dry` says who is due and why not the rest. Stop: `substrate/depot-farm.stop`.
+   Launch `--watch` detached (`~/m59-supervisors` `launchDetached`).
+3. **The count** — `node tools/m59-depot.mjs --fleet prod [--days 14] [--json]`: each depot chest's
+   last reading (bulk against 24,000), every plan target in `guild-plans/<hall>.json` and how much is
+   met, what sits in the chests with no target, and deposits per day per character from
+   `substrate/depot-ledger.ndjson` (every haul appends its receipts: `deposit` with amounts read off
+   the pack, `route` when the depot walk failed, `no_deposit`).
+
+**The depot is a flow, not a store.** A chest holds 24,000 bulk (`chest.kod` `viBulk_hold_max`), 704
+builds three: 72,000. Goal B's island reagents at the mid estimate are about 1.6 million bulk (sap
+alone, 44,100 × 5, is nine chests). The plan targets are the goal; the chests fill long before them,
+and drillers must draw as farmers put in. The ledger prints the ratio.
+
+The door: haulers must be members (rank ≥ SIR) of the depot owner's guild or a guild THE OWNER lists
+as an ally. A body the door refuses unwinds home with a `no_deposit` receipt.
+
 ## Per-creature loot: `loot_only`
 
 `loot_only: {"spider": ["purple mushroom"]}` — after killing a listed creature the keeper takes

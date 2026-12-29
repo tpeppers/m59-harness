@@ -198,7 +198,7 @@ export class RetreatPart {
       .filter(o => {
         const name = c.rsc.get(o.nameRsc) || '';
         if (worn.has(o.id) || this.wontDrop?.has(o.id) ||
-            skills.itemIsProtected(name, this.protectedItemNames())) return false;
+            skills.itemIsProtected(name, this.dropProtectedNames?.() ?? this.protectedItemNames())) return false;
         if (overrideSell?.(name)) return true;
         // FOOD IS THE LOWEST PRIORITY TO KEEP, ABOVE A RESERVE — and it used to be exempt
         // outright, which is how the fleet came to shed its reagents in order to protect

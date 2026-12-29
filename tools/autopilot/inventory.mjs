@@ -8,8 +8,8 @@
 // (tools/autopilot/source.mjs) rebuilds the original single-file text for source-shape tests;
 // the `@part` markers are what it splices on.
 //
-// 18 methods: carryFloors, protectedItemNames, inheritedProtectedNames, dutyBoundNames, stockpileKeptNames,
-//   chestSourcedNames, saleProtectedNames, islandSaleRelease, saleLoadout, guildWantedNames, notOursToEat,
+// 20 methods: carryFloors, protectedItemNames, neverSoldNames, dropProtectedNames, inheritedProtectedNames,
+//   dutyBoundNames, stockpileKeptNames, chestSourcedNames, saleProtectedNames, islandSaleRelease, saleLoadout, guildWantedNames, notOursToEat,
 //   reagentFoodNames, neverEatNames, optionalMealExclude, optionalLarder, larder, giveableLarder, uneatableReserve
 import { CHALICE } from '../m59-chalice.mjs';
 import { restrictPlan } from '../m59-curse-cycle.mjs';
@@ -24,6 +24,7 @@ import { stockpileKeepTest } from '../m59-stockpile.mjs';
 import { StorageCache } from '../m59-storage.mjs';
 import { onIsland } from '../m59-autopilot.mjs';
 import { dispositionNames } from '../m59-loot-policy-runtime.mjs';
+import { neverSoldNames } from '../m59-never-sell.mjs';
 
 // One list, two readers (inheritedProtectedNames, dutyBoundNames).
 const dutyBound = ap => [
@@ -75,6 +76,21 @@ export class InventoryPart {
       ...(Array.isArray(this.policy.protectedItems) ? this.policy.protectedItems : []),
       ...this.inheritedProtectedNames(),
     ].map(String).filter(Boolean))];
+  }
+
+  // THE DEPOT'S REAGENTS (m59-never-sell.mjs, substrate/never-sell.json): never sold and never dropped, by anyone.
+  // Deliberately NOT part of protectedItemNames -- that is also the co-op's deposit filter and the giveable larder, and a
+  // reagent there can be neither sold nor deposited (the 2026-09-17 deadlock). The sale side is enforced inside
+  // inventorySalePlan and saleBlocked; the drop side reads dropProtectedNames() below.
+  neverSoldNames() {
+    try { return neverSoldNames(); } catch { return []; }
+  }
+
+  // WHAT A DROP TO MAKE ROOM MAY NEVER TAKE: the protect list plus the depot's reagents. The overfarm loot swap, makeRoom,
+  // the chalice's room planner and the unarmed remedy read this, so a full pack of sap goes to the depot (depot-haul),
+  // never onto the floor for a better drop.
+  dropProtectedNames() {
+    return [...new Set([...this.protectedItemNames(), ...this.neverSoldNames()])];
   }
 
   // Everything protectedItemNames holds back EXCEPT this character's own two keep lists.

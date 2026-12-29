@@ -827,6 +827,14 @@ cast of dispel illusion reagents for the caster from the guild chests or the Bar
 pack lacks them, waits for the hold, casts, and takes the chalice inside cave2's 30-second window.
 The kod it rests on is in its header; `m59-icky-chalice-test.mjs` pins it.
 
+### The island depot farms: the strategy loots, a trigger hauls
+
+`island-depot-shamans` / `-avars` / `-dragonflies` (examples) farm Goal B's island reagents for the
+depot hall. The strategy only loots (`lootOnly` from `_island-depot-loot.mjs`); the reagents are on
+`substrate/never-sell.json`, so the keeper's own sale never takes them, and `tools/m59-depot-farm.mjs`
+runs the `depot-haul` FleetScript when a pack is full of them. The whole loop, the fallback hall and
+the ledger: [economy, the depot farm](m59-economy.md#the-depot-farm-farm-haul-count-island-depot--depot-haul-m59-depot-farmmjs-m59-depotmjs).
+
 ## What the body needs, the kill-rate floor, and the escalation
 
 Operator, 2026-10-26, of a troll crew that ground Ukgoth for six hours with weapons that could not hurt a troll: that

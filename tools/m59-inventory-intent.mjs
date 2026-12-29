@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync,renameSync,mkdirSync,rmSync,rmdirSync,existsS
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
+import {isNeverSold,NEVER_SELL_REASON} from './m59-never-sell.mjs';
 
 export const INTENT_DIR=()=>process.env.M59_INVENTORY_INTENT_DIR || fileURLToPath(new URL('../substrate/inventory-intent',import.meta.url));
 const need=(ok,message)=>{if(!ok)throw Error(message);};
@@ -116,6 +117,11 @@ export function intentForSession(s,item,{dir=INTENT_DIR()}={}) {
 }
 // Consulted again inside the paced accept callback, not just when planning.
 export function saleBlocked(s,item,{dir=INTENT_DIR(),now=Date.now(),dispositionAction='sell'}={}) {
+  // THE COUNTER'S LAST WORD ON A DEPOT REAGENT (m59-never-sell.mjs): sellOne asks this before the offer and again inside the
+  // paced accept, so no path -- a keeper's plan, an explicit `sell`, a script -- hands one to a merchant. By the LIVE name.
+  const named = s?.client?.inventory?.find(o => o.id === item.id);
+  const liveName = named ? (s?.client?.rsc?.get?.(named.nameRsc) || named.name || item.name) : item.name;
+  if(isNeverSold(liveName)) return NEVER_SELL_REASON;
   const live = s?.client?.inventory?.find(o => o.id === item.id);
   const disposition = s?.lootDisposition?.(live ?? item);
   if(disposition && disposition.action !== dispositionAction) return disposition.reason;

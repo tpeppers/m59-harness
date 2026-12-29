@@ -42,6 +42,7 @@ import { FLEET_KEEP, weighPack, isWeaponName, isKnownNonWeapon, itemNameKey, foo
 import { entryMatches, keepTest as keepTestFor, sellTest as sellTestFor, saleAllowance } from './m59-loadout.mjs';
 import * as buyers from './m59-buyers.mjs';
 import {readIntent,sessionIdentity,planInventory,saleBlocked} from './m59-inventory-intent.mjs';
+import { isNeverSold, NEVER_SELL_REASON } from './m59-never-sell.mjs';
 import { readFileSync } from 'node:fs';
 import { isTerminalMovementReason } from './m59-movement.mjs';
 import { chaseCapable, chasePiece, walkPlan } from './m59-chase.mjs';
@@ -4313,6 +4314,10 @@ export function inventorySalePlan(s, {keep=[],protect=[],loadout=null,maxWeapons
     if(disposition?.action==='sell' && keepTestFor(loadout,pack)?.(x.name))blocked='loadout keep rule';
     if(!normal.sell&&!equipment.sell.has(x.id)&&!blocked&&disposition?.action!=='sell')blocked=normal.why;
     if(!saleAmount&&!blocked)blocked='working stock reserved by the loadout';
+    // THE DEPOT'S REAGENTS ARE NEVER OFFERED (m59-never-sell.mjs), and this comes LAST on purpose: after every loadout
+    // ceiling, the island ten-cast cap (saleLoadout), an explicit sell disposition and an operator's sell click. A fleet
+    // fact, not one character's opinion; make_space and the sale pile read this same row, so nothing on it is dropped.
+    if(isNeverSold(x.name))blocked=NEVER_SELL_REASON;
     if(recommended&&!blocked)remaining.find(i=>i.id===x.id).amount-=saleAmount;
     const slot=armourKind(x.name)?.slot;
     const role=weaponScore(x.name)>0?'weapon':slot==='armour'?'armor':

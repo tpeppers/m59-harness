@@ -1,0 +1,15 @@
+{
+  "_what": "The SHAPE of substrate/never-sell.json, which is gitignored (tools/m59-never-sell.mjs). Every name here is never offered to a merchant and never dropped to make room, by any character, over every loadout ceiling and the island ten-cast cap. Trade, supply and hall deposits between our own characters still move them. Absent: nothing is held back by it.",
+  "items": [
+    "yrxl sap",
+    "kriipa claw",
+    "polished seraphym",
+    "shaman blood",
+    "vial of solagh",
+    "uncut seraphym",
+    "web moss",
+    "firesand",
+    "rainbow fern",
+    "dragonfly eye"
+  ]
+}

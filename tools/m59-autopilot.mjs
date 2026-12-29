@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { isNeverSold } from './m59-never-sell.mjs';
 import {stationaryTradeActive} from './m59-stationary-trade.mjs';
 import {configureCooperativeLogoff,requestCooperativeLogoff,abortPreparingCooperativeLogoff,cooperativeAssist,publishCooperativePresence,cooperativeReturnRefuge} from './m59-cooperative-logoff.mjs';
 import {withBodyStage,bodyAuthority} from './m59-body-command.mjs';
@@ -3648,8 +3649,11 @@ export class Autopilot {
     // On the island the East Tower guard is a loot cap (m59-game setGateCap): no second armour, helmet, gauntlet or shield --
     // except in the trading post's rooms, whose town is Wulfgang and whose farmers never walk past the guard (gateCapApplies).
     s.setGateCap?.(gateCapApplies(s.world?.room?.num) ? this.gateLootCap() : null);
-    s.setOverfarmPolicy?.(this.policy.overfarm ?? null, this.protectedItemNames(),
-                          this.carryFloors(), () => this.overfarmKeepIds());
+    // (dropProtectedNames: the same list plus the depot's never-sold reagents, m59-never-sell.mjs -- never swapped out.)
+    // A never-sold name keeps NO floor here: a floor would make its overage swappable (planPickup spareOf).
+    s.setOverfarmPolicy?.(this.policy.overfarm ?? null, this.dropProtectedNames?.() ?? this.protectedItemNames(),
+                          Object.fromEntries(Object.entries(this.carryFloors()).filter(([k]) => !isNeverSold(k))),
+                          () => this.overfarmKeepIds());
     s.setCursedPickup?.(this.policy.pickupCursed ?? []);
     await this.applyCurseCycle();
     this.applyUnrevealedWeaponLoot();

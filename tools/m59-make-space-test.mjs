@@ -14,6 +14,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'm59-make-space-test-'));
 process.env.M59_FLEET = 'make-space-offline-test';
 process.env.M59_LEDGER_DIR = join(scratch, 'ledger');
 process.env.M59_INVENTORY_INTENT_DIR = join(scratch, 'intent');
+process.env.M59_NEVER_SELL_FILE = join(scratch, 'no-never-sell.json');   // the checkout's own list must not decide this test
 
 const { Session } = await import('./m59-game.mjs');
 const { Autopilot } = await import('./m59-autopilot.mjs');
