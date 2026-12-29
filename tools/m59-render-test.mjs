@@ -264,6 +264,18 @@ is(composed.exits.length, 0, 'the exits array is empty rather than absent, so no
 // produce the value which would show the problem must say so, not answer 0.
 is(composed.exits_unknown, true,
   'the projection FLAGS that it has no World to ask, so no reader can turn empty into a count');
+{
+  // Measured rows arrive with the room view and belong to its room.
+  const rows = [{ kind: 'go', to: 200, to_name: 'Somewhere', stand_on: { col: 4, row: 5 }, reachable: false,
+                  how: 'walk_to EXACTLY {"col":4,"row":5} (r5c4), then act go' }];
+  const known = keeperView(STATE, { ...FAMILIARS, exits: rows }, mapFor);
+  is(known.exits, rows, 'the keeper\'s own exit rows go through whole');
+  is('exits_unknown' in known, false, 'and are no longer called unknown');
+  is(keeperView(STATE, { ...FAMILIARS, exits: [] }, mapFor).exits_unknown, undefined, 'none, once measured, is an answer');
+  is(keeperView(STATE, { ...FAMILIARS, exits: null }, mapFor).exits_unknown, true, 'null is not');
+  const left = keeperView({ ...STATE, room: { name: 'Elsewhere', num: 53 } }, { ...FAMILIARS, exits: rows }, mapFor);
+  is([left.exits, left.exits_unknown], [[], true], 'the doors of a room that was left are not shown in the next');
+}
 is(/m59-exits\.mjs/.test(composed.exits_note ?? ''), true,
   'and the note names an instrument that CAN answer, rather than only apologising');
 

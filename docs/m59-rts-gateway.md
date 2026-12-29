@@ -173,6 +173,14 @@ The native stream is UTF-8, tab-separated, percent-escaped, and ends with
 valid only for the snapshot that contains them. A client must replace its entire
 object-id generation whenever it accepts a new snapshot.
 
+`EXIT` rows of a keeper-run character are its live World's own (`m59-exit-rows.mjs`), so an
+`exit` order may name one exactly. The first look at a character in a room begins the
+measurement, in slices of a few milliseconds beside the keeper's work; until it is done the
+broker's look says `exits_unknown: true` and there is no `EXIT` row. The rows then stay as they
+are while the character walks about, and `steps_away` is given only on the square they were
+measured from. A changed door, portal or illusion wall, or ground the rows are not true for
+(below a drop), makes them unknown again.
+
 Native v2 appends cached, server-observed equipment telemetry to each `AGENT`:
 whether the use-list is known, its freshness, and equipped item names. The
 gateway asks the broker with `refresh:false`, caches each answer for five

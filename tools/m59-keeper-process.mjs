@@ -74,6 +74,7 @@ import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
 import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
 import { ErrandWatch } from './m59-errand-end.mjs';
+import { ExitRows } from './m59-exit-rows.mjs';
 import { startTacticalJob, endOwnWalk, giveWayToKeeper, requireNotToCover, tacticalJobStatus, walkCourse, walkOnTo } from './m59-tactical-job.mjs';
 import { listenAfterCast } from './m59-plain-words.mjs';
 import { audioView } from './m59-audio-observations.mjs';
@@ -456,6 +457,9 @@ const session = new Session(agent, {
   communicationStateFile: fleetPath,
   neverAttackOrdered: () => policy.neverAttack === true,
 });
+// The exits an RTS client draws and names in its order: see m59-exit-rows.mjs.
+const exitRows = new ExitRows(() => session.live ? session.world : null);
+session.publishedExits = () => exitRows.current()?.rows ?? null;
 const attachmentView = () => keeperAttachment ? { agent,
   client_pid: keeperAttachment.client_pid, attach_port: keeperAttachment.port,
   gate_control: keeperAttachment.gate_control, player: session.client?.selfId ?? keeperAttachment.player,
@@ -4499,6 +4503,10 @@ const server = createServer(async (req, res) => {
         // keeperView reconciles it with the independently cached /state tuple
         // before publishing bound provenance.
         room_wire: roomWire,
+        // This room's exits as the live World measured them; null until it has. Reading this is what
+        // begins it, a few milliseconds at a time, so a keeper nobody looks at does none of it.
+        exits: exitRows.read(),
+        exits_cost: exitRows.cost,
         // The decider's current target, for the 3D viewer.
         target: (() => {
           const tid = session._tickDecide?.state?.()?.targetId ?? null;
