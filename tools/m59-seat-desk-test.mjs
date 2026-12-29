@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrokerReader } from './m59-rts-gateway.mjs';
+import { gatherEntries } from './m59-plan-desk.mjs';
 import { createSeatProvider, waitingClient } from './plans/seat.mjs';
 
 const box = mkdtempSync(join(tmpdir(), 'm59-seat-desk-')), TICKET = 'a1'.repeat(16), kids = []; after(() => { for (const k of kids) k.kill(); rmSync(box, { recursive: true, force: true, maxRetries: 5 }); });
@@ -28,7 +29,7 @@ const stages = []; after(() => { for (const s of stages) s.state = { state: 'end
 function stage() {
   let t = Date.now(); const s = { on: true, lent: [], held: null, returned: [], state: { state: 'in' }, windows: [], calls: [], granted: true, pilot: 77 }, desk = {}, client = { pid: 77, agent: 't1', character: 'Test Rowan', version: 5, vitals: { health: { value: 30, max: 30 } }, place: { resource: 700, security: 1, col: 4, row: 5 } };
   stages.push(s); const seats = { on: async () => s.on, lend: async b => { s.lent.push(b); if (s.busy) throw Error('somebody is playing them'); return { seat_id: 's1', character: 'Test Sable', name: 't2', ticket: TICKET, host: '127.0.0.1', port: 1 }; }, state: async () => s.state, giveBack: async id => { s.returned.push(id); s.state = { state: 'ended', code: 'left', why: 'you gave them back' }; } };
-  const openClient = async () => { const w = { over: false, given: null, ended: false, give: async t => { w.given = t; }, end: () => { w.ended = true; } }; s.windows.push(w); return w; };
+  const openClient = async o => { const w = { env: o.env, over: false, given: null, ended: false, give: async t => { w.given = t; }, end: () => { w.ended = true; } }; s.windows.push(w); return w; };
   // The real reader of the gateway, over a pretend broker's HTTP.
   const GAME = { host: '127.0.0.1', port: 5 }, health = { pid: 9, fleet: 'lab', game_server: GAME, sessions: ['t1', 't2'], session_game_servers: { t1: GAME, t2: GAME } };
   const fetchImpl = async (url, init) => {
@@ -36,7 +37,7 @@ function stage() {
     if (u.pathname === '/rts/v1/read') return json({ schema: 'm59-broker-rts-read/v1', read_only: true, observed_at: new Date(t).toISOString(), sequence: `${t}-9`, health, agents: ['t2'], equipment: {}, spells: {}, inventory: {}, commerce: {}, commander: { enabled: true }, control: { t2: {} },
       looks: { t2: { character: 'Test Sable', room: { num: 200 }, you: { object_id: 2, col: 1, row: 1 }, vitals: {}, objects: [] } }, fleet: { fleet: [{ agent: 't2', character: 'Test Sable', autopilot: { running: true } }] } });
     const { name, arguments: a } = JSON.parse(init.body).params; s.calls.push([name, a.action]);
-    return json({ result: { content: [{ type: 'text', text: JSON.stringify(name === 'pilot' ? { piloted: [{ agent: 't1', pid: s.pilot, alive: true }] } : { lease_token: 'm59l_fixture_token_0001', agents: [{ agent: 't2', character: 'Test Sable', granted: s.granted, blocked_reason: s.granted ? null : 'they are saving their life' }] }) }] } });
+    return json({ result: { content: [{ type: 'text', text: JSON.stringify(name === 'pilot' ? { piloted: [{ agent: 't1', pid: s.pilot, alive: true }] } : { lease_token: 'm59l_fixture_token_0001', agents: [{ agent: 't2', character: 'Test Sable', granted: s.granted, blocked_reason: s.granted ? null : s.why ?? 'they are saving their life' }] }) }] } });
   };
   const makeReader = o => new BrokerReader({ ...o, fetchImpl });
   const provider = createSeatProvider({ seats, held: async () => s.held, openClient, makeReader, now: () => t, loadMap: () => map }), ctx = { fleet: 'lab', dir: box, desk, client, agents: [{ agent: 't1', character: 'Test Rowan' }, { agent: 't2', character: 'Test Sable' }] };
@@ -45,13 +46,23 @@ function stage() {
 }
 test('no rows while the door is off; one while it is on', async () => { const x = stage(); x.s.on = false; assert.deepEqual(await x.see(), []); x.s.on = true; const rows = await x.see(); assert.deepEqual(rows.map(r => r.id), ['seat.take']); assert.deepEqual(rows[0].args[0].options.map(o => o.value), ['t2']); });
 test('in, and back by the row; the window closes and the lease went to the door only', async () => {
-  const x = stage(); assert.equal((await x.go()).ok, true); assert.ok(x.seat(), x.said()); assert.equal(x.s.windows[0].given.ticket, TICKET); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_fixture_token_0001' }]); assert.ok(!x.said().includes(TICKET));
+  const x = stage(); assert.equal((await x.go()).ok, true); assert.ok(x.seat(), x.said()); assert.equal(x.s.windows[0].given.ticket, TICKET); assert.equal(x.s.windows[0].env.M59_SEAT, '1', 'the client knows it is a second body'); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_fixture_token_0001' }]); assert.ok(!x.said().includes(TICKET));
   assert.deepEqual((await x.see()).map(r => [r.id, !!r.disabled]), [['seat.take', true], ['seat.back', false]]); assert.equal((await x.provider.run('seat.back', {}, x.ctx)).ok, true); await until(() => !x.seat()); assert.deepEqual(x.s.returned, ['s1']); assert.equal(x.s.windows[0].ended, true);
 });
 test('a bot led already: the desk\'s lease is used, and never released from here', async () => {
   const x = stage(); x.s.held = Object.defineProperty({ broker_pid: 9 }, 'lease_token', { value: 'm59l_the_desks_own_token' }); await x.go(); assert.ok(x.seat(), x.said()); assert.deepEqual(x.s.lent, [{ agent: 't2', broker_pid: 9, lease_token: 'm59l_the_desks_own_token' }]); assert.equal(x.s.calls.some(c => c[0] === 'commander_lease'), false);
   const y = stage(); y.s.held = x.s.held; y.s.busy = true; await y.go(); assert.equal(y.seat(), null); assert.equal(y.s.calls.some(c => c[0] === 'commander_lease'), false, 'the desk still holds it');
   const z = stage(); z.s.busy = true; await z.go(); assert.deepEqual(z.s.calls.filter(c => c[0] === 'commander_lease').map(c => c[1]), ['acquire', 'release'], 'a lease of our own is given back');
+});
+test('asked again right after coming back: on its way, not lost; later the real reason, and another reason at any time', async () => {
+  const x = stage(), again = async why => { Object.assign(x.s, { granted: false, why }); await x.go(); return x.said().split(' | ').at(-1); };
+  await x.go(); await x.provider.run('seat.back', {}, x.ctx); await until(() => !x.seat());
+  assert.equal(await again('keeper is not answering'), 't2: coming back, a moment.'); assert.match(await again('this character is being led by Somebody; try again when they let go'), /led by Somebody/);
+  x.pass(13_000); assert.match(await again('keeper is not answering'), /lost contact/);
+});
+test('the group Allies stands above the scripts', async () => {
+  const x = stage(), row = (id, group) => ({ id, group, title: id }), scripts = { id: 'fs', entries: async () => [row('fs.a', 'FleetScript'), row('fs.b', 'Allies'), row('fs.c', 'FleetScript')] };
+  assert.deepEqual((await gatherEntries([scripts, x.provider], x.ctx)).entries.map(e => e.id), ['fs.b', 'seat.take', 'fs.a', 'fs.c']);
 });
 test('one\'s own body: only in a safe room, not just hurt', async () => {
   for (const resource of [701, 702, 703, 999]) { const x = stage(); x.client.place.resource = resource; const r = await x.go(); assert.equal(r.ok, false); assert.match(r.message, /inn first/); assert.equal(x.s.windows.length, 0); }

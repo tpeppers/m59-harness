@@ -151,6 +151,12 @@ const holders = new WeakMap();
 /** { broker_pid, lease_token } of a bot this player leads just now, else null. The desk keeps it alive as long as it lasts. */
 export async function heldLease(ctx, agent) { return await holders.get(ctx?.desk)?.(ctx, agent) ?? null; }
 
+// A bot whose seat just ended has its keeper again after about ten seconds. Until then it cannot be led, and nothing is wrong.
+const BACK_MS = 12_000, returned = new Map(), NOT_THERE = /lost contact|(?:is )?not in (?:the )?game|nothing is steering|(?:cannot be led|busy with something else)|cannot come now/i;
+export const seatEnded = (agent, at = Date.now()) => { returned.set(agent, at); };
+/** What to say of a refusal: the text itself, or that the bot is only on its way back. */
+export const whileComingBack = (agent, text, at = Date.now()) => at - (returned.get(agent) ?? -Infinity) < BACK_MS && NOT_THERE.test(text) ? 'coming back, a moment' : text;
+
 // ---------------------------------------------------------------- the desk's side
 export function createAllyDesk({ fleet, now = Date.now, log = console.error, fetchImpl = fetch, makeOrders = null, loadMap = null,
   makeAlerts = createAlerts,
@@ -204,7 +210,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
         const got = list(result?.agents)[0];
         if (!result?.lease_token || !got?.granted) refuse(got?.blocked_reason ?? 'cannot come now');
         p.held.set(agent, { token: result.lease_token, character, pid: state.health.pid, until: now() + LEASE_MS, beatAt: now() });
-      } catch (e) { refused.set(agent, sentence(why(e).replace(/^agent /, ''), 'cannot come now')); }
+      } catch (e) { refused.set(agent, whileComingBack(agent, sentence(why(e).replace(/^agent /, ''), 'cannot come now'), now())); }
     }));
     if (p.held.size) startTimer();
     return refused;

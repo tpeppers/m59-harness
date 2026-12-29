@@ -12,7 +12,7 @@ import { SAFE_LOGOFF_ROOMS } from '../m59-dormancy.mjs';
 import { movementMapFile } from '../m59-map-path.mjs';
 import { pilotRow } from '../m59-gate-friend.mjs';
 import { seatClient } from '../m59-seat-door.mjs';
-import { heldLease } from '../m59-ally-desk.mjs';
+import { heldLease, seatEnded, whileComingBack } from '../m59-ally-desk.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms)), QUIET_MS = 10_000, READY_MS = 30_000, WAITS = Buffer.from('M59STANDBY 1 ready ');
 // Where one's own body may stand alone: rooms without fighting. Not the Underworld, field1, Out of Grace or the god room.
@@ -77,18 +77,18 @@ export function createSeatProvider({ seats = null, openClient = waitingClient, h
     if (p.busy) return { ok: false, message: 'One moment, that is being done.' };
     const no = away(p); if (no) return { ok: false, message: `Not now: ${no}.` };
     if (!agent || agent === ctx.client.agent) return { ok: false, message: 'Name one bot.' };
-    p.busy = true; p.opening = open(p, ctx, agent).catch(e => tell(p, `${agent}: ${e.message}.`, false)).finally(() => { p.busy = false; });
+    p.busy = true; p.opening = open(p, ctx, agent).catch(e => tell(p, `${agent}: ${whileComingBack(agent, e.message, now())}.`, false)).finally(() => { p.busy = false; });
     return { ok: true, message: `${agent}: a second window opens in a few seconds.` };
   }
   // Behind the pass that asked: the client needs seconds to load, and the desk serves every window here.
   async function open(p, ctx, agent) {
     let window = null, led = null;
     try {
-      const seat = doorOf(ctx); window = await openClient({ env: { M59_CLIENT_CONTEXT_DIR: ctx.dir } });
+      const seat = doorOf(ctx); window = await openClient({ env: { M59_CLIENT_CONTEXT_DIR: ctx.dir, M59_SEAT: '1' } });
       const still = away(p); if (still) throw new Error(still);
       // A bot this person leads already comes with the desk's own lease, which stays the desk's if anything fails here.
       const has = await held(ctx, agent); led = has ? { broker_pid: has.broker_pid, lease_token: has.lease_token } : await lease(ctx, agent); const t = await seat.lend({ agent, broker_pid: led.broker_pid, lease_token: led.lease_token });
-      await window.give(t); p.seat = { id: t.seat_id, character: t.character, window, place: JSON.stringify([p.place.resource, p.place.col, p.place.row]), warned: false }; const seated = p.seat; watch(p, seated).catch(() => {});
+      await window.give(t); p.seat = { id: t.seat_id, agent, character: t.character, window, place: JSON.stringify([p.place.resource, p.place.col, p.place.row]), warned: false }; const seated = p.seat; watch(p, seated).catch(() => {});
       tell(p, `${t.character}: you are in. Your own character stays here; close that window to come back.`, true);
     } catch (e) { window?.end(); await led?.drop?.(); throw e; }
   }
@@ -98,7 +98,7 @@ export function createSeatProvider({ seats = null, openClient = waitingClient, h
       await sleep(1000);
       let v; try { v = await door.state(s.id); missed = 0; } catch (e) { if (e.code !== 'unknown' && ++missed < 10) continue; v = { state: 'ended', why: 'the harness closed the door', code: 'door-closed' }; }
       if (v.warn && !s.warned) { s.warned = true; tell(p, `${s.character}: five minutes left in this body.`, true); }
-      if (v.state === 'ended') { p.seat = null; s.window.end(); tell(p, `${s.character} goes on by itself: ${s.why ?? v.why ?? 'the seat has ended'}.`, s.why === undefined && v.code === 'left'); return; }
+      if (v.state === 'ended') { p.seat = null; seatEnded(s.agent, now()); s.window.end(); tell(p, `${s.character} goes on by itself: ${s.why ?? v.why ?? 'the seat has ended'}.`, s.why === undefined && v.code === 'left'); return; }
       if (s.back) continue;
       if (now() - p.hurtAt < QUIET_MS) back(p, s, 'your own character was hurt');
       else if (now() - p.seenAt > 20_000) back(p, s, 'your own window is gone');

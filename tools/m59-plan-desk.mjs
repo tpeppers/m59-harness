@@ -314,6 +314,8 @@ export async function gatherEntries(providers, ctx) {
       owner.set(e.id, p); entries.push(e);
     }
   }
+  // The person's own bots first: the scripts below them are a hundred rows.
+  const last = e => e.group !== 'Allies'; entries.sort((a, b) => last(a) - last(b));
   return { entries, owner };
 }
 
