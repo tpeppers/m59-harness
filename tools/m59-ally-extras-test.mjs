@@ -271,6 +271,12 @@ test('errand: buys, pays the rest in, comes back; too little money is said befor
   w.give(['a'], { kind: 'errand', what: 'bank', leader: 'Anna' }); assert.match((await w.end('a', 120)).join(), /done,paid in 100/); assert.ok(apart(w.bots.a, w.anna) <= 3);
   w.noWay = true; w.bots.a.purse = 900; w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 1 }); assert.match((await w.end('a', 120)).join(), /failed,.*not allowed to go there \(Shop\)/);
 });
+test('errand: a body that is still ending its walk at the counter is asked again, not given up', async () => {
+  const w = setup({ pack: { mace: 1 } }), call = w.orders.io.call; let busy = 3;
+  w.orders.io.call = async (tool, a) => { if (a.do === 'sell' && busy-- > 0) throw new Error('busy: tactical travel to room 7'); return call(tool, a); };
+  w.give(['a'], { kind: 'errand', what: 'sell' }); assert.deepEqual(await w.end('a', 120), ['done', 'sold 1 mace for 40']);
+  w.bots.a.pack.mace = 1; busy = 999; w.give(['a'], { kind: 'errand', what: 'sell' }); assert.equal((await w.end('a', 120))[0], 'failed');
+});
 test('errand: a square it cannot stand on again does not spoil the errand', async () => {
   const w = setup({ purse: 50 }); w.give(['a'], { kind: 'errand', what: 'bank' }); await w.run(3); w.wall = (c, r) => w.bots.a.room === 1 && c >= 9 && c <= 11 && r >= 9 && r <= 11;
   assert.deepEqual(await w.end('a', 200), ['done', 'paid in 50']); assert.equal(w.bots.a.room, 1);
