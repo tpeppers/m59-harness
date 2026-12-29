@@ -231,16 +231,21 @@ export const errandOrders = {
       // Nobody can say where a player is who is out of sight. He was last seen where they set out.
       if (!him && !run.wasBack && !this.roomOfName(world, o.leader)) {
         if (rec.tries >= STEP_TRIES && !rec.step) return end('could not get back');
-        if (!await this.tryRoom(b, rec, s, world, run.start.room)) return;
+        if (!await this.tryRoom(b, rec, s, world, run.start.room, this.io.roomName?.(run.start.room))) return;
         run.wasBack = true;
       }
       await this.do_follow(b, rec, s, world);
       if (b.current === rec && rec.state === 'doing') this.set(rec, 'doing', 'on the way back to you');
       return;
     }
-    if (rec.tries >= STEP_TRIES && !rec.step) return end('could not get back');
+    // In the room they set out from. The very square may be a doorway that sends them out again: one such round is enough.
+    if (s.room === run.start.room) run.wasBack = true;
+    const out = run.wasBack && s.room !== run.start.room;
+    if (out && rec.step?.what !== 'travel') run.wentOut ??= t;
+    if (rec.tries >= STEP_TRIES && !rec.step) return end(run.wasBack && !out ? null : 'could not get back');
+    if (run.wentOut && !out) { if (rec.step) await this.stopStep(b, rec); return end(null); }
     rec.goal = run.start;
-    if (!await this.tryRoom(b, rec, s, world, run.start.room)) return;
+    if (!await this.tryRoom(b, rec, s, world, run.start.room, this.io.roomName?.(run.start.room))) return;
     if (await this.toSquare(b, rec, s, run.start, 'on the way back', 1) !== false) end(null);
   },
 };

@@ -320,7 +320,7 @@ export class BrokerReader {
     else this.leases.set(key, { rows, until: this.now() + 30_000, owner: result?.owner ?? this.leases.get(key)?.owner ?? null, pid: result?.broker_pid ?? null });
   }
   /** Every bot led through this gateway, with the lease that leads it. Never shown to anybody. */
-  leads() { const t = this.now(), out = []; for (const [lease, l] of this.leases) if (l.until >= t) for (const r of l.rows) out.push({ agent: r.agent, character: r.character, lease, owner: l.owner, pid: l.pid }); return out; }
+  leads() { const t = this.now(), out = []; for (const [lease, l] of this.leases) if (l.until >= t) for (const r of l.rows) out.push({ agent: r.agent, character: r.character, lease, owner: l.owner, pid: l.pid, until: l.until }); return out; }
   /**
    * Does this lease lead this bot? True or false; null when nobody here knows, and the broker decides at the first step.
    * A lease never seen here is not the one that leads a bot whose lease was: it may not even replace that bot's order.
@@ -2104,7 +2104,7 @@ export function createGatewayServer({ reader, reconcileMs = 250, hub = null, sce
         if (!world) throw orderError(503, 'the ally roster needs the broker aggregate endpoint');
         const people = new Set(Object.keys(world.native_clients?.clients ?? {}));
         const rows = allyRoster(asked.length ? { ...world, people: (world.people ?? []).filter(p => asked.includes(p.agent)) } : world, allies, { people });
-        allies?.alerts.note(rows);
+        allies?.alerts.note(rows, Date.now(), world.contact_at);
         return sendJson(res, 200, { schema: ALLY_ORDERS_SCHEMA, broker_pid: world.health?.pid ?? null, observed_at: world.observed_at ?? null,
           // What /v1/commander/acquire wants back, so a client needs no second place to learn it.
           binding: { fleet: reader.expectedFleet, broker_pid: world.health?.pid ?? null,

@@ -15,7 +15,7 @@ import { unwrapSpeech } from './m59-inbox.mjs';
 const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 /** `Anna says, "follow me"` on the wire; the words alone here. */
 const wordsOf = text => { const u = unwrapSpeech(String(text ?? '')); return u.wrapped ? u.said : String(text ?? ''); };
-const KEEP = 20, LISTEN_MS = 1_000, ANSWER_AFTER_MS = 600, ANSWER_BY_MS = 2_000, HEARD_EVERY_MS = 5_000;
+const KEEP = 20, LISTEN_MS = 1_000, ANSWER_AFTER_MS = 600, ANSWER_BY_MS = 2_000, HEARD_EVERY_MS = 5_000, LEAD_UNSEEN_MS = 30_000;
 
 // Whole sentences only, with the small words people put round them. "do not follow me" is no order to follow.
 const TRIM = /^(?:please|ok(?:ay)?|hey|now)[\s,]+|[\s,]+(?:please|now|will you|would you|all of you|everybody|everyone|guys|all|again)$/i;
@@ -37,13 +37,13 @@ export function heardOrder(text) {
 }
 /** "Kermit, follow me" is for Kermit alone. A sentence that begins with nobody's name is for all who hear it. */
 export function addressed(text, names) {
-  const s = String(text ?? '').trim();
-  for (const name of [...names].filter(Boolean).sort((a, b) => b.length - a.length)) {
-    for (const call of new Set([name, name.split(/\s+/)[0]])) {
-      if (call.length < 3 || !s.toLowerCase().startsWith(call.toLowerCase())) continue;
-      const rest = s.slice(call.length);
-      if (/^[\s,:!.]+\S/.test(rest)) return { to: name, rest: rest.replace(/^[\s,:!.]+/, '') };
-    }
+  const s = String(text ?? '').trim(), all = [...new Set([...names].filter(Boolean))], first = n => n.split(/\s+/)[0];
+  // Whole names before first names; a first name that two of them have calls neither.
+  const calls = [...all.map(n => [n, n]), ...all.filter(n => all.filter(o => same(first(o), first(n))).length === 1).map(n => [first(n), n])];
+  for (const [call, name] of calls.sort((a, b) => b[0].length - a[0].length)) {
+    if (call.length < 3 || !s.toLowerCase().startsWith(call.toLowerCase())) continue;
+    const rest = s.slice(call.length);
+    if (/^[\s,:!.]+\S/.test(rest)) return { to: name, rest: rest.replace(/^[\s,:!.]+/, '') };
   }
   return { to: null, rest: s };
 }
@@ -60,12 +60,46 @@ export function createTalkLog({ keep = KEEP } = {}) {
 }
 
 export const spokenOrders = {
-  /** Every bot led through here: agent -> { lease, pid, owner }. The lease itself is checked again at every step. */
+  /**
+   * Every bot led through here: agent -> { lease, pid, owner, leader }. `b.lead` is the one record of it, and it ends here:
+   * when the gateway no longer holds that lease (given back, run out, replaced), or in checkLeads when the harness says so.
+   */
   leads() {
+    const held = new Map((this.io.leads?.() ?? []).map(l => [l.agent, l]));
+    for (const [agent, l] of held) {
+      const b = this.book(agent);
+      // The harness said this lease is over. Only a later heartbeat that was accepted says otherwise.
+      if (b.over?.lease === l.lease && !(l.until > b.over.until)) continue;
+      if (b.lead && b.lead.lease !== l.lease) this.endLead(b);
+      b.lead = { seen_at: this.now(), ...b.lead, ...l, leader: b.lead?.leader ?? null, here: true };
+    }
     const out = new Map();
-    for (const [agent, b] of this.agents) if (b.lead) out.set(agent, { ...b.lead });
-    for (const l of this.io.leads?.() ?? []) out.set(l.agent, { ...out.get(l.agent), ...l, leader: l.lease === out.get(l.agent)?.lease ? out.get(l.agent)?.leader : null });
+    for (const [agent, b] of this.agents) {
+      if (!b.lead) continue;
+      if (b.lead.here && held.get(agent)?.lease !== b.lead.lease || this.now() - b.lead.seen_at > LEAD_UNSEEN_MS && !b.lead.here) this.endLead(b);
+      else out.set(agent, { ...b.lead });
+    }
     return out;
+  },
+  /** Nobody leads this bot any more, or somebody else does: nothing it hears is an order, and it owes nobody an answer. */
+  endLead(b) {
+    const { agent, lease, until } = b.lead ?? {};
+    if (!lease) return;
+    b.lead = null; b.over = { lease, until: until ?? 0 };
+    if (b.stance?.lease === lease) b.stance = null;
+    this.ears.delete(agent); this.targets.delete(lease);
+    this.answers = this.answers.filter(x => x.agent !== agent);
+  },
+  /** What the harness says about each lead: active, on the same broker, and still the same lease. */
+  checkLeads(world) {
+    for (const [agent, lead] of this.leads()) {
+      const c = world.control?.[agent], b = this.agents.get(agent);
+      if (!c) continue;
+      const other = c.lease_state === 'active' && (c.lease_id && lead.lease_id && c.lease_id !== lead.lease_id || lead.owner && c.owner && c.owner !== lead.owner);
+      if (c.lease_state === 'active' && !other && (!world.health?.pid || !lead.pid || world.health.pid === lead.pid)) { b.lead.seen_at = this.now(); b.lead.lease_id ??= c.lease_id ?? null; continue; }
+      if (other && b.current?.lease === lead.lease) this.finish(b, 'lease-ended', 'somebody else leads them now');
+      this.endLead(b);
+    }
   },
   /** At most once a second. Asks for what each led bot heard since the last time, and acts on the leader's words. */
   async listen() {
@@ -81,7 +115,7 @@ export const spokenOrders = {
         const ear = this.ears.get(agent);
         // The first question only finds the place: what was said before the lead began is nobody's order.
         const got = await this.io.hears(agent, ear?.seq ?? null).catch(() => null);
-        if (!got || !Number.isFinite(got.seq)) return;
+        if (!got || !Number.isFinite(got.seq) || this.agents.get(agent)?.lead?.lease !== lead.lease) return;     // it ended meanwhile
         this.ears.set(agent, { ...ear, seq: got.seq, name: got.heard_by ?? lead.character ?? ear?.name ?? null });
         if (!ear || got.seq < ear.seq) return;            // a new keeper counts from the start again
         const who = lead.leader ?? leaderWord(lead.owner);

@@ -22287,6 +22287,8 @@ async function brokerRtsRead(url) {
     // For the ally roster: when each picture was taken, the script a commander set aside, and the people
     // who take orders or share something, bridge players included (m59-order-guests.mjs).
     seen_at: Object.fromEntries(agents.map(agent => [agent, bars[agent]?.seen_at ?? stateSeen(agent)])),
+    // When each bot's own process last said that it is alive in the game. It is asked on every such read.
+    contact_at: Object.fromEntries(agents.map(agent => [agent, sessions.get(agent)?._vitalsAt || null])),
     paused_work: Object.fromEntries(agents.map(agent => [agent, commanderKeeper(agent)?._state?.autopilot_status?.paused?.name ?? null])),
     ...(url.searchParams.has('people') ? { people: personOrders.allyRows() } : {}),
     native_clients: nativeClients,

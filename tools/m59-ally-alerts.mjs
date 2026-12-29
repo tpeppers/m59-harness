@@ -10,23 +10,28 @@
 //
 // The first look at anybody raises nothing but `hurt`: a gateway that starts while a bot is offline has not seen it lost.
 export const HURT_BELOW = 0.30, HURT_OVER = 0.50, UNDERWORLD = 1;
-const KEEP = 20, LOST_AFTER_MS = 1_000, UNSTUCK_MS = 20_000;
+const KEEP = 20, LOST_AFTER_MS = 1_000, UNSTUCK_MS = 20_000, SILENT_MS = 2_000;
 
 export function createAlerts({ keep = KEEP } = {}) {
-  const known = new Map(), events = [];
+  const known = new Map(), events = []; let last = null;
   const raise = (row, kind, at, text, room = row.room) => {
     events.push({ id: `${row.agent}-${kind}-${at}`, agent: row.agent, kind, at,
       room: room ? { num: room.num ?? null, name: room.name ?? null } : null, text });
     if (events.length > keep) events.splice(0, events.length - keep);
   };
   return {
-    note(rows, now = Date.now()) {
+    /** `contact`: { agent: when its own process last answered }, asked anew on every read (the broker's contact_at). */
+    note(rows, now = Date.now(), contact = null) {
+      const watched = last !== null && now - last < SILENT_MS; last = now;       // silence counts while somebody asks
       for (const row of rows ?? []) {
         const k = known.get(row.agent) ?? { seen: false, hurt: false, dead: false, stuck: null, lost: false, room: null };
         known.set(row.agent, k);
         const who = row.character ?? row.agent, where = r => r?.name ? ` in ${r.name}` : '';
         const has = kind => (row.alerts ?? []).find(a => a.kind === kind);
-        if (row.driver === 'offline' || (row.driver !== 'person' && has('lost'))) {
+        // The roster keeps showing the last picture for many seconds after a connection died. The bot itself has gone quiet.
+        const at = contact?.[row.agent], silent = row.driver === 'bot' && watched && Number.isFinite(at) && now - at > SILENT_MS;
+        if (silent && k.seen && !k.lost) k.since ??= at;
+        if (silent || row.driver === 'offline' || (row.driver !== 'person' && has('lost'))) {
           k.since ??= now;
           if (k.seen && !k.lost && now - k.since >= LOST_AFTER_MS) { k.lost = true; raise(row, 'lost', now, `no contact with ${who}, last seen${where(k.room) || ' a moment ago'}`, k.room); }
           continue;

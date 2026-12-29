@@ -35,7 +35,7 @@ class World {
   read(agents) {
     const looks = {}, control = {}, inventory = {}, spells = {}, commerce = {};
     for (const a of agents) {
-      const b = this.bots[a]; control[a] = { lease_state: this.lost.has(a) ? 'available' : 'active', owner: 'Anna' };
+      const b = this.bots[a]; control[a] = { lease_state: this.lost.has(a) ? 'available' : 'active', owner: this.owner ?? 'Anna' };
       inventory[a] = this.rows(b); spells[a] = b.spells.map((name, id) => ({ id, name, targets: 1 })); commerce[a] = { purse: { amount: b.purse } };
       looks[a] = { room: { num: b.room, name: this.orders.io.roomName(b.room) }, room_wire: { room_resource_id: 9, room_security_u32: 5 }, you: { object_id: b.id, col: b.col, row: b.row },
         vitals: { health: { value: b.hp, max: 100 }, mana: { value: b.mana, max: 50 }, vigor: { value: 80 } },
@@ -246,6 +246,10 @@ test('errand: buys, pays the rest in, comes back; too little money is said befor
   w.give(['a'], { kind: 'errand', what: 'bank', leader: 'Anna' }); assert.match((await w.end('a', 120)).join(), /done,paid in 100/); assert.ok(apart(w.bots.a, w.anna) <= 3);
   w.noWay = true; w.bots.a.purse = 900; w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 1 }); assert.match((await w.end('a', 120)).join(), /failed,.*not allowed to go there \(Shop\)/);
 });
+test('errand: a square it cannot stand on again does not spoil the errand', async () => {
+  const w = setup({ purse: 50 }); w.give(['a'], { kind: 'errand', what: 'bank' }); await w.run(3); w.wall = (c, r) => w.bots.a.room === 1 && c >= 9 && c <= 11 && r >= 9 && r <= 11;
+  assert.deepEqual(await w.end('a', 200), ['done', 'paid in 50']); assert.equal(w.bots.a.room, 1);
+});
 test('the market: from the real tables, nearest first, never through a room that kills', async () => {
   const { readFileSync } = await import('node:fs'); const m = createMarket(JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url))), { seen: { shops: {} } });
   const s = m.sellers('elderberries', 52); assert.equal(s[0].room, 53); assert.ok(s.every((x, i) => !i || x.hops >= s[i - 1].hops)); assert.deepEqual(m.sellers('no such thing', 52), []);
@@ -270,10 +274,17 @@ test('alerts: each once, hurt again only after it was well, and what was never s
   for (let i = 0; i < 40; i++) { w.note([row('t6', 10)], 20000 + i * 10); w.note([row('t6', 90)], 20005 + i * 10); } assert.equal(w.list().length, 20); assert.equal(new Set(w.list().map(e => e.id)).size, 20);
 });
 
+test('alerts: a bot whose own process went quiet is lost within three seconds, though the roster still shows it', () => {
+  const w = createAlerts(), row = { agent: 't4', character: 'Bot t4', driver: 'bot', room: { num: 101, name: 'Tos' }, health: { value: 90, max: 100 }, alerts: [] };
+  for (let t = 1000; t <= 5000; t += 500) w.note([row], t, { t4: t - 100 }); assert.deepEqual(w.list(), []);
+  for (let t = 5500; t <= 9000; t += 500) w.note([row], t, { t4: 4900 }); assert.deepEqual(w.list().map(e => [e.kind, e.at]), [['lost', 7000]]);
+  w.note([row], 9500, { t4: 9400 }); w.note([row], 40_000, { t4: 9400 }); assert.equal(w.list().length, 1, 'nobody looked for half a minute: that is not silence');
+});
 test('talk: which words are orders, and whom they are for', () => {
   for (const [said, kind] of [['Follow me!', 'follow'], ['please follow me', 'follow'], ['stop', 'stand_down'], ['As you were.', 'stand_down'], ['hold here', 'hold'], ['attack my target', 'attack'], ['heal me please', 'heal'], ['rest', 'rest'], ['Retreat!!', 'retreat'],
     ['do not follow me', null], ['he said follow me', null], ['give me all your money', null], ['', null], ['attack Mallory', null]]) assert.equal(heardOrder(said), kind, said);
   assert.deepEqual(addressed('Kermit, follow me', ['Kermit', 'Fozzie Bear']), { to: 'Kermit', rest: 'follow me' }); assert.equal(addressed('fozzie stop', ['Fozzie Bear']).to, 'Fozzie Bear'); assert.equal(addressed('kermits', ['Kermit']).to, null);
+  assert.deepEqual(addressed('Lab Two, stop', ['Lab One', 'Lab Two']), { to: 'Lab Two', rest: 'stop' }); assert.equal(addressed('Lab, stop', ['Lab One', 'Lab Two']).to, null);
 });
 test('talk: the leader is obeyed and answered; a stranger is neither; only the one that was named', async () => {
   const w = setup(); w.bot('b', 12, 12, { name: 'Kermit' }); w.bots.a.name = 'Fozzie';
@@ -286,6 +297,27 @@ test('talk: the leader is obeyed and answered; a stranger is neither; only the o
   const n = w.sent('say').length; w.say('nice weather'); await w.run(3); assert.equal(w.sent('say').length, n + 1, 'one of them says that it heard');
   w.say('stop', { channel: 'group-one', to: ['a'] }); await w.run(4); assert.equal(w.state('a').order, null); assert.equal(w.state('b').order.kind, 'hold'); assert.deepEqual([w.sent('say').at(-1)[1].type, w.sent('say').at(-1)[1].to], ['tell', 'Anna']);
   w.bots.b.spells = ['minor heal']; w.bots.b.pack = { herb: 4 }; w.say('heal me'); await w.run(8); assert.equal(w.sent('cast').length, 1); assert.equal(w.sent('cast')[0][1].agent, 'b');
+});
+
+test('talk: a bot that is handed back obeys and answers nobody, and nothing asks for it any more', async () => {
+  const lead = (w, owner = 'Anna', n = '') => ({ agent: 'a', character: 'Bot-a', lease: `lease-of-a${n}`, pid: PID, owner, until: w.t + 30_000 });
+  const ended = async (w, why) => {
+    const said = w.sent('say').length, asked = w.asked; w.say('follow me'); w.say('stop', { channel: 'dm' }); await w.run(20);
+    assert.equal(w.state('a').order, null, why); assert.equal(w.sent('say').length, said, `${why}: it answered`); assert.ok(w.asked - asked <= 1, `${why}: asked ${w.asked - asked} times`); assert.equal(w.orders.active, false, `${why}: something still runs`); assert.equal(w.state('a').stance, null);
+  };
+  const start = async () => { const w = setup(); let row = lead(w); w.lead = r => { row = r; }; w.asked = 0; const hears = w.orders.io.hears; w.orders.io.hears = (...a) => { w.asked++; return hears(...a); }; w.orders.io.leads = () => row ? [row] : [];
+    w.give(['a'], { kind: 'stance', stance: 'defensive' }); await w.run(3); w.say('hold here'); await w.run(4); assert.equal(w.state('a').order.kind, 'hold'); w.give(['a'], { kind: 'stand_down' }); await w.run(3); return w; };
+  let w = await start(); w.lead(null); await ended(w, 'given back, or run out');
+  w = await start(); w.lost.add('a'); await w.run(4); await ended(w, 'lost at the harness, though the gateway still lists it');
+  // Somebody else leads it now, through another gateway: his orders are not known here, and Anna is nobody.
+  w = await start(); w.owner = 'Bob'; await w.run(4); await ended(w, 'replaced');
+  // Without a list of leases (a lease that never came through here), the harness alone says it.
+  w = await start(); w.orders.io.leads = undefined; w.give(['a'], { kind: 'stand_down' }); await w.run(2); w.lost.add('a'); await w.run(4); await ended(w, 'released elsewhere');
+  // Led again: what was said in between is no order, and the new leader's word counts.
+  w = await start(); w.lead(null); await w.run(2); w.say('follow me'); w.lead(lead(w, 'Anna', '')); await w.run(4); assert.equal(w.state('a').order, null); w.say('hold here'); await w.run(4); assert.equal(w.state('a').order.kind, 'hold');
+});
+test('an order under a lease that somebody else has replaced ends, and says so', async () => {
+  const w = setup(); w.orders.io.leads = () => [{ agent: 'a', character: 'Bot-a', lease: 'lease-of-a', pid: PID, owner: 'Anna', until: w.t + 30_000 }]; w.give(['a'], { kind: 'hold' }); await w.run(5); w.owner = 'Bob'; assert.deepEqual(await w.end('a', 6), ['lease-ended', 'somebody else leads them now']);
 });
 
 test('the roster: stance, place, purse and where to', async () => {

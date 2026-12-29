@@ -70,6 +70,7 @@ const CLAIM_MS = 6_000;          // renewed every tick while a bot is still fetc
 const CLOSE_ENOUGH = 3;          // squares: near enough when the spot itself cannot be reached
 const STEP_TRIES = 3;
 const MOVING = new Set(['walk', 'travel']);     // steps the harness turns into one another without a stop between
+const LEADS_MS = 3_000;
 const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this long is said to be that
 /** The bot is through a door and one of the two sides has not heard yet. Nothing was refused; it is asked again. */
 const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|room generation changed|room wire identity changed/;
@@ -226,7 +227,8 @@ export class AllyOrders {
                     at, changed_at: at, step: null, tries: 0, seen_at: at, count: 0, skip: new Map() };
       if (checked.kind === 'formation') { rec.place = (checked.first_place ?? 1) + index; rec.facing = checked.facing ?? this.facingOf(checked.leader); }
       const b = this.book(agent);
-      b.lead = { agent, lease, pid, leader: checked.leader ?? (b.lead?.lease === lease ? b.lead.leader : null) };
+      if (b.lead && b.lead.lease !== lease) this.endLead(b);
+      b.lead = { seen_at: this.now(), ...b.lead, agent, lease, pid, leader: checked.leader ?? b.lead?.leader ?? null };
       // A switch, not a task: whatever they are doing goes on.
       if (SIDE_KINDS.includes(checked.kind)) { b.aside.push(rec); return this.view(rec); }
       if (checked.kind === 'stand_down') {
@@ -315,6 +317,8 @@ export class AllyOrders {
     try {
       this.answer(); this.listen().catch(error => this.log(`[ally] listening: ${error?.message ?? error}`));
       const names = [...this.agents].filter(([, b]) => b.current || b.stopping || b.aside.length || b.stance || b.guard).map(([a]) => a);
+      // A bot that only listens is looked at now and then: does the same person still lead it?
+      if (this.io.hears && this.now() - (this.leadsAt ?? -Infinity) >= LEADS_MS) { this.leadsAt = this.now(); for (const a of this.leads().keys()) if (!names.includes(a)) names.push(a); }
       if (!names.length) return;
       let world;
       try { world = await this.io.read(names); this.lastReadError = null; this.failedReads = 0; }
@@ -324,6 +328,7 @@ export class AllyOrders {
         if (this.failedReads >= 3) for (const a of names) { const r = this.agents.get(a).current; if (r) this.set(r, 'stuck', 'no word from the harness'); }
         return;
       }
+      this.checkLeads(world);
       await Promise.all(names.map(agent => this.one(agent, world).catch(error => {
         const r = this.agents.get(agent).current;
         this.log(`[ally] ${agent}: ${error?.message || error}`);
