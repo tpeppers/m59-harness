@@ -125,7 +125,8 @@ With every order, old ones too:
 | `mode`=`queue` | after what they are doing now, up to 8. Without it the order replaces the others. Bots only: a person has one order at a time |
 
 - Places in a formation count from 1, in the order of `who`; with a group or `all`, in the order of the `B` rows. 1 is the front: the point
-  of a wedge, the head of a column, the right end of a line. Bots take the first numbers, people the ones after them. Whoever refuses leaves the place empty.
+  of a wedge, the head of a column, the right end of a line. Bots take the first numbers, people the ones after them. Whoever
+  cannot come at the click is not counted; whoever drops out later leaves the place empty.
 - `stance` and `safety` are switches: they do not replace the current order, and `mode` means nothing for them.
 - Answers are `M` rows and what comes later is an `S` row, as today, with one part for each reason somebody cannot. Print them as they are.
 - A person whose client is too old for a kind is refused in the `M` row: "their client cannot show that kind of order".
@@ -170,5 +171,8 @@ F <order> <line|column|wedge> <facing>  formation; facing as in the P row above:
 
 An older client keeps protocol 1 or 2 and sees only the two rows. An older desk does not answer protocol 3, and a
 new client then falls back to 2 and 1 within a few seconds.
+
+What a protocol 4 client gets is held by `tools/fixtures/plan-desk-protocol4.json`, written by the desk from before protocol 5
+(form, file, answers and refusals). Do not write it again from newer code.
 
 Tests: `tools/m59-ally-desk-test.mjs` (offline), and in the client `planpane_test.cpp` and `orderpick_test.cpp`.

@@ -1,0 +1,290 @@
+{
+ "first": [
+  "M59PLAN\t4\tTIME\t500\t0\tnone\t",
+  "B\tt1\tKermit\tbot\tRoom%20200\t1\t0\t11\t90\t100\t-\t-\t-\t-\t\t",
+  "BX\tt1\t0\t-\tAGE\t-\t-\t-\t-\t-",
+  "X\tt1\tminor%20heal\t1",
+  "X\tt1\tlight\t0",
+  "B\tt2\tMiss%20Piggy\tbot\tRoom%20200\t1\t0\t12\t50\t100\t-\t-\t-\t-\t\t",
+  "BX\tt2\t0\t-\tAGE\t-\t-\t-\t-\t-",
+  "X\tt2\tfireball\t1",
+  "B\tt3\tGonzo\tbot\tRoom%20300\t0\t0\t13\t80\t100\t-\t-\t-\t-\t\t",
+  "BX\tt3\t0\t-\tAGE\t-\t-\t-\t-\t-",
+  "X\tt3\tfireball\t1",
+  "B\tp-0123456789ab\tCora\tperson\tInn\t1\t0\t-\t-\t-\t-\t-\t-\t-\t\t",
+  "BX\tp-0123456789ab\t1\tp\tAGE\t-\t-\t-\t-\t-",
+  "K\tup\tTIME\t-",
+  "ME\t1\t-",
+  "D\tt1\tvitals\tknown\t5",
+  "D\tt1\tpack\tknown\t5",
+  "D\tt1\tvault\tnever-read\t-",
+  "D\tt1\tabilities\tknown\t6",
+  "DI\tt1\tpack\t1\tgiant%20mace\t1\t1\t-",
+  "DI\tt1\tpack\t2\therb\t30\t-\t-",
+  "DA\tt1\tskill\tdodge\t41",
+  "DG\tt1\tskill\tdodge\t40\t41\t7",
+  "FH\tknown\t200\t-",
+  "F\t5\t1\t0",
+  "F\t8\t1\t0",
+  "F\t22\t1\t0",
+  "F\t23\t1\t0",
+  "F\t52\t1\t0",
+  "F\t23\t2\t0",
+  "F\t24\t2\t0",
+  "F\t25\t2\t0",
+  "F\t26\t2\t0",
+  "F\t53\t2\t0",
+  "F\t26\t3\t0",
+  "F\t27\t3\t0",
+  "F\t28\t3\t0",
+  "F\t54\t3\t0",
+  "F\t28\t4\t0",
+  "F\t29\t4\t0",
+  "F\t30\t4\t0",
+  "F\t55\t4\t0",
+  "F\t30\t5\t0",
+  "F\t31\t5\t0",
+  "F\t56\t5\t0",
+  "F\t31\t6\t0",
+  "F\t57\t6\t0",
+  "F\t31\t7\t0",
+  "YH\t13",
+  "Y\t105\tAdventurer%27s%20Hall%20of%20Barloque\t-\t-",
+  "Y\t9002\tHistoric%20North%20Barloque\t-\t-",
+  "Y\t9003\tHistoric%20South%20Barloque\t-\t-",
+  "Y\t593\tMain%20gate%20of%20Barloque--%20Royal%20City%20of%20Meridian\t-\t-",
+  "Y\t101\tNorth%20Barloque\t-\t-",
+  "Y\t114\tOffice%20of%20the%20Barloque%20Vaultman\t-\t-",
+  "Y\t583\tOutskirts%20of%20Barloque\t-\t-",
+  "Y\t102\tSouth%20Barloque\t-\t-",
+  "Y\t107\tThe%20Ports%20of%20Barloque\t-\t-",
+  "Y\t113\tThe%20Royal%20Blacksmith%20of%20Barloque\t-\t-",
+  "Y\t108\tThe%20Sewers%20of%20Barloque\t-\t-",
+  "Y\t111\tThe%20Sewers%20of%20Barloque\t-\t-",
+  "Y\t112\tThe%20Sewers%20of%20Barloque\t-\t-",
+  "END",
+  ""
+ ],
+ "said": [
+  [
+   "kermit hold",
+   {
+    "ok": true,
+    "message": "hold here: Kermit"
+   }
+  ],
+  [
+   "kermit, cora follow",
+   {
+    "ok": true,
+    "message": "follow me: Kermit, Cora (asked)"
+   }
+  ],
+  [
+   "gonzo bring 2 herbs",
+   {
+    "ok": true,
+    "message": "bring me 2 Herb: Gonzo"
+   }
+  ],
+  [
+   "kermit retreat",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "all wear mace",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "one of all hold",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "kermit then hold",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "kermit passive",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "kermit say hello",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "all formation line",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "kermit rest until recovered",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   "dance",
+   {
+    "ok": false,
+    "message": "it could not be done"
+   }
+  ],
+  [
+   {
+    "who": "t1",
+    "order": "retreat"
+   },
+   {
+    "ok": false,
+    "message": "Order: \"retreat\" is not one of the offered options"
+   }
+  ],
+  [
+   {
+    "who": "t1",
+    "order": "formation",
+    "shape": "line"
+   },
+   {
+    "ok": false,
+    "message": "Order: \"formation\" is not one of the offered options"
+   }
+  ],
+  [
+   {
+    "who": "all",
+    "order": "hold",
+    "pick": "one",
+    "mode": "queue"
+   },
+   {
+    "ok": true,
+    "message": "hold here: Kermit, Miss Piggy, Gonzo"
+   }
+  ],
+  [
+   {
+    "who": "t1",
+    "order": "bring",
+    "item": "herb"
+   },
+   {
+    "ok": false,
+    "message": "bring what?"
+   }
+  ],
+  [
+   {
+    "who": "cora",
+    "order": "rest"
+   },
+   {
+    "ok": true,
+    "message": "rest: Cora (asked)"
+   }
+  ],
+  [
+   {
+    "who": "all",
+    "order": "heal"
+   },
+   {
+    "ok": true,
+    "message": "heal: Kermit  |  Miss Piggy, Gonzo: knows no healing spell"
+   }
+  ]
+ ],
+ "after": [
+  "M59PLAN\t4\tTIME\t500\t0\tnone\t",
+  "B\tt1\tKermit\tbot\tRoom%20200\t1\t1\t11\t90\t100\t-\t-\t-\t-\tcasting\t",
+  "BX\tt1\t0\t-\tAGE\tcast\taccepted\t-\t-\t-",
+  "X\tt1\tminor%20heal\t1",
+  "X\tt1\tlight\t0",
+  "B\tt2\tMiss%20Piggy\tbot\tRoom%20200\t1\t1\t12\t50\t100\t-\t-\t-\t-\tholding\t",
+  "BX\tt2\t0\t-\tAGE\thold\taccepted\t-\t-\t-",
+  "X\tt2\tfireball\t1",
+  "B\tt3\tGonzo\tbot\tRoom%20300\t0\t1\t13\t80\t100\t-\t-\t-\t-\tholding\t",
+  "BX\tt3\t0\t-\tAGE\thold\taccepted\t-\t-\t-",
+  "X\tt3\tfireball\t1",
+  "B\tp-0123456789ab\tCora\tperson\tInn\t1\t0\t-\t-\t-\t-\t-\t-\t-\tresting%3A%20asked\t",
+  "BX\tp-0123456789ab\t1\tp\tAGE\trest\tasked\t-\t-\t-",
+  "K\tup\tTIME\t-",
+  "ME\t1\t-",
+  "D\tt1\tvitals\tknown\t5",
+  "D\tt1\tpack\tknown\t5",
+  "D\tt1\tvault\tnever-read\t-",
+  "D\tt1\tabilities\tknown\t6",
+  "DI\tt1\tpack\t1\tgiant%20mace\t1\t1\t-",
+  "DI\tt1\tpack\t2\therb\t30\t-\t-",
+  "DA\tt1\tskill\tdodge\t41",
+  "DG\tt1\tskill\tdodge\t40\t41\t7",
+  "FH\tknown\t200\t-",
+  "F\t5\t1\t0",
+  "F\t8\t1\t0",
+  "F\t22\t1\t0",
+  "F\t23\t1\t0",
+  "F\t52\t1\t0",
+  "F\t23\t2\t0",
+  "F\t24\t2\t0",
+  "F\t25\t2\t0",
+  "F\t26\t2\t0",
+  "F\t53\t2\t0",
+  "F\t26\t3\t0",
+  "F\t27\t3\t0",
+  "F\t28\t3\t0",
+  "F\t54\t3\t0",
+  "F\t28\t4\t0",
+  "F\t29\t4\t0",
+  "F\t30\t4\t0",
+  "F\t55\t4\t0",
+  "F\t30\t5\t0",
+  "F\t31\t5\t0",
+  "F\t56\t5\t0",
+  "F\t31\t6\t0",
+  "F\t57\t6\t0",
+  "F\t31\t7\t0",
+  "YH\t13",
+  "Y\t105\tAdventurer%27s%20Hall%20of%20Barloque\t-\t-",
+  "Y\t9002\tHistoric%20North%20Barloque\t-\t-",
+  "Y\t9003\tHistoric%20South%20Barloque\t-\t-",
+  "Y\t593\tMain%20gate%20of%20Barloque--%20Royal%20City%20of%20Meridian\t-\t-",
+  "Y\t101\tNorth%20Barloque\t-\t-",
+  "Y\t114\tOffice%20of%20the%20Barloque%20Vaultman\t-\t-",
+  "Y\t583\tOutskirts%20of%20Barloque\t-\t-",
+  "Y\t102\tSouth%20Barloque\t-\t-",
+  "Y\t107\tThe%20Ports%20of%20Barloque\t-\t-",
+  "Y\t113\tThe%20Royal%20Blacksmith%20of%20Barloque\t-\t-",
+  "Y\t108\tThe%20Sewers%20of%20Barloque\t-\t-",
+  "Y\t111\tThe%20Sewers%20of%20Barloque\t-\t-",
+  "Y\t112\tThe%20Sewers%20of%20Barloque\t-\t-",
+  "END",
+  ""
+ ],
+ "rendered": [
+  "M59PLAN\t1\t1000000000000\t500\t0\tnone\t\nE\tally.order\tAllies\t\tGive%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.order\twho\ttext\tWho\tall\nA\tally.order\torder\tchoice\tOrder\tfollow\nO\tally.order\torder\tfollow\tFollow%20me\nO\tally.order\torder\tassist\tFight%20beside%20me\nO\tally.order\torder\tattack\tAttack%20one\nO\tally.order\torder\tattack_all\tAttack%20all%20of%20a%20kind\nO\tally.order\torder\ttake\tTake%20one\nO\tally.order\torder\ttake_all\tTake%20all%20of%20a%20kind\nO\tally.order\torder\tgo\tGo%20to%20where%20I%20stand%2C%20or%20to%20a%20room\nO\tally.order\torder\thold\tHold%20here\nO\tally.order\torder\trest\tRest\nO\tally.order\torder\theal\tHeal%20me\nO\tally.order\torder\tcast\tCast%20a%20spell\nO\tally.order\torder\tbring\tBring%20me%20an%20item\nO\tally.order\torder\tsafety_on\tSafety%20on\nO\tally.order\torder\tsafety_off\tSafety%20off%3A%20they%20can%20harm%20players\nO\tally.order\torder\tstand_down\tAs%20you%20were\nA\tally.order\tname\ttext\tCreature%20or%20item\t\nA\tally.order\tspell\ttext\tSpell\t\nA\tally.order\troom\ttext\tRoom%20number\t\nA\tally.order\tat\ttext\tCast%20at\t\nE\tally.line\tAllies\t\tType%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.line\tline\ttext\tOrder\t\nE\tme.share\tAllies\t\tWhat%20others%20see%20of%20me\t-\tOff%20until%20you%20turn%20it%20on.%20Empty%20leaves%20a%20part%20as%20it%20is.\nA\tme.share\tpack\tboolean\tpack\t\nA\tme.share\tvault\tboolean\tvault\t\nA\tme.share\tabilities\tboolean\tabilities\t\nA\tme.share\tvitals\tboolean\tvitals\t\nE\tme.accept\tAllies\t\tTake%20orders%20from%20others\t-\tOff%3A%20no%20orders%20are%20shown%20to%20you.\nA\tme.accept\ton\tboolean\tShow%20me%20orders\ttrue\nEND\n",
+  "M59PLAN\t2\t1000000000000\t500\t0\tnone\t\nE\tally.order\tAllies\t\tGive%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.order\twho\ttext\tWho\tall\tall%20%28those%20in%20this%20room%20or%20already%20with%20you%29%2C%20fleet%20%28every%20bot%29%2C%20a%20name%2C%20a%20group%2C%20or%20several%20with%20commas\nA\tally.order\torder\tchoice\tOrder\tfollow\t\nO\tally.order\torder\tfollow\tFollow%20me\t\nO\tally.order\torder\tassist\tFight%20beside%20me\t\nO\tally.order\torder\tattack\tAttack%20one\t\nO\tally.order\torder\tattack_all\tAttack%20all%20of%20a%20kind\t\nO\tally.order\torder\ttake\tTake%20one\t\nO\tally.order\torder\ttake_all\tTake%20all%20of%20a%20kind\t\nO\tally.order\torder\tgo\tGo%20to%20where%20I%20stand%2C%20or%20to%20a%20room\t\nO\tally.order\torder\thold\tHold%20here\t\nO\tally.order\torder\trest\tRest\t\nO\tally.order\torder\theal\tHeal%20me\t\nO\tally.order\torder\tcast\tCast%20a%20spell\t\nO\tally.order\torder\tbring\tBring%20me%20an%20item\t\nO\tally.order\torder\tsafety_on\tSafety%20on\t\nO\tally.order\torder\tsafety_off\tSafety%20off%3A%20they%20can%20harm%20players\t\nO\tally.order\torder\tstand_down\tAs%20you%20were\t\nA\tally.order\tname\ttext\tCreature%20or%20item\t\tEmpty%3A%20your%20own%20target.\nA\tally.order\tspell\ttext\tSpell\t\t\nA\tally.order\troom\ttext\tRoom%20number\t\tOnly%20for%20Go.%20Empty%3A%20where%20you%20stand.\nA\tally.order\tat\ttext\tCast%20at\t\tme%2C%20target%2C%20or%20a%20name\nA\tally.order\tid\ttext\tObject\t\t\nA\tally.order\tcol\ttext\tColumn\t\t\nA\tally.order\trow\ttext\tRow\t\t\nA\tally.order\tamount\ttext\tHow%20many\t\tOnly%20for%20Bring.%20Empty%3A%20one.\nE\tally.line\tAllies\t\tType%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.line\tline\ttext\tOrder\t\te.g.%20all%20attack%20all%20giant%20rats\nE\tme.share\tAllies\t\tWhat%20others%20see%20of%20me\t-\tOff%20until%20you%20turn%20it%20on.%20Empty%20leaves%20a%20part%20as%20it%20is.\nA\tme.share\tpack\tboolean\tpack\t\t\nA\tme.share\tvault\tboolean\tvault\t\t\nA\tme.share\tabilities\tboolean\tabilities\t\t\nA\tme.share\tvitals\tboolean\tvitals\t\t\nE\tme.accept\tAllies\t\tTake%20orders%20from%20others\t-\tOff%3A%20no%20orders%20are%20shown%20to%20you.\nA\tme.accept\ton\tboolean\tShow%20me%20orders\ttrue\t\nEND\n",
+  "M59PLAN\t3\t1000000000000\t500\t0\tnone\t\nE\tally.order\tAllies\t\tGive%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.order\twho\ttext\tWho\tall\tall%20%28those%20in%20this%20room%20or%20already%20with%20you%29%2C%20fleet%20%28every%20bot%29%2C%20a%20name%2C%20a%20group%2C%20or%20several%20with%20commas\nA\tally.order\torder\tchoice\tOrder\tfollow\t\nO\tally.order\torder\tfollow\tFollow%20me\t\nO\tally.order\torder\tassist\tFight%20beside%20me\t\nO\tally.order\torder\tattack\tAttack%20one\t\nO\tally.order\torder\tattack_all\tAttack%20all%20of%20a%20kind\t\nO\tally.order\torder\ttake\tTake%20one\t\nO\tally.order\torder\ttake_all\tTake%20all%20of%20a%20kind\t\nO\tally.order\torder\tgo\tGo%20to%20where%20I%20stand%2C%20or%20to%20a%20room\t\nO\tally.order\torder\thold\tHold%20here\t\nO\tally.order\torder\trest\tRest\t\nO\tally.order\torder\theal\tHeal%20me\t\nO\tally.order\torder\tcast\tCast%20a%20spell\t\nO\tally.order\torder\tbring\tBring%20me%20an%20item\t\nO\tally.order\torder\tsafety_on\tSafety%20on\t\nO\tally.order\torder\tsafety_off\tSafety%20off%3A%20they%20can%20harm%20players\t\nO\tally.order\torder\tstand_down\tAs%20you%20were\t\nA\tally.order\tname\ttext\tCreature%20or%20item\t\tEmpty%3A%20your%20own%20target.\nA\tally.order\tspell\ttext\tSpell\t\t\nA\tally.order\troom\ttext\tRoom%20number\t\tOnly%20for%20Go.%20Empty%3A%20where%20you%20stand.\nA\tally.order\tat\ttext\tCast%20at\t\tme%2C%20target%2C%20or%20a%20name\nA\tally.order\tid\ttext\tObject\t\t\nA\tally.order\tcol\ttext\tColumn\t\t\nA\tally.order\trow\ttext\tRow\t\t\nA\tally.order\tamount\ttext\tHow%20many\t\tOnly%20for%20Bring.%20Empty%3A%20one.\nE\tally.line\tAllies\t\tType%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.line\tline\ttext\tOrder\t\te.g.%20all%20attack%20all%20giant%20rats\nE\tme.share\tAllies\t\tWhat%20others%20see%20of%20me\t-\tOff%20until%20you%20turn%20it%20on.%20Empty%20leaves%20a%20part%20as%20it%20is.\nA\tme.share\tpack\tboolean\tpack\t\t\nA\tme.share\tvault\tboolean\tvault\t\t\nA\tme.share\tabilities\tboolean\tabilities\t\t\nA\tme.share\tvitals\tboolean\tvitals\t\t\nE\tme.accept\tAllies\t\tTake%20orders%20from%20others\t-\tOff%3A%20no%20orders%20are%20shown%20to%20you.\nA\tme.accept\ton\tboolean\tShow%20me%20orders\ttrue\t\nB\tt1\tKermit\tbot\tInn\t1\t1\t11\t9\t10\t-\t-\t-\t-\tholding\t\nS\t5\t1\tx\nEND\n",
+  "M59PLAN\t4\t1000000000000\t500\t0\tnone\t\nE\tally.order\tAllies\t\tGive%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.order\twho\ttext\tWho\tall\tall%20%28those%20in%20this%20room%20or%20already%20with%20you%29%2C%20fleet%20%28every%20bot%29%2C%20a%20name%2C%20a%20group%2C%20or%20several%20with%20commas\nA\tally.order\torder\tchoice\tOrder\tfollow\t\nO\tally.order\torder\tfollow\tFollow%20me\t\nO\tally.order\torder\tassist\tFight%20beside%20me\t\nO\tally.order\torder\tattack\tAttack%20one\t\nO\tally.order\torder\tattack_all\tAttack%20all%20of%20a%20kind\t\nO\tally.order\torder\ttake\tTake%20one\t\nO\tally.order\torder\ttake_all\tTake%20all%20of%20a%20kind\t\nO\tally.order\torder\tgo\tGo%20to%20where%20I%20stand%2C%20or%20to%20a%20room\t\nO\tally.order\torder\thold\tHold%20here\t\nO\tally.order\torder\trest\tRest\t\nO\tally.order\torder\theal\tHeal%20me\t\nO\tally.order\torder\tcast\tCast%20a%20spell\t\nO\tally.order\torder\tbring\tBring%20me%20an%20item\t\nO\tally.order\torder\tsafety_on\tSafety%20on\t\nO\tally.order\torder\tsafety_off\tSafety%20off%3A%20they%20can%20harm%20players\t\nO\tally.order\torder\tstand_down\tAs%20you%20were\t\nA\tally.order\tname\ttext\tCreature%20or%20item\t\tEmpty%3A%20your%20own%20target.\nA\tally.order\tspell\ttext\tSpell\t\t\nA\tally.order\troom\ttext\tRoom%20number\t\tOnly%20for%20Go.%20Empty%3A%20where%20you%20stand.\nA\tally.order\tat\ttext\tCast%20at\t\tme%2C%20target%2C%20or%20a%20name\nA\tally.order\tid\ttext\tObject\t\t\nA\tally.order\tcol\ttext\tColumn\t\t\nA\tally.order\trow\ttext\tRow\t\t\nA\tally.order\tamount\ttext\tHow%20many\t\tOnly%20for%20Bring.%20Empty%3A%20one.\nE\tally.line\tAllies\t\tType%20an%20order\td\tNot%20now%3A%20asking%20the%20harness.\nA\tally.line\tline\ttext\tOrder\t\te.g.%20all%20attack%20all%20giant%20rats\nE\tme.share\tAllies\t\tWhat%20others%20see%20of%20me\t-\tOff%20until%20you%20turn%20it%20on.%20Empty%20leaves%20a%20part%20as%20it%20is.\nA\tme.share\tpack\tboolean\tpack\t\t\nA\tme.share\tvault\tboolean\tvault\t\t\nA\tme.share\tabilities\tboolean\tabilities\t\t\nA\tme.share\tvitals\tboolean\tvitals\t\t\nE\tme.accept\tAllies\t\tTake%20orders%20from%20others\t-\tOff%3A%20no%20orders%20are%20shown%20to%20you.\nA\tme.accept\ton\tboolean\tShow%20me%20orders\ttrue\t\nB\tt1\tKermit\tbot\tInn\t1\t1\t11\t9\t10\t-\t-\t-\t-\tholding\t\nBX\tt1\t0\t-\t5\thold\tdoing\t-\t-\t-\nS\t5\t1\tx\nK\tup\t1\t-\nEND\n"
+ ]
+}

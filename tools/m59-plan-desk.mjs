@@ -73,6 +73,10 @@
 //   client -> desk:  Q <detail|safe|places|runs> <arg%>     H <health> <max> <mana> <max> <vigor> <max>
 //   desk -> client:  K BX D DI DA DG FH F YH Y J JL ME
 //
+// PROTOCOL 5 (the orders of version 2, their marks, alerts and talk, 2026-12-28) is protocol 4 with more rows, and a
+// P row that may say which way the person looks. Described in the same place.
+//   desk -> client:  OK AT BY BQ V TK
+//
 // A request is executed AT MOST ONCE: its sequence must exceed every sequence already
 // acknowledged for that client pid, and the ack is written before the next tick reads.
 
@@ -100,7 +104,7 @@ export function parsePlanRequest(text, now = Date.now()) {
   const rows = text.trimEnd().split('\n').map(l => l.split('\t'));
   const h = rows.shift();
   if (rows.pop()?.join('\t') !== 'END') return null;
-  if (h.length !== 9 || h[0] !== 'M59PLANREQ' || !['1', '2', '3', '4'].includes(h[1])) return null;
+  if (h.length !== 9 || h[0] !== 'M59PLANREQ' || !['1', '2', '3', '4', '5'].includes(h[1])) return null;
   const at = num(h[2]);
   if (!(at <= now + 1000 && now - at <= FRESH_MS)) return null;
   const r = { version: Number(h[1]), at, pid: num(h[3]), server: dec(h[4])?.toLowerCase(), account: dec(h[5])?.toLowerCase(),
@@ -116,10 +120,10 @@ export function parsePlanRequest(text, now = Date.now()) {
     } else if (f[0] === 'W' && f.length === 3) {
       const name = dec(f[2]); if (name == null || r.room.length >= 128) return null;
       r.room.push({ id: num(f[1]), name });
-    } else if (f[0] === 'P' && f.length === 5 && r.version >= 3) {
-      const [resource, security, col, row] = f.slice(1).map(num);
+    } else if (f[0] === 'P' && (f.length === 5 || f.length === 6 && r.version >= 5) && r.version >= 3) {
+      const [resource, security, col, row] = f.slice(1, 5).map(num), facing = num(f[5]);
       if (![resource, security, col, row].every(Number.isFinite)) return null;
-      r.place = { resource, security, col, row };
+      r.place = { resource, security, col, row, ...(facing >= 0 && facing < 360 ? { facing } : {}) };
     } else if (f[0] === 'T' && f.length === 3 && r.version >= 3) {
       const name = dec(f[2]); if (!name || !(num(f[1]) > 0)) return null;
       r.target = { id: num(f[1]), name };
@@ -181,8 +185,8 @@ export function downgradeArg(a) {
 
 export function renderPlanView({ version = 1, pid, ack, control = 'none', status = '', entries = [], messages = [], logs = [],
   allies = [], notices = [], sheet = null }, now = Date.now()) {
-  const v2 = version >= 2, v3 = version >= 3, v4 = version >= 4;
-  const L = [['M59PLAN', v4 ? 4 : v3 ? 3 : v2 ? 2 : 1, now, pid, ack, control, enc(status)].join('\t')];
+  const v2 = version >= 2, v3 = version >= 3, v4 = version >= 4, v5 = version >= 5;
+  const L = [['M59PLAN', v5 ? 5 : v4 ? 4 : v3 ? 3 : v2 ? 2 : 1, now, pid, ack, control, enc(status)].join('\t')];
   const listed = new Map();      // an option list -> where it was first sent
   for (const e of entries.slice(0, v3 ? MAX_ENTRIES_V3 : 256)) {
     if (!idOk(e.id)) continue;
@@ -222,13 +226,29 @@ export function renderPlanView({ version = 1, pid, ack, control = 'none', status
     for (const a of allies.slice(0, 64)) {
       L.push(['B', a.agent, enc(a.name), a.driver, enc(a.room), a.here ? 1 : 0, a.led ? 1 : 0, n(a.object_id), ...pair(a.health), ...pair(a.mana), ...pair(a.vigor), enc(a.order), enc(a.alert)].join('\t'));
       if (v4) L.push(['BX', a.agent, a.askable ? 1 : 0, sharedLetters(a.shared), n(a.age_ms), a.asked?.kind ?? '-', a.asked?.state ?? '-', n(a.asked?.progress?.crossed), n(a.asked?.progress?.left), enc(a.asked?.progress?.destination_name ?? '') || '-'].join('\t'));
+      if (v5) L.push(...allyRows5(a));
       for (const s of a.spells.slice(0, 128)) L.push(['X', a.agent, enc(s.name), n(s.targets)].join('\t'));
     }
     for (const s of notices.slice(-12)) L.push(['S', s.seq, s.ok ? 1 : 0, enc(s.text)].join('\t'));
   }
   if (v4 && sheet) L.push(...renderSheet(sheet));
+  if (v5) L.push(...rows5(sheet ?? {}));
   L.push('END');
   return L.join('\n') + '\n';
+}
+
+// ------------------------------------------------------------------ protocol 5
+const whole = v => Number.isFinite(v) ? Math.trunc(v) : '-', orDash = s => enc(s ?? '') || '-', word = s => /^[a-z][a-z_-]*$/.test(s ?? '') ? s : '-';
+/** Where an order leads: a thing by its id and name, or a square, or only a room. */
+const leadsTo = to => [to?.room?.num ?? to?.room, to?.col, to?.row, to?.object_id].map(whole).concat(orDash(to?.name));
+function allyRows5(a) {
+  return [['BY', a.agent, word(a.stance), word(a.formation?.shape), whole(a.formation?.place), whole(a.purse), ...leadsTo(a.to)],
+    ...(a.queued ?? []).slice(0, 8).map((q, i) => ['BQ', a.agent, i + 1, word(q.kind), orDash(q.title ?? q.kind), ...leadsTo(q.to)])].map(r => r.join('\t'));
+}
+function rows5({ kinds = null, room = null, alerts = [], talk = [] }) {
+  return [['OK', kinds?.bots?.join(',') || '-', kinds?.people?.join(',') || '-'], ['AT', whole(room)],
+    ...alerts.slice(-20).map(e => ['V', enc(e.id), e.agent, word(e.kind), whole(e.at), whole(e.room?.num), orDash(e.room?.name), enc(e.text)]),
+    ...talk.slice(-20).map(t => ['TK', enc(t.id), t.agent, whole(t.at), enc(t.from), enc(t.text)])].map(r => r.join('\t'));
 }
 
 // ------------------------------------------------------------------ protocol 4: what the open page asked for

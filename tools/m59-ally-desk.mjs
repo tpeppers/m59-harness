@@ -16,7 +16,8 @@ import { plain } from './m59-plain-words.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 import { BrokerReader, createAllyOrders, dispatchAllyRequest, dispatchCommanderRequest } from './m59-rts-gateway.mjs';
 import { RoomSceneStore } from './m59-rts-scene.mjs';
-import { allyRoster } from './m59-ally-orders.mjs';
+import { ORDER_KINDS, allyRoster } from './m59-ally-orders.mjs';
+import { PERSON_KINDS } from './m59-person-orders.mjs';
 import { movementMapFile } from './m59-map-path.mjs';
 import { REMOTE_PID_BASE } from './m59-plan-relay.mjs';
 
@@ -35,7 +36,7 @@ const single = s => s.replace(/ies$/, 'y').replace(/(?<=[^s])s$/, '');
 const sameKind = (a, b) => fold(a) === fold(b) || single(fold(a)) === single(fold(b));
 const apart = (a, b) => a && b ? Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row)) : 0;
 const why = e => String(e?.message ?? e).slice(0, 300), sentence = (e, otherwise) => plain(why(e), otherwise);
-const refuse = m => { throw new Error(m); };
+const refuse = m => { throw Object.assign(new Error(m), { ours: true }); };      // already a sentence for the player
 
 // ---------------------------------------------------------------- words
 export const ORDER_WORDS = {
@@ -47,17 +48,26 @@ const VERBS = Object.entries(ORDER_WORDS).flatMap(([kind, w]) => w.map(x => [x, 
 const EVERYONE = ['all', 'everyone', 'everybody'];
 const USAGE = 'order <name, group, all or fleet> follow | assist | attack [all] <creature> | take [all] <item> | go here | go <room number> | hold | rest | heal [name] | cast <spell> [at <name>] | bring [<how many>] <item> | safety on, safety off | stop';
 const startsWord = (text, word) => text === word || text.startsWith(word + ' ') || text.startsWith(word + ',');
-const verbAt = text => VERBS.find(([w]) => startsWord(text, w));
+const verbAt = (text, verbs = VERBS) => verbs.find(([w]) => startsWord(text, w));
+// The words of protocol 5. An older client's typed line is read exactly as before, so these are never tried for it.
+const WORDS5 = { retreat: ['retreat', 'flee'], buff: ['buff'], gear_up: ['gear up'], equip: ['equip', 'wear', 'wield', 'put on'], unequip: ['unequip', 'take off', 'remove'], use: ['use'], eat: ['eat'],
+  buy: ['buy'], sell: ['sell'], bank: ['bank'], restock: ['restock'], receive: ['accept', 'receive'], give: ['give'], formation: ['formation', 'form'], passive: ['passive'], defensive: ['defensive'], aggressive: ['aggressive'],
+  say: ['say'], tell: ['tell'] };
+const VERBS5 = [...VERBS, ...Object.entries(WORDS5).flatMap(([kind, w]) => w.map(x => [x, kind]))].sort((a, b) => b[0].length - a[0].length);
+const USAGE5 = `${USAGE} | retreat [<room number>] | buff | wear <item> | gear up | take off <item> | use <item> | eat [<item>] | buy [<n>] <item> | sell | bank | restock | accept [<n> <item>, <n> shillings] | give [<n>] <item> | formation line, column, wedge [here] | passive | defensive | aggressive | say <words> | tell <name> <words> | rest until recovered. "one of <who>" picks one, "then" before the order puts it after the others`;
+const HOW_MANY = /^(?:me\s+)?(?:(\d{1,6})\s+)?(?:(?:the|a|an|some)\s+)?(.+)$/;
 
 /** "all attack giant rat" -> { who: ['all'], kind: 'attack', ... }. `names` are the words that mean somebody. */
-export function parseOrderLine(line, names = []) {
-  let rest = fold(line); const who = [];
+export function parseOrderLine(line, names = [], { version = 4 } = {}) {
+  let rest = fold(line); const who = [], five = version >= 5, verbs = five ? VERBS5 : VERBS, usage = five ? USAGE5 : USAGE, how = {};
   const known = [...EVERYONE, 'fleet', ...names.map(fold)].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (five && startsWord(rest, 'one') && !known.some(n => startsWord(rest, n))) { how.pick = 'one'; rest = rest.slice(3).trim().replace(/^of\s+/, ''); }
   while (rest) {
+    if (five && startsWord(rest, 'then')) break;
     const exact = known.find(n => startsWord(rest, n));
     const word = /^[^\s,]+/.exec(rest)?.[0] ?? '';
     // Half a name is enough when it is only one person's, unless it is an order word.
-    const half = exact || verbAt(rest) ? [] : known.filter(n => n.startsWith(word));
+    const half = exact || verbAt(rest, verbs) ? [] : known.filter(n => n.startsWith(word));
     if (half.length > 1) refuse(`"${word}" could be ${half.slice(0, 4).join(' or ')}`);
     const hit = exact ?? half[0];
     if (!hit) break;
@@ -65,10 +75,15 @@ export function parseOrderLine(line, names = []) {
     if (!rest.startsWith(',')) break;
     rest = rest.slice(1).trim();
   }
-  const verb = verbAt(rest);
-  if (!verb) refuse(rest && !who.length ? `nobody here is called "${rest.split(' ')[0]}". ${USAGE}` : USAGE);
+  if (five && startsWord(rest, 'then')) { how.mode = 'queue'; rest = rest.slice(4).trim(); }
+  const verb = verbAt(rest, verbs);
+  if (!verb) refuse(rest && !who.length ? `nobody here is called "${rest.split(' ')[0]}". ${usage}` : usage);
   const [word, kind] = verb; rest = rest.slice(word.length).trim();
-  const out = { who: who.length ? who : ['all'], kind };
+  const out = { who: who.length ? who : ['all'], kind, ...how };
+  if (five) {
+    const said = String(line).trim().replace(/\s+/g, ' ').slice(-rest.length || Infinity), done = parseNew(out, rest, said, known);
+    if (done) return done;
+  }
   if (kind === 'attack' || kind === 'take') {
     const all = /^(?:all|every|each)\b\s*(?:of\s+)?(?:the\s+)?/.exec(rest);
     if (all) { out.kind += '_all'; rest = rest.slice(all[0].length); }
@@ -91,14 +106,46 @@ export function parseOrderLine(line, names = []) {
   return out;
 }
 
+/** The rest of a protocol 5 line; null when the word is an old one. `said` is `rest` as it was typed. */
+function parseNew(out, rest, said, known) {
+  const kind = out.kind, bare = () => { if (rest && !/^(?:me|here|now)$/.test(rest)) refuse(`"${rest}" after ${kind.replace('_', ' ')} means nothing here`); return out; };
+  const counted = need => { const m = HOW_MANY.exec(rest); if (!m) { if (need) refuse(`${kind} what?`); return out; } if (m[1]) out.amount = Number(m[1]); out.name = m[2]; return out; };
+  const named = () => { const n = rest.replace(/^(?:the|a|an|your|some)\s+/, ''); if (!n) refuse(`${kind === 'unequip' ? 'take off' : kind} what?`); out.name = n; return out; };
+  switch (kind) {
+    case 'retreat': { const n = /^(?:to )?(?:room )?(\d{1,6})$/.exec(rest); if (n) { out.room = Number(n[1]); return out; } return bare(); }
+    case 'buff': out.kind = 'support'; out.what = 'buff'; return bare();
+    case 'gear_up': out.kind = 'equip'; out.what = 'best'; return bare();
+    case 'equip': case 'unequip': case 'use': return named();
+    case 'eat': return rest ? named() : out;
+    case 'buy': out.what = 'buy'; out.kind = 'errand'; if (!rest) refuse('buy what? buy [<how many>] <item>'); return counted(true);
+    case 'sell': case 'bank': case 'restock': out.what = kind; out.kind = 'errand'; return bare();
+    case 'receive': { const n = /^(\d{1,9}) shillings?$/.exec(rest); if (n) { out.shillings = Number(n[1]); return out; } return rest ? counted(true) : out; }
+    case 'give': if (!rest) refuse('give what? give [<how many>] <item>'); return counted(true);
+    case 'formation': { const m = /^(?:a |up in a |up )?(line|column|wedge)( here)?$/.exec(rest); if (!m) refuse('which formation? line, column or wedge'); out.shape = m[1]; if (m[2]) out.here = true; return out; }
+    case 'passive': case 'defensive': case 'aggressive': out.stance = kind; out.kind = 'stance'; return bare();
+    case 'say': if (!said) refuse('say what?'); out.text = said; return out;
+    case 'tell': {
+      const to = known.find(n => !EVERYONE.includes(n) && n !== 'fleet' && startsWord(rest, n)) ?? /^\S+/.exec(rest)?.[0] ?? '', text = said.slice(to.length).replace(/^[\s,]+/, '');
+      if (!to || !text) refuse('tell whom what? tell <name> <words>');
+      out.kind = 'say'; out.to = said.slice(0, to.length); out.text = text; return out;
+    }
+    case 'rest': if (/^(?:until|till) (?:recovered|healed|better)$/.test(rest)) { out.until = 'recovered'; return out; } return null;
+    default: return null;
+  }
+}
+
 const DOING = { go: 'going there', hold: 'holding', follow: 'following', assist: 'fighting beside you', attack: 'attacking', attack_all: 'attacking all',
-  take: 'fetching', take_all: 'fetching all', cast: 'casting', rest: 'resting', bring: 'bringing', safety: 'setting their safety', stand_down: 'standing down' };
+  take: 'fetching', take_all: 'fetching all', cast: 'casting', rest: 'resting', bring: 'bringing', safety: 'setting their safety', stand_down: 'standing down',
+  retreat: 'retreating', support: 'helping you', equip: 'putting on', unequip: 'taking off', use: 'using', eat: 'eating', errand: 'on an errand', receive: 'waiting for your trade', give: 'giving', formation: 'in formation', stance: 'setting their stance', say: 'speaking' };
 const ASKED = { go: 'go there', hold: 'hold here', follow: 'follow me', assist: 'fight beside me', attack: 'attack', attack_all: 'attack all',
-  take: 'take', take_all: 'take all', cast: 'cast', heal: 'heal', rest: 'rest', bring: 'bring me', safety: 'safety', stand_down: 'as you were' };
+  take: 'take', take_all: 'take all', cast: 'cast', heal: 'heal', rest: 'rest', bring: 'bring me', safety: 'safety', stand_down: 'as you were',
+  retreat: 'retreat', support: 'help me', equip: 'wear', unequip: 'take off', use: 'use', eat: 'eat', errand: 'errand', receive: 'take my trade', give: 'give me', formation: 'formation', stance: 'stance', say: 'say' };
 const orderText = o => !o ? '' : [DOING[o.kind] + (o.name ? ` ${o.name}` : ''), o.detail].filter(Boolean).join(': ');
 
 // ---------------------------------------------------------------- the desk's side
 export function createAllyDesk({ fleet, now = Date.now, log = console.error, fetchImpl = fetch, makeOrders = null, loadMap = null,
+  extras = {},     // createAlerts (m59-ally-alerts.mjs)
+  dispatchAlly = dispatchAllyRequest,
   brokerUrl = `http://127.0.0.1:${Number(process.env.M59_PLAN_BROKER_PORT || process.env.M59_BROKER_PORT || 8901)}`, autoTick = true } = {}) {
   const people = new Map();                 // the person's own agent -> what they lead and what they were told
   let reader = null, orders = null, map = null, agentsKey = '', timer = null, counter = 0;
@@ -183,15 +230,24 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     for (const [agent, l] of p.held) {
       const s = orders.state(agent), told = p.told.get(agent) ?? {}; p.told.set(agent, told);
       for (const r of [...s.recent].reverse()) {
-        if (!p.sent.delete(r.order_id)) continue;                     // told once
+        if (!p.sent.delete(r.order_id) && !p.sent.delete(`${r.order_id} ${agent}`)) continue;                     // told once
         if (r.kind === 'stand_down') { if (!s.order) l.letGo = true; } else if (['done', 'failed'].includes(r.state)) tell(p, agent, r.detail ?? r.state, r.state === 'done');
       }
       const o = s.order;
+      if (alertsOf(p)) continue;                                        // protocol 5 has rows of its own for these
       if (o?.state === 'stuck' && told.stuck !== o.order_id + o.detail && now() - o.changed_at >= STUCK_MS) { told.stuck = o.order_id + o.detail; tell(p, agent, o.detail ?? 'stuck', false); }
       const row = p.rows.find(r => r.agent === agent), alert = row?.alerts.find(a => a.kind !== 'stuck')?.text ?? '';
       if (alert && alert !== told.alert) tell(p, agent, alert.toUpperCase(), false);
       told.alert = alert;
     }
+  }
+
+  // ONE EVENT FOR ONE HAPPENING, and what the bots he leads said to him: two lists of twenty (protocol 5).
+  const alertsOf = p => p.client?.version >= 5 && extras.createAlerts ? p.alerts ??= extras.createAlerts() : null;
+  const noteAlerts = p => { try { alertsOf(p)?.note(p.rows.filter(r => r.driver !== 'person' || r.health), now()); } catch (e) { log(`[allies] alerts: ${why(e)}`); } };
+  function hearTalk(p) {
+    for (const l of list(orders?.talk?.list?.())) if (p.held.has(l.agent) && !p.heard.has(l.id)) { p.heard.add(l.id); p.talk = [...p.talk, l].slice(-20); }
+    if (p.heard.size > 400) p.heard = new Set([...p.heard].slice(-100));
   }
 
   let ticking = false;
@@ -203,7 +259,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
       if (orders.active) await orders.tick();
       for (const p of people.values()) {
         if (!p.held.size) { flush(p); continue; }
-        watch(p); await beat(p); flush(p);
+        watch(p); hearTalk(p); await beat(p); flush(p);
         await Promise.all([...p.held].filter(([, l]) => l.letGo).map(([a]) => letGo(p, a)));
       }
       for (const p of people.values()) if (p.asked.size && now() - p.readAt >= ROSTER_MS && !p.reading) { p.readAt = now(); p.reading = refresh(p, { client: p.client }).catch(() => {}).finally(() => { p.reading = null; }); }
@@ -226,7 +282,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     p.ownRoom = Number(list(p.world.people).find(x => x.agent === p.agent)?.room?.num) || null;
     p.world.people = list(p.world.people).filter(x => x.agent !== p.agent);
     p.rows = allyRoster(p.world, orders, { agents: mates });
-    p.problem = null; heardFrom(p);
+    p.problem = null; noteAlerts(p); heardFrom(p);
   }
   // THE BARS, BETWEEN TWO READS. The full read asks every keeper of the fleet for its whole state, so it stays at
   // two seconds. This one asks only the listed bots, and only for three numbers (broker GET /rts/v1/vitals).
@@ -241,7 +297,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
         const look = p.world.looks?.[agent]; if (!look || look.error || !(v.seen_at > (p.world.seen_at?.[agent] ?? 0))) continue;
         look.vitals = { ...look.vitals, health: v.health, mana: v.mana, vigor: v.vigor }; (p.world.seen_at ??= {})[agent] = v.seen_at; any = true;
       }
-      if (any && p.rows.length) p.rows = allyRoster(p.world, orders, { agents: p.agents.filter(a => a !== p.agent) });
+      if (any && p.rows.length) { p.rows = allyRoster(p.world, orders, { agents: p.agents.filter(a => a !== p.agent) }); noteAlerts(p); }
     }).catch(() => {}).finally(() => { p.bars = null; });
   }
   // What the people who were asked made of it: told once, when it is over.
@@ -279,6 +335,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     const c = ctx.client, out = { link: checkLink(p), me: own(ctx) };
     const want = new Map(list(c.queries).map(q => [q.what, q.arg]));
     for (const k of Object.keys(p.pages)) if (k.startsWith('detail:') && k !== 'detail:' + want.get('detail')) delete p.pages[k];
+    if (c.version >= 5) Object.assign(out, { kinds: { bots: ORDER_KINDS, people: PERSON_KINDS }, room: p.denied ? null : theRoom(p), alerts: p.denied ? [] : list(p.alerts?.list()), talk: p.denied ? [] : p.talk });
     if (p.denied) return out;
     const agent = want.get('detail');
     if (agent && p.rows.some(r => r.agent === agent)) {
@@ -339,7 +396,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     let p = people.get(c.agent);
     if (!p || p.pid !== c.pid) {
       if (p && now() - p.seenAt < GONE_MS && p.held.size) return p;               // two clients for one character: the first keeps it
-      p = { agent: c.agent, pid: c.pid, held: new Map(), told: new Map(), news: new Map(), sent: new Set(), asked: new Map(), pages: {}, link: { state: 'up', since: now(), why: null }, linkOk: now(), rows: [], world: null, playingAt: 0, readAt: 0, denied: 'asking the harness', problem: null };
+      p = { agent: c.agent, pid: c.pid, held: new Map(), told: new Map(), news: new Map(), sent: new Set(), asked: new Map(), talk: [], heard: new Set(), alerts: null, pages: {}, link: { state: 'up', since: now(), why: null }, linkOk: now(), rows: [], world: null, playingAt: 0, readAt: 0, denied: 'asking the harness', problem: null };
       people.set(c.agent, p);
     }
     p.character = c.character; p.seenAt = now(); p.client = c; p.agents = ctx.agents.map(a => a.agent).filter(a => /^[A-Za-z0-9_-]{1,64}$/.test(a)).slice(0, 40);
@@ -372,7 +429,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     p.focus = t?.id ?? null;
     for (const r of p.rows) if (r.driver === 'person' && r.order?.kind === 'assist' && p.asked.has(r.order.order_id))
       await ask(p, r.agent, { kind: 'assist', leader: c.character, ...(t ? { target_id: t.id, target_name: t.name } : {}) }).catch(() => {});
-    for (const l of p.held.values()) await dispatchAllyRequest(reader, book(), 'focus', { order_id: id(), lease_token: l.token, target: t ? { id: t.id, name: t.name } : null });
+    for (const l of p.held.values()) await dispatchAlly(reader, book(), 'focus', { order_id: id(), lease_token: l.token, target: t ? { id: t.id, name: t.name } : null });
   }
 
   // ---------------------------------------------------------------- from words to orders
@@ -468,45 +525,135 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
       });
     }
     if (k === 'safety') return each(() => ({ kind: k, on: r.on }));
+    if (c.version >= 5) { const made = buildNew(p, r, room, each, not); if (made) return made; }
     if (['hold', 'rest', 'stand_down'].includes(k)) return each(() => ({ kind: k }));
     return refuse(`unknown order "${k}"`);
+  }
+
+  /** The kinds of protocol 5. Null for an old one. */
+  function buildNew(p, r, room, each, not) {
+    const c = p.client, k = r.kind, me = { leader: c.character }, some = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+    const person = a => p.rows.find(x => x.agent === a)?.driver === 'person';
+    // The item as the game writes it, from the pack of the one who is asked; "herbs" is "herb".
+    const item = a => r.name === undefined ? undefined : list(p.world?.inventory?.[a]).find(i => sameKind(i.name, r.name))?.name ?? r.name;
+    switch (k) {
+      case 'retreat': return each(() => some({ kind: k, room: r.room }));
+      case 'support': if (!['heal', 'buff'].includes(r.what)) refuse('help how? heal or buff'); return each(() => ({ kind: k, ...me, what: r.what }));
+      case 'equip': if (r.what !== 'best' && !r.name) refuse('wear what?'); return each(a => r.name ? { kind: k, item: item(a) } : { kind: k, what: 'best' });
+      case 'unequip': case 'use': if (!r.name) refuse(`${ASKED[k]} what?`); return each(a => ({ kind: k, item: item(a) }));
+      case 'eat': return each(a => some({ kind: k, item: item(a) }));
+      case 'errand':
+        if (!['buy', 'sell', 'bank', 'restock'].includes(r.what)) refuse('which errand? buy, sell, bank or restock');
+        if (r.what === 'buy' && !r.name) refuse('buy what?');
+        return each(() => some({ kind: k, what: r.what, ...(r.what === 'buy' ? { item: r.name, amount: r.amount ?? 1 } : {}), bank_rest: r.bank_rest }));
+      case 'receive': return each(() => some({ kind: k, ...me, item: r.name, amount: r.amount, shillings: r.shillings }));
+      case 'give': if (!r.name) refuse('give what?');
+        return each(a => { if (!person(a)) { not.set(a, 'is a bot: use bring'); return null; } return some({ kind: k, ...me, item: r.name, amount: r.amount }); });
+      case 'formation': {
+        if (!['line', 'column', 'wedge'].includes(r.shape)) refuse('which formation? line, column or wedge');
+        const at = r.col ? { col: r.col, row: r.row } : r.here ? c.place && { col: c.place.col, row: c.place.row } : null;
+        if (r.here && !at) refuse('the client did not say where you stand');
+        return each(() => some({ kind: k, ...me, shape: r.shape, facing: r.facing ?? c.place?.facing ?? undefined, ...at }));
+      }
+      case 'stance': if (!['passive', 'defensive', 'aggressive'].includes(r.stance)) refuse('which stance? passive, defensive or aggressive'); return each(() => ({ kind: k, stance: r.stance }));
+      case 'say': if (!r.text) refuse('say what?'); if (r.text.length > 200) refuse('that is too long: 200 characters at most'); return each(() => some({ kind: k, text: r.text, to: r.to }));
+      case 'rest': return each(() => some({ kind: k, until: r.until }));
+      default: return null;
+    }
+  }
+
+  /** One request for several bots, a lease for each: a formation, or "one of you". */
+  async function together(p, agents, order, more = {}) {
+    const order_id = id(), leases = Object.fromEntries(agents.map(a => [a, p.held.get(a).token]));
+    for (const a of agents) p.sent.add(`${order_id} ${a}`);
+    return dispatchAlly(reader, book(), 'orders', { order_id, broker_pid: p.held.get(agents[0]).pid, agents, leases, order, ...more });
+  }
+  /** Which one: the harness chooses among those that can. Only the chosen one changes what it does, and the others go back to their work. */
+  async function pickOne(p, each, not) {
+    const before = new Set(p.held.keys());
+    for (const [a, reason] of await lead(p, [...each.keys()])) { each.delete(a); not.set(a, reason); }
+    if (!each.size) return;
+    const orders = [...each.values()], first = JSON.stringify(orders[0]);
+    // Orders that differ from bot to bot (each its own spell) cannot be one request: then the nearest does it.
+    const near = a => { const x = p.rows.find(r => r.agent === a); return x?.room?.num === theRoom(p) ? apart(x.at, p.client.place) : 1000; };
+    let chosen = null;
+    try {
+      const alike = orders.every(o => JSON.stringify(o) === first), agents = alike ? [...each.keys()] : [[...each.keys()].sort((a, b) => near(a) - near(b))[0]];
+      const got = await together(p, agents, each.get(agents[0]), agents.length > 1 ? { pick: 'one' } : {});
+      chosen = got.picked ?? got.orders?.[0]?.agent ?? agents[0]; not.clear();
+    } finally {
+      for (const a of [...each.keys()]) if (a !== chosen) { each.delete(a); if (!before.has(a)) await letGo(p, a); }
+    }
   }
 
   async function give(p, args, ctx) {
     await p.reading;
     p.readAt = now(); await refresh(p, ctx);              // who is where now, not two seconds ago
     if (p.denied) refuse(p.denied);
-    const r = args.line === undefined ? menuOrder(args)
-      : parseOrderLine(args.line, [...p.rows.flatMap(x => [x.character, x.agent]).filter(Boolean), ...p.client.groups.map(g => g.name)]);
-    const room = roomOf(p), not = new Map();
+    const five = p.client.version >= 5, r = args.line === undefined ? menuOrder(args, five)
+      : parseOrderLine(args.line, [...p.rows.flatMap(x => [x.character, x.agent]).filter(Boolean), ...p.client.groups.map(g => g.name)], { version: p.client.version });
+    const room = roomOf(p), not = new Map(), queued = r.mode === 'queue' ? { mode: 'queue' } : {};
     let wanted = listeners(p, r.who, room);
+    if (r.pick) {
+      wanted = wanted.filter(a => p.rows.some(x => x.agent === a && x.driver === 'bot')); if (!wanted.length) refuse('only bots can be picked from');
+      if (r.kind === 'heal' && !r.id && ['', 'me'].includes(fold(r.at ?? ''))) Object.assign(r, { kind: 'support', what: 'heal' });
+    }
     if (r.kind === 'stand_down') { const under = a => p.held.has(a) || p.rows.some(x => x.agent === a && x.driver === 'person' && x.order); if (wanted.some(under)) wanted = wanted.filter(under); else refuse('they are not under your orders'); }
     const each = build(p, r, wanted, room, not);
     const persons = new Set(p.rows.filter(x => x.driver === 'person').map(x => x.agent)), said = [];
+    if (r.pick) await pickOne(p, each, not);
+    // Bots stand in the first places and people after them, so who comes is settled before anybody is asked.
+    const ranks = r.kind === 'formation' ? [...each.keys()].filter(a => !persons.has(a)) : [];
+    if (ranks.length) {
+      for (const [a, reason] of await lead(p, ranks)) { each.delete(a); not.set(a, reason); }
+      const come = ranks.filter(a => each.has(a));
+      if (come.length) try { for (const x of list((await together(p, come, each.get(come[0]), queued)).refused)) { each.delete(x.agent); not.set(x.agent, sentence(x.error)); } }
+      catch (e) { for (const a of come) { each.delete(a); not.set(a, sentence(e)); } }
+      let place = come.length; for (const a of each.keys()) if (persons.has(a)) each.set(a, { ...each.get(a), first_place: ++place });
+    }
     for (const a of [...each.keys()]) if (persons.has(a)) {
       const row = p.rows.find(x => x.agent === a);
       if (!row.askable) { each.delete(a); not.set(a, 'takes no orders'); continue; }
+      if (r.mode === 'queue' && row.order) { each.delete(a); not.set(a, 'takes one order at a time'); continue; }
       try { await ask(p, a, each.get(a)); said.push(a); } catch (e) { each.delete(a); not.set(a, sentence(e)); }
     }
-    for (const [a, reason] of await lead(p, [...each.keys()].filter(a => !persons.has(a)))) { each.delete(a); not.set(a, reason); }
-    await Promise.all([...each].filter(([a]) => !persons.has(a)).map(async ([agent, order]) => {
+    const single = r.pick || ranks.length ? [] : [...each.keys()].filter(a => !persons.has(a));
+    for (const [a, reason] of await lead(p, single)) { each.delete(a); not.set(a, reason); }
+    await Promise.all([...each].filter(([a]) => single.includes(a)).map(async ([agent, order]) => {
       const l = p.held.get(agent), order_id = id();
       try {
         p.sent.add(order_id); if (p.sent.size > 400) p.sent.delete(p.sent.values().next().value);
-        await dispatchAllyRequest(reader, book(), 'orders', { order_id, broker_pid: l.pid, agents: [agent], lease_token: l.token, order });
+        await dispatchAlly(reader, book(), 'orders', { order_id, broker_pid: l.pid, agents: [agent], lease_token: l.token, order, ...queued });
       } catch (e) { each.delete(agent); not.set(agent, sentence(e)); }
     }));
     startTimer();
     const what = [...each.values()][0], name = r.name ?? what?.name ?? '';
-    const label = [ASKED[r.kind], ['attack', 'attack_all', 'take', 'take_all'].includes(r.kind) ? what?.name ?? name : r.kind === 'bring' ? `${r.amount ?? 1} ${what?.item ?? name}` : r.kind === 'cast' ? r.spell : r.kind === 'safety' ? (r.on ? 'on' : 'off') : r.room ? `(room ${r.room})` : ''].filter(Boolean).join(' ');
+    const label = five && newLabel(r, what) || [ASKED[r.kind], ['attack', 'attack_all', 'take', 'take_all'].includes(r.kind) ? what?.name ?? name : r.kind === 'bring' ? `${r.amount ?? 1} ${what?.item ?? name}` : r.kind === 'cast' ? r.spell : r.kind === 'safety' ? (r.on ? 'on' : 'off') : r.room ? `(room ${r.room})` : ''].filter(Boolean).join(' ');
     const reasons = new Map(); for (const [a, reason] of not) reasons.set(reason, [...reasons.get(reason) ?? [], nameOf(p, a)]);
     return { ok: each.size > 0, message: [each.size ? `${label}: ${[...each.keys()].map(a => nameOf(p, a) + (said.includes(a) && r.kind !== 'stand_down' ? ' (asked)' : '')).join(', ')}` : '', ...[...reasons].map(([reason, n]) => `${n.join(', ')}: ${reason}`)].filter(Boolean).join('  |  ') || 'nobody could do that' };
   }
 
-  function menuOrder(args) {
+  function newLabel(r, what) {
+    const then = r.mode === 'queue' ? 'then ' : '', item = what?.item ?? r.name ?? '', many = r.amount ? `${r.amount} ` : '';
+    const words = { support: r.what === 'buff' ? 'buff me' : 'heal me', equip: r.name ? `wear ${item}` : 'gear up', unequip: `take off ${item}`, use: `use ${item}`, eat: `eat ${item}`.trim(),
+      errand: r.what === 'buy' ? `buy ${many}${item}` : r.what, receive: r.shillings ? `take ${r.shillings} shillings from me` : item ? `take ${many}${item} from me` : 'take my trade', give: `give me ${r.amount ?? 1} ${item}`,
+      formation: `formation ${r.shape}`, stance: r.stance, say: r.to ? `tell ${r.to}` : 'say', rest: r.until ? 'rest until recovered' : 'rest', retreat: r.room ? `retreat (room ${r.room})` : 'retreat' }[r.kind];
+    return words ? then + words : then && `then ${ASKED[r.kind]}${r.name ? ` ${r.name}` : r.room ? ` (room ${r.room})` : ''}`;
+  }
+
+  function menuOrder(args, five) {
     const n = k => /^\d{1,10}$/.test(args[k] ?? '') && Number(args[k]) > 0 ? Number(args[k]) : undefined, t = k => String(args[k] ?? '').trim() || undefined;
     const r = { who: (t('who') ?? 'all').split(',').map(s => s.trim()).filter(Boolean), kind: args.order, id: n('id'), name: t('name'), col: n('col'), row: n('row'), spell: t('spell'), room: n('room'), at: t('at'), amount: n('amount') };
     if (['safety_on', 'safety_off'].includes(r.kind)) { r.on = r.kind === 'safety_on'; r.kind = 'safety'; }
+    if (five) {
+      r.name ??= t('item');
+      for (const k of ['what', 'shape', 'stance', 'text', 'to', 'until']) if (t(k)) r[k] = t(k);
+      if (t('shillings')) r.shillings = n('shillings') ?? refuse('how many shillings?');
+      if (t('facing')) { const turn = /^\d{1,3}$/.test(t('facing')) ? Number(t('facing')) : 360; if (turn > 359) refuse('facing is 0 to 359'); r.facing = turn; }
+      if (t('bank_rest')) r.bank_rest = t('bank_rest') === 'true';
+      if (t('pick')) { if (t('pick') !== 'one') refuse('pick can only be one'); r.pick = 'one'; }
+      if (t('mode') === 'queue') r.mode = 'queue';
+    }
     if (r.kind === 'bring' && !r.name) refuse('bring what?');
     if (!r.col !== !r.row) refuse('a spot needs both column and row');
     if (r.id && !r.name) refuse('a target needs its name');
@@ -517,7 +664,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     const p = see(ctx);
     if (!p) return { ok: false, message: 'this account is not in the fleet, so it leads nobody' };
     if (p.pid !== ctx.client.pid) return { ok: false, message: p.denied };
-    const work = p.giving = (p.giving ?? Promise.resolve()).then(() => give(p, args, ctx)).catch(e => ({ ok: false, message: sentence(e) }));   // in the order they were given
+    const work = p.giving = (p.giving ?? Promise.resolve()).then(() => give(p, args, ctx)).catch(e => ({ ok: false, message: e.ours && ctx.client.version >= 5 ? e.message : sentence(e) }));   // in the order they were given
     const first = await Promise.race([work, new Promise(res => setTimeout(res, ANSWER_MS, null).unref?.())]);
     if (first) return first;
     work.then(a => p.notice(a.message, a.ok));
@@ -532,6 +679,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
       here: room !== null && r.room?.num === room, led: p.held.has(r.agent), object_id: r.object_id, health: r.health, mana: r.mana, vigor: r.vigor,
       askable: r.askable, shared: r.shared, age_ms: r.age_ms, asked: r.order ?? (r.recent[0] && now() - (r.recent[0].changed_at ?? 0) < 5000 ? r.recent[0] : null),
       order: r.driver === 'person' ? orderText(r.order) || (r.activity ?? '') : p.held.has(r.agent) ? orderText(orders?.state(r.agent).order) || 'waiting for orders' : r.activity ?? '',
+      stance: r.stance ?? null, formation: r.formation ?? r.order?.formation ?? null, purse: r.purse ?? null, to: r.order?.to ?? null, queued: list(r.queued),
       alert: r.alerts.map(a => a.text).join(', '), spells: r.driver === 'bot' ? list(p.world?.spells?.[r.agent]).map(s => ({ name: s.name, targets: s.targets })) : [] }));
   }
   // Without the map: only a room some bot stands in can hold a bot. Hazar and Raza share their files, so

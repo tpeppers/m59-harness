@@ -190,7 +190,7 @@ test('the files: protocol 3 carries all of it, older clients see none of it', ()
 
 // ---- protocol 4
 const CORA = () => ({ agent: 'p-0123456789ab', character: 'Cora', driver: 'person', askable: true, shared: { pack: true, vault: false, abilities: false, vitals: false }, room: { num: 200, name: 'Inn' }, seen_at: Date.now(), order: null, recent: [] });
-function four(change = () => {}) {
+function four(change = () => {}, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'm59-desk4-')); writeFileSync(join(dir, 'token'), 'key');
   const broker = new Broker(), cora = CORA(), asked = [], plain = broker.fetch; broker.down = false; change(broker, cora);
   broker.fetch = async (url, init) => {
@@ -200,16 +200,16 @@ function four(change = () => {}) {
     if (u.pathname === '/orders/v1/ask') { const b = JSON.parse(init.body); asked.push(b); cora.order = { order_id: b.id, agent: b.agent, kind: b.order.kind, state: 'asked', detail: 'asked' }; return json({ order: cora.order }); }
     if (u.pathname === '/rts/v1/ally-detail') return json({ agent: u.searchParams.get('agent'), driver: 'bot', vitals: { state: 'known', at: 5 }, pack: { state: 'known', at: 5, items: [{ id: 1, name: 'giant mace', amount: 1, worn: true }, { id: 2, name: 'herb', amount: 30, worn: null }] },
       vault: { state: 'never-read', at: null }, abilities: { state: 'known', at: 6, skills: [{ name: 'dodge', percent: 41 }], spells: [], gains: [{ kind: 'skill', name: 'dodge', from: 40, to: 41, at: 7 }] } });
-    if (u.pathname === '/rts/v1/read') { const v = broker.read(u.searchParams.getAll('agent')); v.inventory = { t1: [], t2: [{ id: 2, name: 'Herb', amount: 30 }], t3: [{ id: 3, name: 'Herb', amount: 3 }] }; if (u.searchParams.has('people')) v.people = [structuredClone(cora)]; return json(v); }
+    if (u.pathname === '/rts/v1/read') { const v = broker.read(u.searchParams.getAll('agent')); v.inventory = { t1: [], t2: [{ id: 2, name: 'Herb', amount: 30 }], t3: [{ id: 3, name: 'Herb', amount: 3 }] }; if (u.searchParams.has('people')) v.people = [structuredClone(cora), ...(broker.me ? [broker.me] : [])]; return json(v); }
     return plain(url, init);
   };
-  let now = Date.now(); const provider = createAlliesProvider({ fleet: 'lab', fetchImpl: broker.fetch, autoTick: false, log: () => {}, now: () => now, loadMap: () => JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url))) });
+  let now = Date.now(); const provider = createAlliesProvider({ fleet: 'lab', fetchImpl: broker.fetch, autoTick: false, log: () => {}, now: () => now, loadMap: () => JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url))), ...options });
   const st = { messages: [] }, client = { version: 4, agent: 'me', pid: 500, character: 'Leader', player_id: 10, visible: true, room: [], target: null, groups: [], queries: [], vitals: { health: { value: 7, max: 9 } }, place: { resource: 7, security: 99, col: 8, row: 8 } };
   const ctx = () => ({ fleet: 'lab', dir, substrate: dir, harness: dir, agents: AGENTS, desk: st, log: () => {}, client });
   return { broker, cora, asked, st, client, dir, tick: ms => { now += ms; },
     async pass() { const c = ctx(); await provider.entries(c); await new Promise(r => setTimeout(r, 30)); return st; },
     async run(entry, args) { const c = ctx(); return runRequest({ entry, args }, await gatherEntries([provider], c), c); },
-    file: () => renderPlanView({ version: 4, pid: 500, ack: 0, allies: st.allies, notices: st.notices, sheet: st.sheet }).split('\n'), end: () => rmSync(dir, { recursive: true, force: true }) };
+    file: (version = 4) => renderPlanView({ version, pid: 500, ack: 0, allies: st.allies, notices: st.notices, sheet: st.sheet }).split('\n'), end: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('people are in the list and are asked; what became of it is told once', async () => {
@@ -257,4 +257,128 @@ test('a wound is on a visible client within a second, for the listed bots only, 
   assert.equal(hp(), 12); assert.ok(told, 'the file is written again'); assert.ok(Date.now() - from <= 1000, `${Date.now() - from}`);
   assert.deepEqual([...broker.asked].sort(), ['t1', 't2', 't3']); assert.ok(broker.reads - reads <= 1);
   ctx.client.visible = false; assert.equal(provider.live(ctx), false, 'nothing for a client that shows nothing'); rmSync(dir, { recursive: true, force: true });
+});
+
+// ---- protocol 5
+/** The order layer, as the contract says it answers: a stand-in that keeps what it was sent. */
+function five(answer = () => ({})) {
+  const sent = [], lines = [], states = {};
+  const book = { active: false, tick: async () => {}, state: a => states[a] ?? { order: null, queued: [], recent: [] }, talk: { list: () => lines } };
+  const dispatchAlly = async (reader, allies, op, body) => { sent.push(body); const got = answer(body); if (got instanceof Error) throw got; return { orders: body.agents.map(agent => ({ agent })), ...got }; };
+  const seen = [], createAlerts = () => { const events = []; return { note: rows => { seen.push(rows.map(r => r.agent)); for (const r of rows) if (r.health?.value === 50 && !events.length) events.push({ id: 't2-hurt-7', agent: r.agent, kind: 'hurt', at: 7, room: r.room, text: 'Miss Piggy is badly hurt' }); }, list: () => events }; };
+  const w = four(() => {}, { makeOrders: () => book, dispatchAlly, extras: { createAlerts } }); let t = Date.now();
+  w.client.version = 5; w.client.place.facing = 45;
+  const sync = () => { const d = Date.now(); w.tick(d - t); t = d; };
+  return Object.assign(w, { sent, lines, states, async say(line) { sync(); return w.run('ally.line', { line }); }, async menu(args) { sync(); return w.run('ally.order', args); }, last: () => sent.at(-1) });
+}
+
+test('protocol 5: the words of the new orders', () => {
+  const p = s => { const { who, kind, ...rest } = parseOrderLine(s, ['Kermit', 'Miss Piggy', 'tanks'], { version: 5 }); return [who.join('+'), kind, rest]; };
+  for (const [line, ...want] of [
+    ['kermit retreat', 'kermit', 'retreat', {}], ['all retreat to room 106', 'all', 'retreat', { room: 106 }], ['buff me', 'all', 'support', { what: 'buff' }], ['tanks gear up', 'tanks', 'equip', { what: 'best' }],
+    ['kermit wear the Plate Armor', 'kermit', 'equip', { name: 'plate armor' }], ['kermit take off helmet', 'kermit', 'unequip', { name: 'helmet' }], ['kermit take helmet', 'kermit', 'take', { name: 'helmet' }],
+    ['kermit use potion', 'kermit', 'use', { name: 'potion' }], ['all eat', 'all', 'eat', {}], ['kermit eat some bread', 'kermit', 'eat', { name: 'bread' }], ['kermit buy 20 herbs', 'kermit', 'errand', { what: 'buy', amount: 20, name: 'herbs' }],
+    ['kermit bank', 'kermit', 'errand', { what: 'bank' }], ['kermit accept', 'kermit', 'receive', {}], ['kermit accept 100 shillings', 'kermit', 'receive', { shillings: 100 }], ['kermit accept 10 herbs', 'kermit', 'receive', { amount: 10, name: 'herbs' }],
+    ['kermit give me 3 herbs', 'kermit', 'give', { amount: 3, name: 'herbs' }], ['all formation wedge', 'all', 'formation', { shape: 'wedge' }], ['form a line here', 'all', 'formation', { shape: 'line', here: true }],
+    ['tanks passive', 'tanks', 'stance', { stance: 'passive' }], ['kermit say Hello  There, Friend', 'kermit', 'say', { text: 'Hello There, Friend' }], ['kermit tell miss piggy Come Here', 'kermit', 'say', { to: 'miss piggy', text: 'Come Here' }],
+    ['kermit rest until recovered', 'kermit', 'rest', { until: 'recovered' }], ['all rest', 'all', 'rest', {}], ['one of tanks heal me', 'tanks', 'heal', { pick: 'one' }], ['one hold', 'all', 'hold', { pick: 'one' }], ['kermit then go 38', 'kermit', 'go', { mode: 'queue', room: 38 }],
+  ]) assert.deepEqual(p(line), want, line);
+  for (const [line, words] of [['kermit formation circle', /line, column or wedge/], ['kermit wear', /equip what/], ['kermit buy', /buy what/], ['kermit say', /say what/], ['kermit tell bob', /tell whom what/], ['kermit dance', /retreat/]]) assert.throws(() => p(line), words);
+});
+
+test('protocol 5: every new order goes out in the contract\'s shape, from the menu and typed', async () => {
+  const w = five(); await w.pass(); await w.pass(); const L = { leader: 'Leader' };
+  for (const [args, order, message] of [
+    [{ order: 'retreat' }, { kind: 'retreat' }, 'retreat'], [{ order: 'retreat', room: '106' }, { kind: 'retreat', room: 106 }, 'retreat (room 106)'], [{ order: 'support', what: 'heal' }, { kind: 'support', ...L, what: 'heal' }, 'heal me'],
+    [{ order: 'equip', what: 'best' }, { kind: 'equip', what: 'best' }, 'gear up'], [{ order: 'equip', item: 'herbs' }, { kind: 'equip', item: 'Herb' }, 'wear Herb'], [{ order: 'unequip', name: 'herb' }, { kind: 'unequip', item: 'Herb' }, 'take off Herb'],
+    [{ order: 'use', name: 'herb' }, { kind: 'use', item: 'Herb' }, 'use Herb'], [{ order: 'eat' }, { kind: 'eat' }, 'eat'], [{ order: 'errand', what: 'buy', name: 'Herb', amount: '20', bank_rest: 'true' }, { kind: 'errand', what: 'buy', item: 'Herb', amount: 20, bank_rest: true }, 'buy 20 Herb'],
+    [{ order: 'errand', what: 'sell' }, { kind: 'errand', what: 'sell' }, 'sell'], [{ order: 'receive', shillings: '100' }, { kind: 'receive', ...L, shillings: 100 }, 'take 100 shillings from me'], [{ order: 'receive' }, { kind: 'receive', ...L }, 'take my trade'],
+    [{ order: 'stance', stance: 'passive' }, { kind: 'stance', stance: 'passive' }, 'passive'], [{ order: 'say', text: 'Hello there', to: 'Cora' }, { kind: 'say', text: 'Hello there', to: 'Cora' }, 'tell Cora'], [{ order: 'rest', until: 'recovered' }, { kind: 'rest', until: 'recovered' }, 'rest until recovered'],
+  ]) { assert.deepEqual(await w.menu({ who: 't2', ...args }), { ok: true, message: `${message}: Miss Piggy` }); assert.deepEqual(w.last().order, order); assert.deepEqual([w.last().agents, w.last().mode], [['t2'], undefined]); }
+  assert.deepEqual(await w.say('miss piggy then go 38'), { ok: true, message: 'then go there (room 38): Miss Piggy' }); assert.equal(w.last().mode, 'queue');
+  for (const [args, words] of [[{ order: 'errand' }, /which errand/], [{ order: 'errand', what: 'heal' }, /not one of the offered/], [{ order: 'equip' }, /wear what/], [{ order: 'say' }, /say what/], [{ order: 'say', text: 'x'.repeat(201) }, /200 characters/],
+    [{ order: 'formation', shape: 'line', facing: '400' }, /0 to 359/], [{ order: 'give', name: 'herb' }, /is a bot: use bring/], [{ order: 'dance' }, /not one of the offered/]]) { const n = w.sent.length, r = await w.menu({ who: 't2', ...args }); assert.equal(r.ok, false); assert.match(r.message, words); assert.equal(w.sent.length, n); }
+  w.end();
+});
+
+test('protocol 5: a formation is one request, a lease for each bot; people stand in the places after them', async () => {
+  const w = five(); await w.pass(); await w.pass();
+  assert.deepEqual(await w.say('cora, miss piggy, kermit formation wedge'), { ok: true, message: 'formation wedge: Cora (asked), Miss Piggy, Kermit' });
+  assert.equal(w.sent.length, 1); assert.deepEqual([w.last().agents, w.last().leases, w.last().lease_token], [['t2', 't1'], { t2: 'm59l_lease_for_t2', t1: 'm59l_lease_for_t1' }, undefined]);
+  assert.deepEqual(w.last().order, { kind: 'formation', leader: 'Leader', shape: 'wedge', facing: 45 }); assert.deepEqual(w.asked.at(-1).order, { ...w.last().order, first_place: 3 });
+  await w.menu({ who: 't1', order: 'formation', shape: 'line', col: '4', row: '5', facing: '90' }); assert.deepEqual(w.last().order, { kind: 'formation', leader: 'Leader', shape: 'line', facing: 90, col: 4, row: 5 });
+  await w.say('kermit formation line here'); assert.deepEqual([w.last().order.col, w.last().order.row], [8, 8]);
+  w.broker.refuse.t3 = 'agent is busy: supply'; assert.match((await w.say('gonzo, cora formation line')).message, /^formation line: Cora \(asked\) {2}\| {2}Gonzo: they are busy/); assert.equal(w.asked.at(-1).order.first_place, 1); w.end();
+});
+
+test('protocol 5: one of them: the harness picks, the others go back to their work, and nobody says why', async () => {
+  const w = five(b => b.pick ? { picked: 't2' } : {}); await w.pass(); await w.pass(); await w.say('gonzo hold');
+  assert.deepEqual(await w.say('one of kermit, miss piggy, gonzo heal me'), { ok: true, message: 'heal me: Miss Piggy' });
+  assert.deepEqual([w.last().order, w.last().pick, w.last().agents], [{ kind: 'support', leader: 'Leader', what: 'heal' }, 'one', ['t1', 't2', 't3']]);
+  assert.deepEqual([...w.broker.leases.values()].sort(), ['t2', 't3'], 'Kermit was asked for nothing else; Gonzo was led before');
+  assert.match((await w.say('one of cora hold')).message, /only bots/); w.end();
+  const none = five(b => b.pick ? Object.assign(new Error('one knows no healing spell, one has no mana'), { code: 'nobody-can', status: 409 }) : {}); await none.pass(); await none.pass();
+  assert.deepEqual(await none.say('one of kermit, miss piggy heal me'), { ok: false, message: 'one knows no healing spell, one has no mana' }); assert.equal(none.broker.leases.size, 0); none.end();
+});
+
+test('protocol 5: a person is asked for what a person can be asked; the refusal comes in words', async () => {
+  const w = five(); await w.pass(); await w.pass();
+  for (const [line, order] of [['cora retreat', { kind: 'retreat' }], ['cora use mace', { kind: 'use', item: 'mace' }], ['cora wear mace', { kind: 'equip', item: 'mace' }], ['cora rest', { kind: 'rest' }], ['cora give me 2 herbs', { kind: 'give', leader: 'Leader', item: 'herbs', amount: 2 }]]) { w.cora.order = null; assert.equal((await w.say(line)).ok, true, line); assert.deepEqual(w.asked.at(-1).order, order); }
+  assert.match((await w.say('cora then hold')).message, /one order at a time/); assert.equal(w.broker.sent('commander_lease').length, 0); w.end();
+});
+
+test('protocol 5: the file: kinds, my room, stance, place, purse, marks, the queue, alerts and talk', async () => {
+  const w = five(); w.states.t1 = { order: { order_id: 'x', kind: 'attack', state: 'doing', to: { object_id: 70, name: 'giant rat' } }, queued: [{ kind: 'go', title: 'Go to Tos', to: { room: 101, col: 4, row: 5 } }, { kind: 'rest', title: 'Rest', to: null }], recent: [] };
+  await w.pass(); await w.pass(); await w.say('kermit hold'); w.tick(2500); await w.pass(); await w.pass(); const f = () => w.file(5), has = l => assert.ok(f().includes(l), l + '\n' + f().join('\n').slice(0, 2500));
+  assert.match(f()[0], /^M59PLAN\t5\t/); has('AT\t200'); assert.match(f().find(l => l.startsWith('OK\t')), /^OK\tgo,hold,.*\tgo,hold,.*,retreat,formation,give,use,equip,rest,stand_down$/);
+  assert.match(f().find(l => l.startsWith('BY\tt1')), /^BY\tt1\t-\t-\t-\t-\t-\t-\t-\t70\tgiant%20rat$/); has('BQ\tt1\t1\tgo\tGo%20to%20Tos\t101\t4\t5\t-\t-'); has('BQ\tt1\t2\trest\tRest\t-\t-\t-\t-\t-');
+  has('V\tt2-hurt-7\tt2\thurt\t7\t200\tRoom%20200\tMiss%20Piggy%20is%20badly%20hurt');
+  const order = f().map(l => l.split('\t')).filter(l => l[1] === 't1').map(l => l[0]); assert.deepEqual(order.slice(0, 5), ['B', 'BX', 'BY', 'BQ', 'BQ']);
+  w.client.place = { resource: 1, security: 1, col: 1, row: 1 }; await w.pass(); await w.pass(); has('AT\t-');
+  const row = { agent: 't1', name: 'K', driver: 'bot', room: '', spells: [], stance: 'defensive', formation: { shape: 'wedge', place: 2 }, purse: 120, to: { room: 101, col: null, row: null }, queued: [], order: '', alert: '' };
+  const talk = [{ id: 't1-7-1', agent: 't1', from: 'Kermit', text: 'I hear you.', at: 7 }], lines = renderPlanView({ version: 5, pid: 1, ack: 0, allies: [row], sheet: { talk } }).split('\n');
+  assert.ok(lines.includes('BY\tt1\tdefensive\twedge\t2\t120\t101\t-\t-\t-\t-')); assert.ok(lines.includes('TK\tt1-7-1\tt1\t7\tKermit\tI%20hear%20you.')); assert.ok(lines.includes('AT\t-')); w.end();
+});
+
+test('protocol 5: Hazar and Raza share files, and my room is said only when the broker knows it', async () => {
+  const map = JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url))), raza = map.rooms[1012];
+  for (const known of [null, 1012]) {
+    const w = five(); w.client.place = { resource: raza.roomRsc, security: raza.roo.security, col: 5, row: 5 };
+    if (known) w.broker.me = { agent: 'me', room: { num: known } };
+    await w.pass(); await w.pass(); await w.pass(); assert.ok(w.file(5).includes(`AT\t${known ?? '-'}`), String(known)); w.end();
+  }
+});
+
+test('protocol 5: the request, with the way the person looks', () => {
+  const now = Date.now(), text = (v, p) => [`M59PLANREQ\t${v}\t${now}\t500\t${enc('h:1')}\tacc\tLeader\t10\t1`, p, 'END', ''].join('\n'), place = (v, p) => parsePlanRequest(text(v, p), now)?.place ?? null;
+  assert.deepEqual(place(5, 'P\t7\t99\t8\t9\t270'), { resource: 7, security: 99, col: 8, row: 9, facing: 270 }); assert.deepEqual(place(5, 'P\t7\t99\t8\t9\t-'), { resource: 7, security: 99, col: 8, row: 9 });
+  assert.deepEqual(place(5, 'P\t7\t99\t8\t9'), place(4, 'P\t7\t99\t8\t9')); assert.equal(place(4, 'P\t7\t99\t8\t9\t270'), null);
+});
+
+// ---- a protocol 4 client sees what it saw. The fixture was written by the desk from before protocol 5
+// (M59_WRITE_PROTOCOL4=<file> on that checkout); it is never written again from newer code.
+async function whatFourSees() {
+  let t = Date.now(); const sync = () => { const d = Date.now(); w.tick(d - t); t = d; };     // the broker's clock is the real one
+  const w = four(), said = [], steady = l => l.replace(/\b1[0-9]{12}\b/g, 'TIME').replace(/^(BX\t[^\t]*\t[^\t]*\t[^\t]*\t)\d+/, '$1AGE').replace(/desk-[a-z0-9-]+/g, 'ID');
+  w.client.queries = [{ what: 'detail', arg: 't1' }, { what: 'places', arg: 'barloque' }, { what: 'safe', arg: '' }]; await w.pass(); await w.pass(); await w.pass();
+  const file = () => { const f = w.file().map(steady); f[0] = f[0].replace(/^(M59PLAN\t\d+)\t[^\t]+/, '$1\tTIME'); return f; }, first = file();
+  for (const line of ['kermit hold', 'kermit, cora follow', 'gonzo bring 2 herbs', 'kermit retreat', 'all wear mace', 'one of all hold', 'kermit then hold', 'kermit passive', 'kermit say hello', 'all formation line', 'kermit rest until recovered', 'dance'])
+    sync(), said.push([line, await w.run('ally.line', { line })]);
+  for (const args of [{ who: 't1', order: 'retreat' }, { who: 't1', order: 'formation', shape: 'line' }, { who: 'all', order: 'hold', pick: 'one', mode: 'queue' }, { who: 't1', order: 'bring', item: 'herb' }, { who: 'cora', order: 'rest' }, { who: 'all', order: 'heal' }])
+    sync(), said.push([args, await w.run('ally.order', { ...args })]);
+  await new Promise(r => setTimeout(r, 2100)); sync(); await w.pass(); sync(); await w.pass(); const after = file();
+  const c = { fleet: 'lab', dir: w.dir, substrate: w.dir, harness: w.dir, agents: AGENTS, desk: w.st, log: () => {}, client: w.client }, entries = (await gatherEntries([createAlliesProvider({ fleet: 'lab', fetchImpl: w.broker.fetch, autoTick: false, log: () => {} })], c)).entries;
+  // Rows that carry all the new fields already: none of it may leak into an older reply.
+  const row = { agent: 't1', name: 'Kermit', driver: 'bot', room: 'Inn', here: true, led: true, object_id: 11, health: { value: 9, max: 10 }, mana: null, vigor: null, order: 'holding', alert: '', spells: [], askable: false, shared: null, age_ms: 5,
+    asked: { kind: 'hold', state: 'doing' }, stance: 'passive', formation: { shape: 'line', place: 2 }, purse: 12, to: { room: 200, col: 1, row: 2 }, queued: [{ kind: 'go', title: 'Go', to: null }] };
+  const sheet = { link: { state: 'up', since: 1, why: null }, kinds: { bots: ['go'], people: ['go'] }, room: 200, alerts: [{ id: 'a', agent: 't1', kind: 'hurt', at: 1, room: null, text: 'x' }], talk: [{ id: 'b', agent: 't1', from: 'Kermit', text: 'x', at: 1 }] };
+  const rendered = [1, 2, 3, 4].map(version => renderPlanView({ version, pid: 500, ack: 0, allies: [row], entries, notices: [{ seq: 5, ok: true, text: 'x' }], sheet }, 1e12));
+  w.end(); return JSON.parse(JSON.stringify({ first, said, after, rendered }));
+}
+const PROTOCOL4 = new URL('./fixtures/plan-desk-protocol4.json', import.meta.url);
+if (process.env.M59_WRITE_PROTOCOL4) writeFileSync(process.env.M59_WRITE_PROTOCOL4, JSON.stringify(await whatFourSees(), null, 1) + '\n');
+else test('a protocol 4 client gets what it got before protocol 5: file, form, answers and refusals', async () => {
+  const now = await whatFourSees(), was = JSON.parse(readFileSync(PROTOCOL4, 'utf8'));
+  for (const k of Object.keys(was)) assert.deepEqual(now[k], was[k], k);
+  assert.ok(was.said.find(([l]) => l === 'kermit retreat')[1].ok === false && was.after.length > 20);
 });
