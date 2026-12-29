@@ -209,9 +209,10 @@ export const moreOrders = {
       Promise.resolve().then(call).then(v => { job.value = v; }, e => { job.error = e; }).finally(() => { job.done = true; });
     }
     if (!rec.job.done) return undefined;
-    const job = rec.job, why = String(job.error?.message ?? ''), t = this.now(); rec.job = null;
+    const job = rec.job, why = String(job.error?.message ?? job.value?.error ?? ''), t = this.now(); rec.job = null;
     // The body is still ending its walk through the door, or its keeper sees to its safety: nothing was refused. Asked again.
-    const wait = !job.error ? 0 : /owner is (?:inert|combat)\b/i.test(why) ? 120_000 : /\bbusy\b|still walking|room mismatch: expected/i.test(why) ? 15_000 : 0;
+    // Some tools throw it, others (sell_all) hand it back as `error`.
+    const wait = !why ? 0 : /owner is (?:inert|combat)\b/i.test(why) ? 120_000 : /\bbusy\b|still walking|room mismatch: expected/i.test(why) ? 15_000 : 0;
     if (wait && t - (rec.waits ??= t) < wait) return undefined;
     rec.waits = null;
     if (job.error) throw job.error;

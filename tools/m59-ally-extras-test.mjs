@@ -324,6 +324,10 @@ test('errand: a body that is still ending its walk at the counter is asked again
   const w = setup({ pack: { mace: 1 } }), call = w.orders.io.call; let busy = 3;
   w.orders.io.call = async (tool, a) => { if (a.do === 'sell' && busy-- > 0) throw new Error('busy: tactical travel to room 7'); return call(tool, a); };
   w.give(['a'], { kind: 'errand', what: 'sell' }); assert.deepEqual(await w.end('a', 120), ['done', 'sold 1 mace for 40']);
+  // The real tool hands the word back instead of throwing it.
+  const thrown = w.orders.io.call; busy = 3; w.bots.a.pack.mace = 1;
+  w.orders.io.call = async (tool, a) => a.do === 'sell' && busy-- > 0 ? { error: 'busy: tactical travel to room 7' } : call(tool, a);
+  w.give(['a'], { kind: 'errand', what: 'sell' }); assert.deepEqual(await w.end('a', 120), ['done', 'sold 1 mace for 40']); w.orders.io.call = thrown;
   w.bots.a.pack.mace = 1; busy = 999; w.give(['a'], { kind: 'errand', what: 'sell' }); assert.equal((await w.end('a', 120))[0], 'failed');
 });
 test('errand: a square it cannot stand on again does not spoil the errand', async () => {
