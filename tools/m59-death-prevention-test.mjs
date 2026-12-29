@@ -15,10 +15,10 @@ import { attachSurvivalDecisions, chooseSurvivalDecision, currentSurvivalDecisio
 const healing='This flask, formed from clear glass and topped by a cork, contains a thick blue fluid.  It looks cool and refreshing.';
 const arsenic='The pungent liquid in this bottle contains floating bits of strange matter.';
 const hit='The skeleton stabs you with its attack.';
-async function advance(t,promise) {
+async function advance(t,promise,step=3000) {
   let done=false,result,error;
   promise.then(r=>{done=true;result=r;},e=>{done=true;error=e;});
-  for(let i=0;i<40&&!done;i++){await immediate();t.mock.timers.tick(3000);}
+  for(let i=0;i<120_000/step&&!done;i++){await immediate();t.mock.timers.tick(step);}
   await immediate();assert.ok(done,'operation must settle');if(error)throw error;return result;
 }
 function restFixture(samples,{poison=true}={}) {
@@ -51,6 +51,23 @@ test('damage with no ailment still interrupts and explicit abortOnDamage=false i
   assert.match((await advance(t,restUntil(f.s,{health:1,vigor:0,maxSeconds:8}))).interrupted,/damage/);
   const g=restFixture([{hp:58},{hp:44,text:hit},{hp:68}]);
   assert.equal((await advance(t,restUntil(g.s,{health:1,vigor:0,maxSeconds:8,abortOnDamage:false}))).interrupted,null);
+});
+test('a rest at a wall ends within a second when the person who leads calls it back, not after its eight',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:100000});
+  const timed=async over=>{
+    const {s}=restFixture([{hp:58},{hp:59}],{poison:false}),wall={ok:true,row:10,col:3};
+    s.world={...s.world,route:()=>({hops:[{to:52}]})};s.damagedAt=0;
+    const k=Object.assign(Object.create(Autopilot.prototype),{s,mode:'goap',policy:{},claims:new Map(),tally:{},hold:null,
+      currentRecoveryWall:()=>wall,checkFreeze:()=>false,facultyHeld:()=>false,commanderLeads:()=>true,restIsOver:()=>false,overmatchRested:()=>false,
+      rememberSurvivalJam:()=>null,note:()=>{},playerThreatPresent:()=>false,safety:()=>({fleeAt:0.3}),...over});
+    const d=chooseSurvivalDecision(s,{strategy:'rest_safe',status:'recovering',chosen_refuge:wall}),from=Date.now();
+    setTimeout(()=>{k.retreatAsked={at:Date.now(),room:52};},1000);
+    await advance(t,k.continueSurvivalDecisionStep(),100);const took=Date.now()-from;
+    if(took<8000){assert.equal(currentSurvivalDecision(s)?.id,d.id,'the next pass ends it');await k.continueSurvivalDecisionStep();assert.equal(d.outcome,'retreat');}
+    return took;
+  };
+  const led=await timed({});assert.ok(led>=1000&&led<2000,`led: ${led} ms`);
+  const alone=await timed({commanderLeads:()=>false});assert.ok(alone>=8000,`nobody leads: ${alone} ms`);
 });
 test('poisoned safe-wall recovery reconsiders logoff using the new low health',async t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:100000});

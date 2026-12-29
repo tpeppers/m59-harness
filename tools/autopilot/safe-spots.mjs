@@ -592,7 +592,9 @@ export class SafeSpotsPart {
       // sitting out its 8 s leash with something biting.
       const cancelled=()=>currentSurvivalDecision(s)?.id!==d.id || s.client!==client
         || s.movementWasCancelled?.(generation) || !this.currentRecoveryWall()
-        || (poison?.act&&poison.act!=='none'&&this.poisonExitState?.()?.act==='exit');
+        || (poison?.act&&poison.act!=='none'&&this.poisonExitState?.()?.act==='exit')
+        // Called back and free to go: not at the end of this eight-second rest but now; the next pass ends the decision.
+        || this.retreatGoesOn?.()===true;
       const progress=this._recoveryHealthProgress;
       if(progress?.id!==d.id || progress.hp!==v?.health?.value)
         this._recoveryHealthProgress={id:d.id,hp:v?.health?.value,at:Date.now()};
