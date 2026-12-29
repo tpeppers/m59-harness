@@ -7948,6 +7948,14 @@ function requireRtsRoom(s, expectedRoom, packet, expectedRoomObjectId = null) {
   });
 }
 
+// The proxy's state is polled, so for a moment after a door it names the room the body has left. Ask
+// once more before saying no; the keeper, which has the body, checks the room again in any case.
+async function settledRtsRoom(s, expectedRoom, packet) {
+  if (s instanceof KeeperProxy && Number(s.world?.room?.num) !== Number(expectedRoom))
+    await s.refreshSnapshot().catch(() => null);
+  return requireRtsRoom(s, expectedRoom, packet);
+}
+
 function rtsPacketAuthority({ s, host, port, room, roomObjectId = null,
                               token, leaseToken, validate = null }) {
   return (packet, detail = null) => rtsPacketAuthorityCheck({
@@ -10937,6 +10945,7 @@ const TOOLS = [
       agent: { type: 'string' }, action: { type: 'string', enum: ['attack', 'exit', 'travel'] },
       order_id: { type: 'string' }, binding: { type: 'object' }, target: { type: 'object' },
       control_token: { type: 'string' }, lease_token: { type: 'string' },
+      retarget: { type: 'boolean', description: 'travel only: the walk or journey this lease already has running goes on to this room' },
       server_host: { type: 'string' }, server_port: { type: 'number' },
     }, required: ['agent', 'action', 'order_id', 'binding', 'target', 'control_token',
       'lease_token', 'server_host', 'server_port'] },
@@ -10949,7 +10958,7 @@ const TOOLS = [
         throw new Error('tactical fleet/broker/agent binding mismatch');
       exactRosterAuthority(s, { agent: a.agent, character: b.character,
         host: a.server_host, port: a.server_port });
-      const room = requireRtsRoom(s, b.room, 'tactical-intent');
+      const room = await settledRtsRoom(s, b.room, 'tactical-intent');
       const token = controlToken(a.control_token);
       return s.rtsIntent('tactical', { ...a, control_token: token, room: b.room,
         room_object_id: room.room_object_id, commander_owner: authority.lease.record.owner });
@@ -11078,7 +11087,7 @@ const TOOLS = [
       const authority = requireControlSession(
         s, caller, a.server_host, a.server_port, a.lease_token);
       const room = Number(a.room), col = Number(a.col), row = Number(a.row);
-      const roomBinding = requireRtsRoom(s, room, 'move-intent');
+      const roomBinding = await settledRtsRoom(s, room, 'move-intent');
       const actualRoom = roomBinding.room_num;
       if (!Number.isSafeInteger(col) || !Number.isSafeInteger(row))
         throw new Error('move intent destination must be an integer col/row square');

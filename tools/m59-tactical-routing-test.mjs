@@ -11,7 +11,8 @@ const begin=keeper.indexOf("case 'rts_tactical_intent':");
 const end=keeper.indexOf("case 'rts_move_intent':",begin);
 assert.ok(begin>keeper.indexOf("if (req.method === 'POST' && path === '/action')")&&end>begin);
 assert.equal(keeper.indexOf("case 'rts_tactical_intent':",begin+1),-1);
-const route=Function('name','args','session','autopilot','requireKeeperRtsAuthority','json',
+const AsyncFunction=(async()=>{}).constructor;
+const route=AsyncFunction('name','args','session','autopilot','requireKeeperRtsAuthority','json',
   'startTacticalJob','tacticalJobStatus','credHost','credPort',
   'switch(name){'+keeper.slice(begin,end)+"default:throw Error('unrouted');}");
 let owned=true,packets=0,endpointChecks=0,rosterChecks=0;
@@ -36,8 +37,8 @@ const authority=(args)=>{
   assert.equal(args.room,7);assert.equal(args.room_object_id,200);
   if(!owned)throw Error('lease expired');return c;
 };
-function keeperAction(name,args){let result;
-  route(name,args,session,{policy:{}},()=>authority(args),v=>{result=v;},
+async function keeperAction(name,args){let result;
+  await route(name,args,session,{policy:{}},()=>authority(args),v=>{result=v;},
     startTacticalJob,tacticalJobStatus,'example.invalid',5959);return result;
 }
 class KeeperProxy {
@@ -51,11 +52,28 @@ function brokerHandler(name){
   const to=broker.indexOf('\n    },',run);assert.ok(to>run);
   const body=broker.slice(run+'run: async (a, caller) => {'.length,to);
   return Function('session','KeeperProxy','requireControlSession','COMMANDER_FLEET','process',
-    'exactRosterAuthority','requireRtsRoom','controlToken','requireRtsLocalCaller','requireControlEndpoint',
+    'exactRosterAuthority','settledRtsRoom','controlToken','requireRtsLocalCaller','requireControlEndpoint',
     'return async(a,caller)=>{'+body+'}')(a=>{assert.equal(a,'unit1');return proxy;},KeeperProxy,
     ()=>{endpointChecks++;if(!owned)throw Error('lease expired');return {lease:{record:{owner:'fixture-owner'}}};},
     'fixture',{pid:12},(_s,row)=>{rosterChecks++;assert.equal(row.character,'Example');},
     ()=>({room_object_id:c.room.id}),v=>v,caller=>assert.equal(caller.local,true),()=>{endpointChecks++;});
+}
+// THE ROOM AN ORDER NAMES. The proxy's picture may be a door behind: it is read once more, once. When the body really
+// is in another room the refusal stays, and nothing is sent.
+{
+  const at=broker.indexOf('async function settledRtsRoom'),cut=broker.slice(at,broker.indexOf('\n}',at)+2);assert.ok(at>0);
+  const {exactRtsRoomBinding}=await import('./m59-rts-command.mjs');let reads=0;
+  class Proxy{constructor(seen,really){this.world={room:{num:seen}};this.client={room:{id:seen+100}};this.really=really;}
+    async refreshSnapshot(){reads++;if(this.really===null)throw Error('no answer');this.world={room:{num:this.really}};this.client={room:{id:this.really+100}};}}
+  const settled=Function('KeeperProxy','requireRtsRoom',cut+';return settledRtsRoom;')(Proxy,(s,room,packet)=>
+    exactRtsRoomBinding({expectedRoomNum:room,actualRoomNum:s.world.room.num,roomObjectId:s.client.room.id,packet}));
+  assert.deepEqual(await settled(new Proxy(7,8),8,'t'),{room_num:8,room_object_id:108});assert.equal(reads,1);
+  reads=0;assert.equal((await settled(new Proxy(8,9),8,'t')).room_num,8);assert.equal(reads,0,'no read when they agree');
+  for(const really of [7,9,null]){reads=0;await assert.rejects(settled(new Proxy(7,really),8,'t'),/session is in room \d, not 8/);assert.equal(reads,1);}
+  // Whatever the broker believed, the process with the body checks the room for itself.
+  const args={order_id:'c'.repeat(32),control_token:'c'.repeat(32),lease_token:'fixture-capability',action:'travel',retarget:true,target:{destination_room:9},
+    binding:{agent:'unit1',character:'Example',player_id:101,room:6,room_resource_id:91,room_security_u32:93}};
+  assert.throws(()=>startTacticalJob(session,{policy:{}},args,()=>{}),/room wire identity changed/);assert.equal(session.job,undefined);
 }
 const start=brokerHandler('tactical_intent'),status=brokerHandler('tactical_status');
 const base={agent:'unit1',order_id:'a'.repeat(32),control_token:'a'.repeat(32),lease_token:'fixture-capability',

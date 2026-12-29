@@ -58,10 +58,12 @@ class World {
       if (b.trade && this.t - b.trade.at > 2000 && this.answer) { if (this.answer === 'yes') b.pack[a.item] -= b.trade.n; b.trade = null; }
       return { held: b.pack[a.item], trade: b.trade ? 'open' : null };
     }
-    if (a.retarget && b.job?.kind === 'move') b.job = null;
+    if (this.between?.(b)) throw new Error(`RTS ${tool} authority lost: session is in room ${b.room - 1}, not ${b.room}`);
+    if (a.retarget && b.job?.kind === 'travel' && a.action === 'travel') { if (this.refuse.travel) throw new Error(this.refuse.travel); b.job.a = { ...b.job.a, target: a.target }; return { extended: true, order_id: b.job.token, started_at: b.job.at }; }
+    if (a.retarget && ['move', 'travel'].includes(b.job?.kind)) b.job = null;
     if (b.job) throw new Error(`${a.agent} is busy: ${b.job.kind}`);
     const why = this.refuse[a.action ?? tool]; if (why) throw new Error(why);
-    b.job = { token: a.control_token, kind: a.action ?? 'move', a };
+    b.job = { token: a.control_token, kind: a.action ?? 'move', a, at: this.t };
     return { started_at: this.t };
   }
   over(b, state = 'completed', reason = null) { b.last = { ...b.job, state, reason }; b.job = null; }
@@ -72,6 +74,7 @@ class World {
       const go = (c, r) => { const nc = b.col + Math.sign(c - b.col), nr = b.row + Math.sign(r - b.row); if (this.wall(nc, nr) || b.stuck) return; b.col = nc; b.row = nr; };
       if (j.kind === 'move') { go(j.a.col, j.a.row); if (b.col === j.a.col && b.row === j.a.row) this.over(b); }
       if (j.kind === 'travel' && this.lostWalker) { b.col = 10 + (this.t / 1000) % 3; continue; }
+      if (j.kind === 'travel' && this.corridor) { b.col++; if (b.col > this.corridor) { b.room++; b.col = 1; b.throughAt = this.t; if (b.room === j.a.target.destination_room) this.over(b); } continue; }
       if (j.kind === 'travel') { j.n = (j.n ?? 0) + 1; if (j.n >= 3) { b.room = j.a.target.destination_room; b.col = 5; b.row = 5; this.over(b); } }
       if (j.kind === 'attack') {
         const o = this.objects.find(x => x.id === j.a.target.object_id);
@@ -369,6 +372,41 @@ test('follow: a way that was blocked is tried again at once when he stands elsew
   const w = setup(); const you = w.bot('you', 40, 10); w.wall = c => c === 20; w.give(['a'], { kind: 'follow', leader: 'Bot-you' });
   await w.run(60); assert.equal(w.state('a').order.detail, 'cannot reach you from here'); w.wall = () => false; you.col = 30; const n = w.sent('move_intent').length, at = w.t;
   await w.run(10, () => w.sent('move_intent').length > n); assert.ok(w.t - at <= 1500, `${w.t - at}`);
+});
+
+// Rooms 1, 2, 3 ... in a row, 12 squares each, everybody at one square a second. The leader does not wait.
+// The gap at each door is what counts: it may not grow from room to room.
+for (const lag of [0, 1500]) test(`follow: a leader who does not wait does not get away${lag ? ', though each door is heard of late' : ''}`, async () => {
+  const w = setup(); w.corridor = 12; w.bots.a.col = 5; const you = w.bot('you', 8, 10); w.between = b => b.throughAt && w.t - b.throughAt < lag;
+  w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(3); w.bots.a.throughAt = 0;
+  const left = {}, came = {}; w.fleet = [{ character: 'Bot-you', get room_num() { return left[you.room] && w.t - left[you.room] < 1000 ? you.room - 1 : you.room; } }];
+  you.job = { token: 'x', kind: 'travel', a: { target: { destination_room: 6 } } }; you.col = 10;
+  for (let i = 0; i < 480; i++) { const [mine, his] = [w.bots.a.room, you.room]; await w.run(0.25); if (i % 2) await w.orders.tick(); if (you.room !== his) left[you.room] = w.t; if (w.bots.a.room !== mine) { came[w.bots.a.room] = w.t; assert.ok(w.bots.a.room > mine, 'never back through a door'); } }
+  const gaps = [2, 3, 4, 5, 6].map(r => (came[r] - left[r]) / 1000); assert.ok(gaps.every(g => g <= 8), JSON.stringify(gaps));
+  assert.ok(gaps.at(-1) <= gaps[0] + (lag ? 4 : 0.5), `falls behind: ${JSON.stringify(gaps)}`); assert.equal(w.state('a').order.detail, 'with you');
+});
+
+test('follow: a journey under way does not ride on to a room it may not enter; it stops and says why', async () => {
+  for (const [room, refusal, words] of [[666, null, /will not follow there: it kills people/], [4, 'tactical: the destination is outside the keeper confinement', /confine|allowed|rooms/]]) {
+    const w = setup(); w.corridor = 40; w.bot('you', 5, 5, 2); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(5);
+    assert.equal(w.bots.a.job.kind, 'travel'); w.bots.you.room = room; if (refusal) w.refuse.travel = refusal; const before = w.calls.length;
+    await w.run(4); assert.equal(w.bots.a.job, null, 'stopped'); assert.equal(w.bots.a.room, 1);
+    await w.run(6); assert.equal(w.state('a').order.state, 'stuck'); assert.match(w.state('a').order.detail, words);
+    const asked = w.calls.slice(before).filter(([t]) => t === 'tactical_intent').length; assert.ok(asked <= 3, `asked ${asked} times`);
+  }
+});
+test('follow: stand down and a lost lease end a journey that has been extended, at once', async () => {
+  for (const how of ['stand_down', 'lease']) {
+    const w = setup(); w.corridor = 40; w.bot('you', 5, 5, 2); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(4); const token = w.bots.a.job.token;
+    w.bots.you.room = 3; await w.run(1); assert.deepEqual([w.bots.a.job.token, w.bots.a.job.a.target.destination_room], [token, 3], 'one journey, a new end');
+    if (how === 'lease') w.lease = 'expired'; else w.give(['a'], { kind: 'stand_down' });
+    await w.run(1.5); assert.equal(w.bots.a.job, null, how);
+  }
+});
+test('a room that is really another one: asked quietly, then counted as a refusal', async () => {
+  const w = setup(); w.bot('you', 5, 5, 2); w.between = () => true; w.give(['a'], { kind: 'follow', leader: 'Bot-you' });
+  await w.run(10); assert.equal(w.orders.agents.get('a').current.tries, 0); assert.equal(w.bots.a.job, null);
+  await w.run(45); assert.equal(w.state('a').order.state, 'stuck', 'not for ever');
 });
 
 test('follow: where the straight way is blocked he takes the way the leader went', async () => {

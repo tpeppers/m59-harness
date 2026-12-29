@@ -42,6 +42,9 @@ const WHERE_MS = 1_500;          // how old the answer to "where is he" may be
 const LOST_WAY_MS = 3_000;       // a follower no nearer for this long takes the leader's own way instead
 const NO_WAY = /illusion wall|one-way drop/i;    // the harness is sure of these; "no route" alone may be a room it has not made out yet
 const REAIM_MS = 700;            // a follower's walk is aimed again at most this often
+const REAIM_FAR_MS = 3_000;      // and this often while he is still far from the last aim: each new aim costs a stride
+const REAIM_CLOSE = 5;
+const STALE_ROOM_MS = 5_000;     // the fleet still names this room though the leader is out of sight: he is between two rooms
 const STILL_MS = 30_000;         // on a journey and within ROAM squares of one spot for this long: said
 const STILL_END_MS = 90_000;     // and for this long: that journey is stopped, and set out on again
 const ROAM = 4;                  // a walker that circles moves all the time and gets nowhere
@@ -53,8 +56,11 @@ const CIRCLING_MS = 12_000;      // moving, but no nearer the spot for this long
 const CLAIM_MS = 6_000;          // renewed every tick while a bot is still fetching the item
 const CLOSE_ENOUGH = 3;          // squares: near enough when the spot itself cannot be reached
 const STEP_TRIES = 3;
+const MOVING = new Set(['walk', 'travel']);     // steps the harness turns into one another without a stop between
 const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this long is said to be that
 /** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
+/** The bot is through a door and one of the two sides has not heard yet. Nothing was refused; it is asked again. */
+const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|room generation changed|room wire identity changed/;
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
 const takeReason = failed => {
@@ -351,13 +357,14 @@ export class AllyOrders {
     try {
       const out = await this.io.call(tool, { ...args, agent: rec.agent, control_token: token, lease_token: rec.lease,
         server_host: this.io.server.host, server_port: this.io.server.port });
-      rec.step = { ...step, tool, token, at: this.now(), started_at: out?.started_at ?? null };
+      // `extended`: the journey under way goes on to the new room, under the order id it already had.
+      rec.step = out?.extended ? { ...rec.step, ...step } : { ...step, tool, token, at: this.now(), started_at: out?.started_at ?? null };
       rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null;
       return true;
     } catch (error) {
       const why = String(error?.message || error).slice(0, 300);
       // `owner is inert`: the last journey is still winding down on the bot's own side. It is busy, not lost.
-      if (/\bbusy\b|still walking|combat override|owner is inert/i.test(why)) {
+      if (/\bbusy\b|still walking|combat override|owner is inert/i.test(why) || BETWEEN_ROOMS.test(why)) {
         rec.busySince ??= this.now();
         if (this.now() - rec.busySince > BUSY_MS) { rec.busySince = null; rec.refusal = this.words(rec, why); rec.tries++; }
         else this.set(rec, rec.state === 'stuck' ? 'stuck' : 'doing', 'finishing what they were doing');
@@ -368,7 +375,7 @@ export class AllyOrders {
   walk(b, rec, s, to, detail) {
     this.set(rec, 'doing', detail);
     // Over a walk of its own that still runs: aimed anew, not stopped and started.
-    return this.start(b, rec, 'move_intent', { room: s.room, col: to.col, row: to.row, max_steps: 400, ...(rec.step?.what === 'walk' ? { retarget: true } : {}) },
+    return this.start(b, rec, 'move_intent', { room: s.room, col: to.col, row: to.row, max_steps: 400, ...(MOVING.has(rec.step?.what) ? { retarget: true } : {}) },
       { what: 'walk', room: s.room, to });
   }
   binding(rec, s, world) {
@@ -379,7 +386,7 @@ export class AllyOrders {
   }
   tactical(b, rec, s, world, action, target, detail) {
     this.set(rec, 'doing', detail);
-    return this.start(b, rec, 'tactical_intent', { action, order_id: randomBytes(16).toString('hex'), binding: this.binding(rec, s, world), target },
+    return this.start(b, rec, 'tactical_intent', { action, order_id: randomBytes(16).toString('hex'), binding: this.binding(rec, s, world), target, ...(action === 'travel' && MOVING.has(rec.step?.what) ? { retarget: true } : {}) },
       { what: action, room: s.room, target });
   }
   /** How this very step stands: running, completed, failed or cancelled with a reason, or gone. */
@@ -438,12 +445,16 @@ export class AllyOrders {
         if (still > STILL_END_MS) { rec.refusal = `they got stuck in ${here}`; rec.tries++; await this.stopStep(b, rec); return false; }
         if (still > STILL_MS) this.set(rec, 'stuck', `getting nowhere in ${here}${far}`);
         else this.set(rec, 'doing', `on the way, in ${here}${far}`);
+        // Who is followed went on: the journey goes on after him. It is not ended here and begun again there.
+        // Refused (outside its rooms, say): it stops, and the refusal is counted and said like any other.
+        if (rec.step.target.destination_room !== room && !await this.tactical(b, rec, s, world, 'travel', { destination_room: room }, rec.detail) && !rec.busySince)
+          await this.stopStep(b, rec);
         return false;
       }
       rec.step = null; rec.refusal = this.words(rec, st.reason, `they gave up in ${here}`);
       rec.tries = NO_WAY.test(st.reason ?? '') ? STEP_TRIES : rec.tries + 1;      // the map will not be another one in five seconds
     }
-    if (rec.step) { await this.stopStep(b, rec); return false; }
+    if (rec.step && rec.step.what !== 'walk') { await this.stopStep(b, rec); return false; }
     if (rec.tries >= STEP_TRIES) { this.finish(b, 'failed', rec.refusal ?? 'cannot get there'); return false; }
     const hazard = this.io.hazard(room);
     if (hazard) { this.finish(b, 'failed', `they will not go there: ${hazard}`); return false; }
@@ -509,8 +520,9 @@ export class AllyOrders {
       if (rec.trail?.room !== s.room) rec.trail = { room: s.room, way: [] };
       const way = rec.trail.way;
       if (!way.length || apart(way.at(-1), rec.lead) > 0) { way.push(sq(leader)); if (way.length > TRAIL_MAX) way.shift(); }
-      if (rec.step?.what === 'travel') { await this.stopStep(b, rec); return; }
-      const gap = apart(s.me, rec.lead), over = await this.walkOver(rec, s, rec.step?.trail ? 1 : 0, !rec.onTrail && trailSquare(rec.trail.way, s.me) ? LOST_WAY_MS : CIRCLING_MS);
+      const gap = apart(s.me, rec.lead);
+      if (rec.step?.what === 'travel' && gap <= FOLLOW_NEAR) { await this.stopStep(b, rec); return; }
+      const over = await this.walkOver(rec, s, rec.step?.trail ? 1 : 0, !rec.onTrail && trailSquare(rec.trail.way, s.me) ? LOST_WAY_MS : CIRCLING_MS);
       // A way that failed is worth another try at once when he stands somewhere else now.
       if (rec.tries && rec.balked && apart(rec.balked, rec.lead) > 1) { rec.tries = 0; rec.waitUntil = 0; rec.balked = null; }
       if (over === 'ended' || over === 'stalled' || over === 'circling') {
@@ -527,8 +539,11 @@ export class AllyOrders {
       if (rec.step?.what === 'walk') {
         // He moved on while they walked: aimed again without stopping, at most every so often.
         if (gap <= FOLLOW_NEAR || apart(rec.step.to, rec.lead) <= FOLLOW_NEAR || t - rec.step.at < REAIM_MS) return;
-        if (rec.step.trail && apart(s.me, rec.step.to) > 1) return;             // on his way, step by step
-      } else if (rec.step) return;
+        // Far from the last aim, and he has not turned back: that aim still lies on the way to him.
+        const left = apart(s.me, rec.step.to);
+        if (left > REAIM_CLOSE && gap >= left && t - rec.step.at < REAIM_FAR_MS) return;
+        if (rec.step.trail && left > 1) return;             // on his way, step by step
+      } else if (rec.step && rec.step.what !== 'travel') return;      // a journey becomes the walk up to him
       // One square further off is near enough when the last walk could get no closer to where he stands.
       if (gap <= FOLLOW_NEAR || gap === FOLLOW_NEAR + 1 && rec.short && apart(rec.short, rec.lead) === 0) { rec.tries = 0; rec.onTrail = false; this.set(rec, 'doing', 'with you'); return; }
       if (t < (rec.waitUntil ?? 0)) { if (rec.tries >= STEP_TRIES) this.set(rec, 'stuck', rec.refusal ?? 'cannot reach you from here'); return; }
@@ -543,7 +558,9 @@ export class AllyOrders {
     if (room && room !== s.room) { rec.lost = null; return void await this.chase(b, rec, s, world, room); }
     if (rec.step?.what === 'travel') return void await this.chase(b, rec, s, world, rec.step.target.destination_room);
     if (!rec.lead) { this.set(rec, 'stuck', `cannot see ${o.leader}`); return; }
-    if (rec.lead.room === s.room && t - rec.lead.at > LOST_SIGHT_MS && !rec.lost) {
+    // The fleet names this very room: that is where he was a moment ago. Which door he took is known in a
+    // second or two; a guess now can be the wrong one, and walks them away from him.
+    if (rec.lead.room === s.room && t - rec.lead.at > (room === s.room ? STALE_ROOM_MS : LOST_SIGHT_MS) && !rec.lost) {
       const { exits = [], rows = null, cols = null } = this.io.exits(s.room) ?? {};
       rec.lost = { from: s.room, to: exitTakenFrom(exits, rec.lead, { rows, cols })?.to ?? null };
       if (rec.lost.to) return void await this.chase(b, rec, s, world, rec.lost.to);
@@ -566,7 +583,8 @@ export class AllyOrders {
   async chase(b, rec, s, world, room) {
     if (rec.tries >= STEP_TRIES) { this.set(rec, 'stuck', rec.refusal ?? 'cannot follow you there'); if (this.now() - rec.changed_at > 20_000) rec.tries = 0; return; }
     const hazard = this.io.hazard(room);
-    if (hazard) { this.set(rec, 'stuck', `will not follow there: ${hazard}`); return; }
+    // Said, and stood still: a journey that is under way does not ride on towards such a room.
+    if (hazard) { if (MOVING.has(rec.step?.what)) await this.stopStep(b, rec); this.set(rec, 'stuck', `will not follow there: ${hazard}`); return; }
     await this.toRoom(b, rec, s, world, room, 'you');
   }
 

@@ -123,6 +123,37 @@ for (const failure of ['cancel', 'authority', 'health', 'room', 'target', 'playe
   assert.ok(s.job.error, failure);
   assert.deepEqual(sent, [], failure);
 }
+// A JOURNEY THAT GOES ON: the same lease names a further room. By the same door the running job is kept and only
+// its end moves; by another door, or with another lease, it is not.
+for (const [name, more, expect] of [['same door', {}, 'extended'], ['between two hops', { next: 7 }, 'extended'], ['another door', { first: 5 }, 'new'],
+  ['not my journey', { lease: 'someone-elses-1234' }, 'busy'], ['confined', { confine: [7, 8, 9] }, 'confined']]) {
+  sent = []; const { s, c, args } = fixture(), courses = []; let end;
+  Object.assign(args, { action: 'travel', target: { destination_room: 9 } });
+  s.cancelMovement = () => { s.job.cancelled = true; end(); };
+  s.world.route = () => ({ found: true, hops: [{ to: more.first ?? 8 }] });
+  s.travel = (to, { course }) => { courses.push(course); course.next = more.next ?? 8; return new Promise(r => { end = () => r({ arrived: true }); }); };
+  const keeper = { policy: more.confine ? { confineRooms: more.confine } : {} };
+  const first = startTacticalJob(s, keeper, args, () => {}); await new Promise(r => setTimeout(r, 5));
+  const again = { ...args, order_id: '2'.repeat(32), control_token: '2'.repeat(32), retarget: true, target: { destination_room: 10 }, ...(more.lease ? { lease_token: more.lease } : {}) };
+  const got = await Promise.resolve().then(() => startTacticalJob(s, keeper, again, () => {})).catch(e => e); await new Promise(r => setTimeout(r, 5));
+  if (expect === 'extended') { assert.deepEqual([got.extended, got.order_id, got.started_at], [true, args.order_id, first.started_at], name); assert.deepEqual(courses.map(k => k.to), [10], name); }
+  else if (expect === 'new') { assert.equal(got.extended, undefined); assert.equal(got.order_id, again.order_id); assert.deepEqual(courses.map(k => k.to), [9, 10], name); }
+  else { assert.match(got.message, expect === 'busy' ? /busy/ : /confinement/, name); assert.equal(courses[0].to, 9, name); assert.equal(s.job.cancelled, undefined, name); }
+  end(); await s.job.promise;
+}
+// AN EXTENDED JOURNEY IS HELD BY THE SAME GUARD: a lost lease, low health or a stand down end it at the next packet.
+for (const why of ['lease', 'health', 'stand down']) {
+  sent = []; const { s, c, args } = fixture(); let held = true, go;
+  Object.assign(args, { action: 'travel', target: { destination_room: 9 } }); s.world.route = () => ({ found: true, hops: [{ to: 8 }] });
+  s.cancelMovement = () => { s.job.cancelled = true; };
+  s.travel = async (to, { course }) => { course.next = 8; await new Promise(r => { go = r; }); await s.pacer.submit('move', () => sent.push('moved')); return { arrived: true }; };
+  const authority = () => { if (!held) throw Error('lost movement; owner is keeper'); }, first = startTacticalJob(s, { policy: {} }, args, authority); await new Promise(r => setTimeout(r, 5));
+  const id = '2'.repeat(32); assert.equal((await startTacticalJob(s, { policy: {} }, { ...args, order_id: id, control_token: id, retarget: true, target: { destination_room: 10 } }, authority)).extended, true);
+  if (why === 'lease') held = false; else if (why === 'health') c.vitals = () => ({ health: { value: 30, max: 100 } }); else s.job.cancelled = true;
+  sent = []; go(); await s.job.promise; assert.deepEqual(sent, [], why); assert.match(s.job.error, why === 'lease' ? /lost movement/ : why === 'health' ? /35%/ : /cancelled/);
+  assert.notEqual(tacticalJobStatus(s.job, { ...args, started_at: first.started_at }).state, 'completed', why);
+  if (why === 'lease') await assert.rejects(async () => startTacticalJob(s, { policy: {} }, { ...args, retarget: true }, authority).then?.(() => s.job.promise.then(() => { if (s.job.error) throw Error(s.job.error); })), /lost movement/);
+}
 // TRAVEL: the room changes, the lease does not. A refused packet ends the walk instead of being retried.
 {
   const setup = () => {

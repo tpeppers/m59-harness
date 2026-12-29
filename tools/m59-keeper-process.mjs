@@ -2219,7 +2219,7 @@ const server = createServer(async (req, res) => {
             return;
           }
           case 'rts_tactical_intent': {
-            json(startTacticalJob(session, autopilot, args,
+            json(await startTacticalJob(session, autopilot, args,
               // A journey changes rooms: its lease, server and faculties are rechecked before every
               // packet, its room only at the start (checkTacticalBinding).
               packet => requireKeeperRtsAuthority(args.action === 'travel'
@@ -2252,7 +2252,8 @@ const server = createServer(async (req, res) => {
             // `retarget`: the same commander aims his own running walk somewhere else. The old one ends at its
             // next packet and the new one starts from there, so a follower turns without standing still first.
             const old = session.job;
-            if (args.retarget === true && old && !old.done && old.kind === 'move' && old.leaseToken === leaseToken) {
+            // A journey of the same lease too: the follower who has come into his leader's room walks up to him.
+            if (args.retarget === true && old && !old.done && ['move', 'travel'].includes(old.kind) && old.leaseToken === leaseToken) {
               session.cancelMovement(old.controlToken, 'RTS walk aimed at a newer square',
                                      { origin: moveOrigin(args.origin ?? null, { source: 'operator', name: 'rts_controller' }) });
               await Promise.race([old.promise.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
@@ -5919,9 +5920,13 @@ function writeStateSnapshot(value) {
 // 30s window collapse to the newest value and the persistence path never rebuilds state.
 const statePersistence = new DeferredLatest(writeStateSnapshot, { delayMs: 30_000 });
 
+// A projection of a room the body has left is wrong at any age: the broker binds orders to the room it
+// names, and refused every order of the first two seconds after a door.
+let snapshotRoomId = null;
 function stateSnapshot(options) {
-  const snapshot = stateCache.read(options);
-  if (snapshot.refreshed) statePersistence.push(snapshot.value);
+  const roomId = session?.client?.room?.id ?? null;
+  const snapshot = stateCache.read(roomId === snapshotRoomId ? options : { ...options, fresh: true });
+  if (snapshot.refreshed) { snapshotRoomId = roomId; statePersistence.push(snapshot.value); }
   return snapshot;
 }
 

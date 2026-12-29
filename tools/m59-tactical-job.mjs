@@ -96,7 +96,35 @@ export function tacticalJobStatus(job, args, now = Date.now()) {
 //
 // The room is bound at the START only: changing rooms is the order. Rescue shortcuts and errands are
 // left out, because a person who said "go there" did not ask for them.
+//
+// `retarget`: the same lease has a walk or a journey running and names a new room. When the way there
+// begins with the door the body is already walking to, that journey goes on and only its end moves:
+// the answer is `extended`, with the order id it already had. Otherwise the old one ends at its next
+// packet and a new one starts from there. Every check below is made again first, for the new room.
 export const TRAVEL_DEADLINE_MS = 45 * 60_000;
+const RETARGET_WAIT_MS = 1_500;
+async function retargetTravel(session, keeper, args, authority) {
+  const old = session.job, destination = args.target.destination_room;
+  const ours = job => job && !job.done && !job.cancelled && ['move', 'travel'].includes(job.kind) && job.leaseToken === args.lease_token;
+  if (ours(old)) {
+    if (old.course && old.tacticalId) {
+      authority('move');
+      const here = Number(session.world?.room?.num), course = old.course;
+      // Between two hops `next` still names the room just entered: nothing is planned yet.
+      const next = course.next === here ? null : course.next;
+      const first = next === null ? null : session.world.route(destination, { avoid: session.barredRooms?.size ? new Set(session.barredRooms) : null })?.hops?.[0]?.to;
+      if (next === null || Number(first) === next) {
+        course.to = destination; old.label = `tactical travel to room ${destination}`;
+        setIntentTarget(session, { kind: 'route', destination_room: destination });
+        return { accepted: true, extended: true, order_id: old.tacticalId, started_at: old.startedAt };
+      }
+    }
+    session.cancelMovement(old.controlToken, 'RTS journey aimed at a newer room', { origin: { source: 'operator', name: 'rts_controller' } });
+    await Promise.race([old.promise.catch(() => {}), new Promise(r => setTimeout(r, RETARGET_WAIT_MS))]);
+  }
+  const { retarget, ...fresh } = args;
+  return startTacticalTravel(session, keeper, fresh, authority);
+}
 export function startTacticalTravel(session, keeper, args, authority) {
   const destination = args.target?.destination_room;
   requireThat(args.target && Object.keys(args.target).length === 1 && Number.isSafeInteger(destination) && destination > 0,
@@ -105,7 +133,8 @@ export function startTacticalTravel(session, keeper, args, authority) {
   requireThat(destination !== args.binding.room, 'already in that room');
   const confined = Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms.map(Number) : [];
   requireThat(!confined.length || confined.includes(destination), 'the destination is outside the keeper confinement');
-  const deadline = Date.now() + TRAVEL_DEADLINE_MS;
+  if (args.retarget === true) return retargetTravel(session, keeper, args, authority);
+  const deadline = Date.now() + TRAVEL_DEADLINE_MS, course = { to: destination, next: null };
   const check = kind => {
     const job = session.job;
     requireThat(job && !job.done && job.controlToken === args.control_token && job.leaseToken === args.lease_token &&
@@ -139,13 +168,13 @@ export function startTacticalTravel(session, keeper, args, authority) {
       guard('rest');
       await session.standBeforeGo();
       return session.travel(destination, { movementGeneration: generation, controlToken: args.control_token,
-        allowRescue: false, origin: { source: 'operator', name: 'rts_controller' } });
+        allowRescue: false, course, origin: { source: 'operator', name: 'rts_controller' } });
     });
     // NO `to` ON THIS JOB. The keeper keeps an operator's walk that survival interrupted and walks it
     // again later (Autopilot.suspendPreemptedOrder, keyed on `to`). This one belongs to a lease that
     // may be over by then, so an interrupted leased journey ends, and the commander gives it again.
   }, { controlToken: args.control_token, leaseToken: args.lease_token });
-  job.tacticalId = args.order_id;
+  job.tacticalId = args.order_id; job.course = course;
   return { accepted: true, order_id: args.order_id, started_at: job.startedAt };
 }
 

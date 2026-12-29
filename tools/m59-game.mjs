@@ -6244,6 +6244,11 @@ class Session {
     // square is a declared destination override (a node's meld box, m59-crossing-overrides.mjs)
     // the room's checked node route walks the last part. Any other square changes nothing.
     arriveAt = null,
+    // A DESTINATION THAT MOVES: `{ to, next }`, held by the caller. `to` is read again before every
+    // hop is planned, so a follower goes on after his leader without ending one journey and starting
+    // another; `next` is written back, the room this body is walking to now. A new journey in every
+    // room forgets the door it came in by, and with it the recorded track across the room.
+    course = null,
   } = {}) {
     // A SQUARE IN THE DESTINATION IS ALSO WHICH SIDE OF IT TO ARRIVE ON. 38 -> 39 has a stair into
     // each half of 39 and nothing between the halves; without this the journey took the baked
@@ -6603,6 +6608,7 @@ class Session {
     while (hops < maxHops) {
       if (this.movementWasCancelled(movementGeneration, controlToken))
         return this.cancelledMovement({ log });
+      if (Number.isSafeInteger(course?.to)) toRoomNum = course.to;
       if (escapedAfterDeath)
         return { arrived: false, log, reason: 'died_on_the_way: out of the Underworld at ' + (this.world.room?.name ?? '?') +
                  '; the keeper recovers before anything travels on', died_on_the_way: true,
@@ -6776,6 +6782,7 @@ class Session {
                  ...(this.barredRooms?.size ? { barred_rooms: [...this.barredRooms] } : {}) });
       }
       const nextHop = route.hops[0];
+      if (course) course.next = Number(nextHop.to);
 
       // findPath deliberately relaxes a blocked hop when no strict route exists. That is
       // the right fail-open rule for an offline model; it is the wrong instruction for an
