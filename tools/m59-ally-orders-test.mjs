@@ -3,6 +3,7 @@
 // die after some swings, items leave the floor when taken. Offline, on a hand-wound clock.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { walkOnTo } from './m59-tactical-job.mjs';
 import { AllyOrders, ORDER_KINDS, allyRoster, checkOrder, followSquare } from './m59-ally-orders.mjs';
 import { callOffOwnTrip } from './m59-rts-command.mjs';
 import { rtsStepSquare } from './m59-rts-safety.mjs';
@@ -60,6 +61,11 @@ class World {
     }
     if (this.between?.(b)) throw new Error(`RTS ${tool} authority lost: session is in room ${b.room - 1}, not ${b.room}`);
     if (a.retarget && b.job?.kind === 'travel' && a.action === 'travel') { if (this.refuse.travel) throw new Error(this.refuse.travel); b.job.a = { ...b.job.a, target: a.target }; return { extended: true, order_id: b.job.token, started_at: b.job.at }; }
+    // The rule of the bot's own process, not a copy of it.
+    if (a.retarget && b.job?.kind === 'move' && tool === 'move_intent') {
+      const course = { to: { col: b.job.a.col, row: b.job.a.row }, room: b.room };
+      if (walkOnTo({ kind: 'move', leaseToken: LEASE, tacticalId: b.job.token, course }, { col: a.col, row: a.row, room: a.room, leaseToken: a.lease_token, me: b })) { b.job.then = { col: a.col, row: a.row }; return { extended: true, order_id: b.job.token, started_at: b.job.at }; }
+    }
     if (a.retarget && ['move', 'travel'].includes(b.job?.kind)) b.job = null;
     if (b.job) throw new Error(`${a.agent} is busy: ${b.job.kind}`);
     const why = this.refuse[a.action ?? tool]; if (why) throw new Error(why);
@@ -72,7 +78,7 @@ class World {
     if (this.t % 1000 === 0) for (const b of Object.values(this.bots)) {
       const j = b.job; if (!j) continue;
       const go = (c, r) => { const nc = b.col + Math.sign(c - b.col), nr = b.row + Math.sign(r - b.row); if (this.wall(nc, nr) || b.stuck) return; b.col = nc; b.row = nr; };
-      if (j.kind === 'move') { go(j.a.col, j.a.row); if (b.col === j.a.col && b.row === j.a.row) this.over(b); }
+      if (j.kind === 'move') { go(j.a.col, j.a.row); if (b.col === j.a.col && b.row === j.a.row) { if (j.then) { j.a = { ...j.a, ...j.then }; j.then = null; } else this.over(b); } }
       if (j.kind === 'travel' && this.lostWalker) { b.col = 10 + (this.t / 1000) % 3; continue; }
       if (j.kind === 'travel' && this.corridor) { b.col++; if (b.col > this.corridor) { b.room++; b.col = 1; b.throughAt = this.t; if (b.room === j.a.target.destination_room) this.over(b); } continue; }
       if (j.kind === 'travel') { j.n = (j.n ?? 0) + 1; if (j.n >= 3) { b.room = j.a.target.destination_room; b.col = 5; b.row = 5; this.over(b); } }
@@ -394,6 +400,13 @@ test('follow: a journey under way does not ride on to a room it may not enter; i
     await w.run(6); assert.equal(w.state('a').order.state, 'stuck'); assert.match(w.state('a').order.detail, words);
     const asked = w.calls.slice(before).filter(([t]) => t === 'tactical_intent').length; assert.ok(asked <= 3, `asked ${asked} times`);
   }
+});
+test('follow: while he walks on, their walk goes on; when he turns back it is aimed anew; either way it can be stopped', async () => {
+  const w = setup(); const you = w.bot('you', 24, 10); w.give(['a'], { kind: 'follow', leader: 'Bot-you' }); await w.run(1.5); const token = w.bots.a.job.token;
+  for (let i = 0; i < 8; i++) { you.col += 2; await w.run(1); assert.equal(w.bots.a.job.token, token, 'one walk'); }
+  assert.ok(w.sent('move_intent').length > 1, 'and it was aimed again'); assert.equal(w.orders.agents.get('a').current.step.token, token);
+  you.col = 6; await w.run(5); assert.notEqual(w.bots.a.job?.token, token); assert.ok(w.bots.a.col < 19, `at ${w.bots.a.col}`);
+  you.col = 40; await w.run(2); you.col = 48; await w.run(4); w.give(['a'], { kind: 'stand_down' }); await w.run(1.5); assert.equal(w.bots.a.job, null);
 });
 test('follow: stand down and a lost lease end a journey that has been extended, at once', async () => {
   for (const how of ['stand_down', 'lease']) {

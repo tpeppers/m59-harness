@@ -58,9 +58,9 @@ const CLOSE_ENOUGH = 3;          // squares: near enough when the spot itself ca
 const STEP_TRIES = 3;
 const MOVING = new Set(['walk', 'travel']);     // steps the harness turns into one another without a stop between
 const CAST_SHOWS_MS = 4_000;     // a cast nobody can account for after this long is said to be that
-/** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
 /** The bot is through a door and one of the two sides has not heard yet. Nothing was refused; it is asked again. */
 const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|room generation changed|room wire identity changed/;
+/** A step that ended for one of these may work from where it stopped; the server's own no will not change. */
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
 const takeReason = failed => {
