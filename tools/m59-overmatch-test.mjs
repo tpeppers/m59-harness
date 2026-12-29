@@ -242,6 +242,22 @@ const two = [{ rsc: 1, dcol: 1 }, { rsc: 2, dcol: 0, drow: 1 }];          // a s
 const ON = 'overmatch on: fighting in the open, resting only when badly hurt';
 const WALL_FIRST = 'hurt in a room that spawns monsters — a wall before a rest';
 
+test('keeper: called back at 60 %, no rung of the survival stage takes it to a wall again; without the call each still does', async () => {
+  // Mordhau lab e3: the rest ended for the retreat, and "below the recovery line in a monster room" began a new one 10 ms later, 38 times.
+  for (const [what, over, tired] of [['hurt', { health: 90 }], ['hurt, the wall rung just asked', { health: 90, justTried: true }], ['tired on the road', { vigor: 30 }, true], ['hurt and tired', { health: 90, vigor: 30 }, true]]) {
+    for (const [called, hitAgo] of [[true, 60_000], [false, 60_000], [true, 1000]]) {
+      const k = keeper({ mode: 'goap', restThreshold: 80, vigor: 100, room: 50, policy: { hunt: null, overmatch: 'off', restBelow: 0.7 }, monsters: [{ rsc: 3, dcol: 6 }], ...over });
+      if (over.justTried) k.ap.wallTriedAt = Date.now();
+      k.s.damagedAt = Date.now() - hitAgo; k.s.world.route = () => ({ hops: [{ to: 52 }] });
+      Object.assign(k.ap, { commanderLeads: () => true, retreatAsked: called ? { at: Date.now(), room: 52 } : null, tooTiredToTravel: () => !!tired,
+        shelterForwardAndMend: async why => { k.walls.push(['forward', why]); return true; } });
+      const out = await k.pass();
+      if (called && hitAgo > 6000) { assert.deepEqual(k.walls, [], what); assert.equal(out, CONTINUE, what); assert.equal(k.state.rests, 0, what); }
+      else assert.ok(k.walls.length > 0, `${what}: ${called ? 'hit a second ago' : 'not called'}, it takes cover as always`);
+    }
+  }
+});
+
 test('keeper: the verdict is gathered from the room it stands in, and says why it is off', () => {
   const on = keeper({ maxHealth: 143, monsters: two });
   const v = on.ap.overmatch();

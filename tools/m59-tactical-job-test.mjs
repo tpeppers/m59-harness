@@ -220,6 +220,17 @@ const { giveWayToKeeper, requireNotToCover, retreatMayGo } = await import('./m59
     ['no way', body({ hops: [] })], ['a room to fight in', body(), { room: 597 }], ['nobody', null]]) assert.equal(retreatMayGo(b, to), false, what);
   const by = { foe: { col: 15, row: 39 } }; assert.equal(retreatMayGo(body(by), { riding: true }), true, 'on the way it walks past them'); assert.equal(retreatMayGo(body({ ...by, hitAgo: 100 }), { riding: true }), false, 'until one hits it');
 }
+{ // The Streets of Tos with an orc at its heels: the plan of a retreat does not turn round each time the orc is on the near side.
+  const { Session } = await import('./m59-game.mjs'), { sharedRoomGeometry } = await import('./m59-roo.mjs'), { readFileSync } = await import('node:fs');
+  const geo = sharedRoomGeometry(JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url), 'utf8')).rooms['50']);
+  const first = (retreat, orc, done = false) => {
+    const threats = Session.prototype.threatsHere.call({ job: { retreat, done }, client: { self: { col: 20, row: 47 } }, world: { objects: () => [{ name: 'orc', can: ['attack'], ...orc }] } });
+    return { wide: threats[0].vision > 1, step: geo.path(47, 20, 54, 31, { threats }).steps[0].col };
+  };
+  assert.ok(first(undefined, { col: 22, row: 48 }).step < 20, 'any other walk gives it a berth: back west');
+  assert.ok(first(true, { col: 22, row: 48 }).step > 20, 'a retreat goes on east');
+  assert.equal(first(true, { col: 35, row: 30 }).wide, true, 'one that has not seen it is still given a berth'); assert.equal(first(true, { col: 22, row: 48 }, true).wide, true);
+}
 { // The request says so to the keeper; any other journey does not.
   for (const retreat of [true, undefined]) { const { s, args } = fixture(), keeper = { policy: {} }; s.travel = async () => ({ arrived: true });
     startTacticalJob(s, keeper, { ...args, action: 'travel', target: { destination_room: 9 }, retreat }, () => {}); await s.job.promise;

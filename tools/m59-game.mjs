@@ -3383,7 +3383,12 @@ class Session {
   // Deliberately NOT a hard avoid. A route that only exists through something's reach
   // is still a route, and refusing it would strand characters exactly as the coarse
   // grid does at doorways.
+  //
+  // ON A RETREAT, ONLY ITS OWN SQUARE FOR WHAT HAS ALREADY SEEN US. A creature that follows is on the way whichever way we go, and at every new
+  // plan it stands somewhere else: its berth turned the walk round, out along one street and back along the other, with
+  // the creature at its heels the whole time. One square is kept, so that the plan does not go through the body itself.
   threatsHere(view = null) {
+    const calledBack = this.job?.retreat === true && !this.job.done ? this.client?.self : null;
     // THE OBJECT LIST, NOT THE WHOLE VIEW. Everything below reads name, square, fine position
     // and affordances, which `World.objects()` projects straight from the client's memory.
     // `view()` adds the tactical half on top — exits, and an `approachSquare` (up to eight A*
@@ -3402,6 +3407,8 @@ class Session {
       if (o.row == null || o.col == null) continue;
       const meta = creatures[String(o.name ?? '').toLowerCase()];
       const diff = meta?.difficulty;
+      const vision = diff != null ? 4 + Math.floor(diff / 2) : 6;
+      const follows = !!calledBack && Math.max(Math.abs(o.row - calledBack.row), Math.abs(o.col - calledBack.col)) <= vision;
       out.push({
         row: o.row, col: o.col, name: o.name,
         // WHERE IN THE SQUARE. Carried through because a square is a summary: two bodies fit
@@ -3410,8 +3417,8 @@ class Session {
         // Undefined on a session whose projection predates this, and every consumer must
         // treat that as "square resolution only" rather than as the origin.
         x: o.x, y: o.y,
-        vision: diff != null ? 4 + Math.floor(diff / 2) : 6,
-        reach:  diff != null ? Math.min(3, Math.max(2, 2 + Math.floor(diff / 6))) : 3,
+        vision: follows ? 1 : vision,
+        reach:  follows ? 0 : diff != null ? Math.min(3, Math.max(2, 2 + Math.floor(diff / 6))) : 3,
       });
     }
     return out;

@@ -470,8 +470,10 @@ export class PassSurvivalPart {
     const vigorNeedsRest = vigorBar ? vigorBar.needs : ((vig !== null && vig < vigorRestAt) || spent);
     // farmVigorWorkReady is the not-overmatched farmer's excuse for the last few points under the cap; an overmatched
     // one has no such trigger to be excused from, and letting it lift a spent rest early is the ten-point walk again.
-    // On a retreat its health sends it to no wall while it may go on: the inn is the better one (retreatMayGo).
-    const hurt = !this.retreatGoesOn?.() && (healthNeedsRest || vigorNeedsRest&&!this.restingIsNoUse?.(v)&&!scriptedWalkDefersVigorRest(this,v)&&!(vigorBar ? false : farmVigorWorkReady(this,v)));
+    // On a retreat neither health nor vigor sends it to a wall while it may go on: the inn is the better one
+    // (retreatMayGo). Every rung below that starts a rest asks this; one that did not took the wall back at once.
+    const calledBack = this.retreatGoesOn?.() === true;
+    const hurt = !calledBack && (healthNeedsRest || vigorNeedsRest&&!this.restingIsNoUse?.(v)&&!scriptedWalkDefersVigorRest(this,v)&&!(vigorBar ? false : farmVigorWorkReady(this,v)));
     const relayVigorOnly = relayRest && hp !== null && !healthNeedsRest;
     // THE LOGOFF BELONGS TO THE FLEE LINE. An overmatched farmer above its flee line is making a VOLUNTARY stop -- for
     // spent vigor, or for health under its rest line -- exactly as a Relay farmer is: it takes the same cover without
@@ -689,7 +691,7 @@ export class PassSurvivalPart {
     // answer: the nearest clear recovery spot, the objective kept, and a resume when full.
     const vigorFloor = this.policy.travelVigorFloor ?? TRAVEL_VIGOR_FLOOR;
     const spentOnTheRoad = this.tooTiredToTravel(v);
-    if ((this.wantsForwardShelter || poisonedAndFading || spentOnTheRoad)
+    if (!calledBack && (this.wantsForwardShelter || poisonedAndFading || spentOnTheRoad)
         && !sheltered && !this.hold) {
       const why = this.wantsForwardShelter
         || (spentOnTheRoad
@@ -869,7 +871,7 @@ export class PassSurvivalPart {
     // Reading 180 here as an escape threshold made healthy bots walk for minutes at 156.
     // The rest line the farm is being run on: the verdict's while overmatched, the policy's otherwise (healthLines).
     const retreatBelow = lines.overmatch ? lines.rest : this.policy.restBelow;
-    const mustLeaveForHealth = belowRoomRetreatHealth(hp, retreatBelow);
+    const mustLeaveForHealth = !calledBack && belowRoomRetreatHealth(hp, retreatBelow);
     let leaveForHealth = mustLeaveForHealth && combatZone && !sheltered && !this.hold;
     // THE NEAREST SAFE SPOT IN THIS ROOM FIRST; THE DOOR ONLY WHEN THE ROOM HAS NONE WE CAN REACH. Operator, 2026-11-19:
     // "there are certainly safe spots in the room, all room have safe spots". This rung used to fire on "no proven wall
