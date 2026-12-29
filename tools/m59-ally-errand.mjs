@@ -52,7 +52,7 @@ export function priceAt(cls, worth, seen = null) {
 const readJson = name => { try { return JSON.parse(readFileSync(new URL(`../substrate/${name}`, import.meta.url), 'utf8')); } catch { return null; } };
 
 export function createMarket(map, { now = Date.now, merchants = null, seen = null, items = null, values = null } = {}) {
-  let rows = null, at = -Infinity;
+  let rows = null, at = -Infinity; const told = new Map();         // room and merchant -> the list it read out on an errand
   const stands = () => {
     if (!rows || now() - at > FRESH_MS) {
       try { rows = withShopsSeen(merchants ?? loadMerchants().merchants, seen ?? loadShopsSeen()).filter(m => m.name && m.room && !m.wanders && !hazardReason(m.room)); } catch { rows ??= []; }
@@ -70,11 +70,13 @@ export function createMarket(map, { now = Date.now, merchants = null, seen = nul
     sellers(want, from) {
       const cls = classesOf(want), key = itemNameKey(want), worth = valueOf(want);
       return near(from, stands().flatMap(m => {
-        const live = list(m.seen_live?.items).find(i => itemNameKey(i.name) === key);
+        const live = [...list(told.get(`${m.room}\0${m.name}`)), ...list(m.seen_live?.items)].find(i => itemNameKey(i.name) === key);
         if (!live && !list(m.sells).some(x => cls.has(foldName(x.cls)) || itemNameKey(x.name ?? x.cls) === key)) return [];
         return [{ merchant: m.name, cls: m.cls, room: m.room, ...priceAt(m.cls, worth, live?.cost) }];
       }));
     },
+    /** What a merchant asked just now: the next errand need not walk there to hear it again. */
+    heard(place, items) { told.set(`${place.room}\0${place.merchant}`, items); },
     /** Counters that take any of these names, nearest first, with the names each takes. */
     buyers(names, from) {
       return near(from, stands().filter(m => BUY_RULES[m.cls]).map(m => ({ merchant: m.name, cls: m.cls, room: m.room, takes: names.filter(n => willBuy(m.cls, n).buys === true) })).filter(m => m.takes.length));
@@ -193,7 +195,7 @@ export const errandOrders = {
       const r = await this.long(rec, 'prices', () => this.act(rec, 'prices', { merchant: stop.id }));
       if (r === undefined) return;
       if (!list(r?.items).length) throw new Error(`${place.merchant} would not trade`);
-      stop.prices = r.items;
+      stop.prices = r.items; this.io.market.heard?.(place, r.items);
       const missing = stop.items.filter(w => resolveBuyNames(r.items.map((i, n) => ({ ...i, id: n + 1 })), [w]).unmatched.length);
       if (missing.length) {
         stop.items = stop.items.filter(w => !missing.includes(w));

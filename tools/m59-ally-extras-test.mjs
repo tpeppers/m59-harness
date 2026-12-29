@@ -403,14 +403,16 @@ test('the market: what a shop asks, by the server\'s rule; the last price read t
   assert.deepEqual(canPay(berries(120), 3300, m, 52), { poor: null, doubt: 'the 3300 they have may not be enough: it costs about 3360' }, 'the Princess\'s friends pay 5 % less');
   const read = cost => createMarket(map, { seen: { shops: { a: { name: 'Frisconar', room: 53, items: [{ name: 'elderberry', cost }] } } } });
   assert.equal(canPay(berries(120), 3500, read(30), 52).poor, 'it costs 3600 and they have 3500'); assert.equal(canPay(berries(120), 3500, read(29), 52).doubt, null);
+  m.heard({ room: 53, merchant: 'Frisconar' }, [{ name: 'elderberry', cost: 31 }]); assert.equal(canPay(berries(120), 3500, m, 52).poor, 'it costs 3720 and they have 3500', 'heard on the last errand');
   // A shop nobody has a class for, and a thing nobody has a value for.
   assert.deepEqual(priceAt(null, 20), { price: 32, exact: false, least: 22, most: 40 }); assert.deepEqual(priceAt('TosApothecary', null), { price: null, exact: false });
   const dark = { sellers: () => [{ merchant: 'X', room: 1, ...priceAt('TosApothecary', null) }] };
   assert.deepEqual(canPay([{ name: 'odd thing', amount: 3 }], 50, dark, 1), { poor: null, doubt: 'the 50 they have may not be enough: nobody knows the price of odd thing' }); assert.equal(canPay([{ name: 'odd thing', amount: 3 }], 2, dark, 1).poor, 'it costs more than the 2 they have');
 });
 test('errand: with the price unknown it goes, and says that it may not be enough until the shop has told it', async () => {
-  const w = setup({ purse: 500 }), sellers = w.orders.io.market.sellers, said = new Set(); w.orders.io.market.sellers = (...a) => sellers(...a).map(s => ({ ...s, price: null, exact: false }));
+  const w = setup({ purse: 500 }), sellers = w.orders.io.market.sellers, said = new Set(), heard = []; w.orders.io.market.heard = (p, items) => heard.push(`${p.merchant} ${items[0].cost}`); w.orders.io.market.sellers = (...a) => sellers(...a).map(s => ({ ...s, price: null, exact: false }));
   w.give(['a'], { kind: 'errand', what: 'buy', item: 'elderberry', amount: 20 }); for (let i = 0; i < 120 && w.state('a').order; i++) { said.add(w.state('a').order.detail); await w.run(1); }
+  assert.deepEqual(heard, ['Frisconar 10']);
   assert.ok([...said].some(d => /may not be enough: nobody knows the price of elderberry$/.test(d)), [...said].join(' | ')); assert.ok(![...said].some(d => /^(buying|on the way back).*may not/.test(d))); assert.deepEqual([w.state('a').recent[0].state, w.state('a').recent[0].detail], ['done', 'bought 20 elderberry for 200']);
 });
 
