@@ -8063,6 +8063,21 @@ function commanderLeaseView(record, rows = null) {
   };
 }
 
+// AN ACQUIRE THAT FAILED LEAVES NOTHING BEHIND. A keeper that is still coming up answers a claim with an error, and that
+// error used to escape between the lease and its agents: the caller's next try was refused as "led by" himself for half
+// a minute. When the answer was lost on the way ("fetch failed") the claim may sit in the keeper, so it is taken back
+// there too, and asked again a few times, because the keeper that lost the first call may lose the second.
+async function dropFailedClaim(agent, owner) {
+  const drop = async () => { const p = commanderKeeper(agent); if (p) await p.releaseFaculties({ faculties: COMMANDER_FACULTIES, by: owner }); };
+  try { await drop(); return; } catch { /* asked again below */ }
+  (async () => {
+    for (const ms of [500, 1500, 4000, 10_000]) {
+      await new Promise(done => setTimeout(done, ms).unref());
+      try { await drop(); return; } catch { /* the claim runs out by itself in the end */ }
+    }
+  })();
+}
+
 async function releaseCommanderClaims(record, agents = record.agents) {
   const outcomes = [];
   for (const row of agents) {
@@ -10808,7 +10823,7 @@ const TOOLS = [
             // The name is what a script that is refused meanwhile is told ("being led by ...").
             why: a.pause_scripts === true ? record.clientOwner : `RTS commander lease ${record.leaseId}`, mayYield: fleetMayYield(),
             ...(a.pause_scripts === true ? { pauseOthers: true } : {}),
-          });
+          }).catch(error => ({ granted: [], refused: [{ why: String(error?.message || error) }] }));
           if (claimed.granted.length === COMMANDER_FACULTIES.length) {
             if (claimed.paused) outcomes.find(value => value.agent === row.agent).paused = claimed.paused;
             if (p instanceof KeeperProxy) row.keeperPid = p._expectedIdentity().pid;
@@ -10816,7 +10831,7 @@ const TOOLS = [
             actuallyGranted.push(row);
             continue;
           }
-          await p.releaseFaculties({ faculties: COMMANDER_FACULTIES, by: record.owner });
+          await dropFailedClaim(row.agent, record.owner);
           const out = outcomes.find(value => value.agent === row.agent);
           Object.assign(out, { granted: false, blocked_reason: claimed.refused?.[0]?.why ?? 'keeper refused directional faculty claim' });
         }

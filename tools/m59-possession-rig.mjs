@@ -226,7 +226,7 @@ export class Rig {
   tool(name, ...args) { return [join(this.tree, 'tools', name), ...args]; }
 
   // `tools`: another version's tools folder to start with; install() then puts a version in place, as a deployment does.
-  async start({ flags = null, desk = true, tools = null } = {}) {
+  async start({ flags = null, desk = true, tools = null, brokerEnv = {} } = {}) {
     for (const d of [this.ctx, join(this.ctx, 'native')]) mkdirSync(d, { recursive: true });
     writeFileSync(this.file('clock.mjs'), 'const by=Number(process.env.RIG_CLOCK_MS),D=Date;globalThis.Date=class extends D{constructor(...a){a.length?super(...a):super(D.now()+by);}static now(){return D.now()+by;}};\n');
     const skip = /runtime-account-leases|[\\/]fleets($|[\\/])|fleet-|keeper-|recordings|client-context|\.lock$/;
@@ -241,7 +241,7 @@ export class Rig {
     this.proxy = await this.startProxy('proxy');
     if (flags) this.flags(flags);
     this.desk = desk;
-    await this.startBroker();
+    await this.startBroker(brokerEnv);
     return this;
   }
   install(tools) { cpSync(tools, join(this.tree, 'tools'), { recursive: true, force: true, filter: f => !/node_modules/.test(f) }); }
