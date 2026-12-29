@@ -3699,7 +3699,9 @@ class Session {
 
   // COORDINATE CONTRACT: `(x,y)` is a fine point in 64-units-per-square kod wire space.
   // A FALL IS PLANNED IN FALL MODE AND MUST BE ATTEMPTED IN FALL MODE — see `fall` below.
-  validateFineTarget(x, y, { slide = false, fall = false, timedFall = false } = {}) {
+  // `landed` asks what the answer is once the body's own fall is over. A question only: no packet
+  // is ever sent on it (waitForHeight in m59-session-walk.mjs).
+  validateFineTarget(x, y, { slide = false, fall = false, timedFall = false, landed = false } = {}) {
     const c = this.need();
     const geo = this.world.geometry;
     const me = c.self;
@@ -3880,8 +3882,8 @@ class Session {
       .filter(o => !overlapExempt({ obstacle: o, fromX, fromY, isOurs: o.ours }));
     const vertical = this.collisionVertical;
     const now = Date.now();
-    const motionZ = verticalMotionRange(vertical,c.room.id,now);
-    if (vertical && (!motionZ || vertical.roomId !== c.room.id)) this.collisionVertical = null;
+    const motionZ = landed ? null : verticalMotionRange(vertical,c.room.id,now);
+    if (vertical && !landed && (!motionZ || vertical.roomId !== c.room.id)) this.collisionVertical = null;
     // THE ROUTER PROVES A FALL WITH ONE PREDICATE AND THE MOVER ATTEMPTED IT WITH ANOTHER.
     // THAT IS THE WHOLE OF THE MOUNTAIN ROOMS.
     //
@@ -4188,7 +4190,14 @@ class Session {
           geometry:{reason:validation.reason??null,blocked:!!validation.blocked,slid:!!validation.slid,wall_index:validation.wallIndex??null},
           from:c.self?{x:c.self.x,y:c.self.y,row:c.self.row,col:c.self.col}:null}}};
     };
-    const initial = this.validateFineTarget(x, y, { slide, fall, timedFall });
+    let initial = this.validateFineTarget(x, y, { slide, fall, timedFall });
+    if (!fall && initial?.reason === 'geometry_blocked') {
+      const height = await this.waitForHeight?.(x, y, { slide, roomId });
+      // Somebody else moved the body, or ended the order, while it waited: this move is stale.
+      if (height === 'stale') return { sent: false, validation: {
+        available: false, moved: false, blocked: true, reason: 'movement_cancelled' } };
+      if (height) initial = this.validateFineTarget(x, y, { slide, fall, timedFall });
+    }
     const initialDeviation = deviationRefusal(initial); if (initialDeviation) return initialDeviation;
     if(unclipped && (initial.blocked || initial.target?.x!==Math.round(x) || initial.target?.y!==Math.round(y)))
       return {sent:false,validation:{...initial,moved:false,blocked:true,reason:initial.reason??'exact_move_refused'}};
@@ -4278,7 +4287,7 @@ class Session {
         // height instead of restarting the entire drop at every new floor sample.
         // Timed/declared falls retain their separate, unmodelled flight envelope.
         this.collisionVertical=nextVerticalMotion(this.collisionVertical,roomId,
-          validation.motionZ,destinationFloor,Date.now(),{normalWalk:!fall&&!timedFall});
+          validation.motionZ,destinationFloor,Date.now(),{normalWalk:!fall&&!timedFall,groundMax:validation.groundMax});
       }
       return { sent: true, roomId, eventSeq, before, target: validation.target, validation };
     });

@@ -28,7 +28,7 @@
 
 import { readFileSync } from 'node:fs';
 import { KOD_FINENESS } from './m59-client.mjs';
-import { OF, blocksMovement } from './m59-parse.mjs';
+import { OF, blocksMovement, flaggedAggressor } from './m59-parse.mjs';
 import { isTerminalMovementReason } from './m59-movement.mjs';
 // `physics as fallPhysics` — the ALIAS matters: m59-falljump.mjs exports it as `physics`,
 // and the name the method bodies use is the alias m59-game.mjs gave it.
@@ -42,7 +42,7 @@ import { recordTactic } from './m59-tactics.mjs';
 import { declaredJumpNear, livePreconditionState } from './m59-jump-precondition.mjs';
 import { jumpOutcomeRow, recordJumpOutcome } from './m59-jump-outcomes.mjs';
 import { recordEvent } from './m59-ledger.mjs';
-import {waitForVerticalSettlement} from './m59-vertical-motion.mjs';
+import {verticalMotionRange,waitForVerticalSettlement} from './m59-vertical-motion.mjs';
 import {withProvenRefugeLeg} from './m59-refuge-leg.mjs';
 import {turnAtProvedRefuge} from './m59-refuge-activation.mjs';
 import {recoveryOccupiedSquares} from './m59-recovery-refuge.mjs';
@@ -301,6 +301,36 @@ export function sessionWalkPrototype(deps) {
     if(plan.waypoints.length>maxSteps)return {arrived:false,reason:'object_blocked',detour_reason:'body-held square detour exceeds step budget'};
     const result=await this.walkDepartureLegs(plan.waypoints,square,{movementGeneration,controlToken,beforeMutation,maxSteps});
     return {...result,via:'body_held_square'};
+  }
+
+  /**
+   * A STEP REFUSED ONLY BECAUSE THE BODY MAY STILL BE FALLING IS A WAIT, NOT A WALL.
+   * COORDINATE CONTRACT: `(x,y)` is a point in 64-unit wire space.
+   *
+   * At the foot of a slope an arch refuses a body that may still be as high as the top of it. Called
+   * blocked, the walker crossed the way out off and went back and forth (2501, west to 2502, for
+   * minutes). True when the step has become good in the meantime; the caller still proves it again
+   * against the height of that moment. 'stale' when the order or the body changed. A wall that refuses a landed body too is answered at once.
+   */
+  async waitForHeight(x,y,{slide=true,roomId}={}) {
+    // NEVER BESIDE AN ATTACKER. Hit in the last 5 s, or a monster within 3 squares: the step is refused as it
+    // always was, at once, and the walker looks for another way. One that comes near ends a wait begun in peace.
+    const pressed=()=>Date.now()-(this.damagedAt??0)<5000||[...(this.client?.room?.objects?.values?.()??[])].some(o=>
+      o.id!==this.client.selfId&&((o.flags&OF.PLAYER)?flaggedAggressor(o.flags):o.flags&OF.ATTACKABLE)
+      &&Math.max(Math.abs(o.x-this.client.self?.x),Math.abs(o.y-this.client.self?.y))<=3*KOD_FINENESS);
+    if(pressed())return false;
+    const c=this.client,generation=this.movementGeneration,from=c?.self&&{x:c.self.x,y:c.self.y};
+    const asked=landed=>{const v=this.validateFineTarget(x,y,{slide,landed});return !!v?.available&&v.moved&&!v.blocked&&!v.slid;};
+    if(!from||!verticalMotionRange(this.collisionVertical,roomId)||!asked(true))return false;
+    const until=Math.min(this.collisionVertical.settleAt,Date.now()+5000);
+    for(;;){
+      if(asked(false))return true;
+      if(Date.now()>=until)return false;
+      await new Promise(resolve=>setTimeout(resolve,Math.max(1,Math.min(100,until-Date.now()))));
+      if(this.client!==c||c.room?.id!==roomId||this.movementGeneration!==generation
+        ||c.self?.x!==from.x||c.self?.y!==from.y)return 'stale';
+      if(pressed())return false;
+    }
   }
 
   async walkDepartureLegs(waypoints,square,{movementGeneration=this.movementGeneration,controlToken,beforeMutation=null,maxSteps=48,shelterFallback=true}={}) {

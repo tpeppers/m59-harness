@@ -5,6 +5,7 @@
 // a settle from an older accept never closes a newer trade. 2026-11-13: make_space refused "a trade is open" on two
 // characters with no trade anywhere.
 import { M59Client, ACCEPT_SETTLE_MS } from './m59-client.mjs';
+import { pauseRefusal } from './m59-faculty-claim.mjs';
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
@@ -28,6 +29,19 @@ ok(d.trade?.withName === 'Y', 'an old settle never closes a newer trade');
 
 const e = fake(); e.trade = null; e.acceptOffer();
 ok(e.trade === null && e.sent.length === 1, 'accept with no trade is just the send');
+
+// THE SIDE THAT CANCELS IS TOLD NOTHING EITHER (UserCancelOffer, user.kod): the same latch, by the other door.
+const pauses = trade => pauseRefusal({ trading: !!trade });
+const f = fake(); f.trade = { role: 'offerer', withName: 'Rowlf', ours: [{ id: 1 }] };
+ok(pauses(f.trade) === 'in the middle of a trade', 'an open trade refuses an order');
+f.cancelOffer();
+ok(f.sent.length === 1 && f.trade === null && pauses(f.trade) === null, 'our own cancel closes it, and orders are taken again');
+ok(f.events.includes('trade-ended') && !f.lastTradeWith, 'and says so, crediting nobody');
+ok(f.lateTradeWord(), 'an echo still on its way opens nothing');
+f.tradeCancelledAt -= 60_000; ok(!f.lateTradeWord(), 'but only for a moment');
+f.tradeCancelledAt = Date.now(); f.pendingOfferTo = { id: 2 }; ok(!f.lateTradeWord(), 'and a new offer\'s own echo is heard');
+const g = fake(); g.trade = null; g.pendingOfferTo = { id: 2 }; g.cancelOffer();
+ok(g.trade === null && g.pendingOfferTo === null && !g.events.length, 'cancelled before the server answered: nothing is left open');
 
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
