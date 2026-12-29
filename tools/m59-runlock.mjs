@@ -250,7 +250,10 @@ export function takeRunLock(fleet, { label = 'a fleet run', force = false, agent
   for (const sig of signals) {
     try { process.once(sig, onSignal); } catch { /* not on this platform */ }
   }
-  return { ok: true, release, lock: mine, tookOverFrom: found.state === 'stale' ? found : null };
+  // A run that has bodies to give back first handles the signals itself; this handler leaves at once, and being first
+  // it ended the process before the runner's own had freed anything (2026-12-28).
+  const yieldSignals = () => { for (const sig of signals) process.off(sig, onSignal); };
+  return { ok: true, release, yieldSignals, lock: mine, tookOverFrom: found.state === 'stale' ? found : null };
 }
 
 export function releaseRunLock(fleet, agent = null) {
@@ -296,7 +299,8 @@ export function takeAgentLocks(fleet, agents, { label = 'a fleet run', force = f
     released = true;
     for (const t of taken) t.release();
   };
-  return { ok: true, release, taken, agents: names, tookOverFrom };
+  const yieldSignals = () => { for (const t of taken) t.yieldSignals(); };
+  return { ok: true, release, yieldSignals, taken, agents: names, tookOverFrom };
 }
 
 /**

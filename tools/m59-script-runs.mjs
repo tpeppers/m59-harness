@@ -18,7 +18,7 @@ import { argsFor, fsId, replLine, runningScripts, scriptsOf, valuesFor } from '.
 
 export const SCRIPTS_SCHEMA = 'm59-scripts/1';
 export const MAX_RUNNING = 8, KEPT_RUNS = 30, MAX_LINES = 40;
-const STOP_KILL_MS = 10_000, LIST_MS = 30_000;
+const STOP_KILL_MS = 45_000, LIST_MS = 30_000;
 
 export class RunRefused extends Error { constructor(code, message, status = 409) { super(message); this.code = code; this.status = status; } }
 const refuse = (code, message, status) => { throw new RunRefused(code, message, status); };
@@ -162,7 +162,8 @@ export class ScriptRuns {
     if (this.#view(rec).state !== 'running') return { run: this.#view(rec) };
     rec.stopped = true; this.#save(rec);
     writeFileSync(join(this.dir, rec.run + '.stop'), String(this.now()));
-    // It frees its bots and leaves by itself. One that does not is ended, if it is ours to end.
+    // It frees its bots and leaves by itself; in a trade that takes a moment. One that does not is ended, if it is ours
+    // to end, and each bot's keeper then frees the bot (m59-errand-end.mjs).
     const child = this.#children.get(rec.run);
     if (child) { const t = setTimeout(() => { if (this.#children.has(rec.run)) child.kill(); }, STOP_KILL_MS); t.unref?.(); }
     for (let i = 0; i < 12 && this.#view(rec).state === 'running'; i++) await new Promise(r => setTimeout(r, 250));

@@ -96,8 +96,10 @@ let chain = Promise.resolve();
 // then frees every body, as it does for Ctrl-C.
 const STOP = process.env.M59_STOP_FILE, RESULT = process.env.M59_RESULT_FILE;
 const resulted = r => { if (RESULT) try { writeFileSync(RESULT, JSON.stringify({ ok: r.ok !== false, why: r.why ?? null, at: Date.now() })); } catch { /* the log still says it */ } };
+let stopSeen = false;
 if (STOP) setInterval(() => {
-  if (!existsSync(STOP)) return;
+  if (stopSeen || !existsSync(STOP)) return;
+  stopSeen = true;       // once: a second interrupt means "leave now", and the bodies are still being given back
   resulted({ ok: false, why: 'stopped' });
   if (!process.emit('SIGINT')) process.exit(130);
 }, 500).unref();

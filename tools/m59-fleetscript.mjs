@@ -453,8 +453,38 @@ const LED_POLL_MS = Number(process.env.M59_LED_POLL_MS) || 3000, LED_WAIT_MS = 3
 /** Was this refused because a person is leading the character (m59-faculty-claim.mjs ledBy)? */
 const isLed = r => [r?.error, r?.why, r?.result?.error].some(v => typeof v === 'string' && LED_WORDS.test(v));
 
+// STOPPED FROM OUTSIDE (Ctrl-C, the stop file of m59-script-runs.mjs). From then on the steps send nothing more, and
+// only the clean-up speaks. A tool that is in the middle of a sale or a purchase is let finish first.
+let stopping = false;
+const cleanUp = new AsyncLocalStorage(), going = new Set(), stoppers = new Set();
+const GOODS_TOOLS = new Set(['shop', 'sell_all', 'sell', 'vault', 'bank', 'supply', 'trade', 'give', 'guild', 'buy_skill', 'learn', 'act', 'offer', 'equip_shop']);
+const STOP_GOODS_MS = 20_000, STOP_ALL_MS = 40_000;
+const sendable = () => { if (stopping && !cleanUp.getStore()) throw Error('the run was stopped'); };
+const goodsDone = async agent => {
+  const mine = () => [...going].find(g => GOODS_TOOLS.has(g.name) && [g.args?.agent, g.args?.from, g.args?.to].includes(agent));
+  for (const until = Date.now() + STOP_GOODS_MS; mine() && Date.now() < until;) await new Promise(r => setTimeout(r, 100));
+  return mine()?.name ?? null;
+};
+async function onStop() {
+  if (stopping) process.exit(130);            // asked twice: now
+  stopping = true;
+  await Promise.race([cleanUp.run(true, () => Promise.allSettled([...stoppers].map(f => f()))), new Promise(r => setTimeout(r, STOP_ALL_MS))]);
+  process.exit(130);
+}
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+function addStopper(stop) {
+  if (!stoppers.size) for (const sig of STOP_SIGNALS) try { process.on(sig, onStop); } catch { /* not here */ }
+  stoppers.add(stop);
+  return () => { if (stoppers.delete(stop) && !stoppers.size && !stopping) for (const sig of STOP_SIGNALS) process.off(sig, onStop); };
+}
+
 /** One broker call. Kept private so a step cannot bypass the pacing or the timeout. */
 export async function call(name, args = {}, ms = 180_000) {
+  sendable();
+  const g = { name, args }; going.add(g);
+  try { return await callBroker(name, args, ms); } finally { going.delete(g); }
+}
+async function callBroker(name, args, ms) {
   if (MOVE_TOOLS.has(name) && args && typeof args === 'object' && args.origin == null)
     args = { ...args, origin: currentCallOrigin() };
   if (ONLY && [args?.agent, args?.from].some(a => typeof a === 'string' && a && !ONLY.has(a)) && !RETRYABLE_READS.has(name))
@@ -478,7 +508,7 @@ export async function call(name, args = {}, ms = 180_000) {
       // A PERSON IS LEADING THIS CHARACTER. The order was refused before anything happened, so it is asked again
       // when they let go; an errand waits its turn and goes on (docs/m59-ally-orders.md).
       ledSince ??= Date.now();
-      if (Date.now() - ledSince > LED_WAIT_MS) return said;
+      if (stopping || Date.now() - ledSince > LED_WAIT_MS) return said;
       if (attempt === 0 && !ledSaid) { ledSaid = true; console.log(`  [${args?.agent ?? '-'}] waiting: ${said.error ?? said.why}`); }
       await new Promise(r => setTimeout(r, LED_POLL_MS));
       attempt--;
@@ -512,6 +542,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
  * Callers that already hold an inventory should sum it themselves rather than call this —
  * it costs a round trip, so it does not belong in a poll loop.
  */
+/** "still carries 340 shillings, 12 herb, long sword", for a run that was cut short. */
+export function carriedWords(items) {
+  if (!Array.isArray(items)) return 'what they carry could not be read';
+  const n = new Map(); for (const i of items) if (i?.name) n.set(i.name, (n.get(i.name) ?? 0) + (Number(i.amount) || 1));
+  const money = purseOf(items), goods = [...n].filter(([k]) => !/shilling/i.test(k)).map(([k, v]) => v > 1 ? `${v} ${k}` : k);
+  const all = [...(money ? [`${money} shillings`] : []), ...goods];
+  return all.length ? `still carries ${all.slice(0, 12).join(', ')}${all.length > 12 ? ` and ${all.length - 12} more` : ''}` : 'carries nothing';
+}
 export function purseOf(items = []) {
   return (items || []).filter(i => /shilling/i.test(i.name || ''))
                       .reduce((n, i) => n + (i.amount || 1), 0);
@@ -3281,6 +3319,7 @@ async function keeperMovecheck(who) {
 // than the action it is capping does not protect anything; it just loses the result of work
 // the keeper went on to do anyway.
 async function keeperCall(who, name, args, timeoutMs = 20_000) {
+  sendable();
   const r = await fetch(`http://127.0.0.1:${who.port}/action`, {
     method: 'POST', headers: { 'content-type': 'application/json', ...callerHeaders('m59-fleetscript') },
     // All three identity parts at the TOP level. The keeper checks the order is addressed to
@@ -3369,8 +3408,9 @@ export async function holdKeeper(ctx, agent, fleet) {
   // deaths — and an uncaught `fetch` rejection here took the WHOLE agent out with a bare
   // `connection refused`, naming neither the character nor what was attempted. The branch
   // below already has an honest answer for a keeper we cannot lease from; this routes into it.
+  const runner = { pid: process.pid, run_id: ctx.runId ?? null };     // so the keeper sees it when this process is gone
   const claimOnce = () => ask('commander_claim', {
-    faculties: KEEPER_FACULTIES, by: `fleetscript:${ctx.name}`,
+    faculties: KEEPER_FACULTIES, by: `fleetscript:${ctx.name}`, ...runner,
     lease_ms: KEEPER_LEASE_MS, why: `fleet errand: ${ctx.name}`,
   }).catch(e => ({ error: `keeper :${who.port} did not answer the claim (${e.message}) — ` +
                           `it has probably restarted since the port scan` }));
@@ -3490,12 +3530,12 @@ export async function holdKeeper(ctx, agent, fleet) {
         who.spectate = (await keeperPorts(fleet, { wantAgent: agent }).catch(() => null))?.get(agent)?.spectate === true;
         ctx.log(agent, `the keeper driving this character changed -- now ${who.spectate ? 'a spectate keeper' : 'its own keeper'} :${who.port}`);
       }
-    }).catch(() => {}).then(() => done ? null : ask('commander_heartbeat', { by, lease_ms: KEEPER_LEASE_MS })).then(async hb => {
+    }).catch(() => {}).then(() => done ? null : ask('commander_heartbeat', { by, ...runner, lease_ms: KEEPER_LEASE_MS })).then(async hb => {
       if (done) return;
       const renewed = Array.isArray(hb?.renewed) ? hb.renewed : null;
       if (!renewed || KEEPER_FACULTIES.every(f => renewed.includes(f))) { if (renewed) led = false; return; }
       const again = await ask('commander_claim', {
-        faculties: KEEPER_FACULTIES, by, lease_ms: KEEPER_LEASE_MS,
+        faculties: KEEPER_FACULTIES, by, ...runner, lease_ms: KEEPER_LEASE_MS,
         why: `fleet errand: ${ctx.name} (lease lapsed, taken back)` }).catch(() => null);
       const got = (Array.isArray(again?.granted) ? again.granted : Object.keys(again?.faculties ?? {}))
         .filter(f => KEEPER_FACULTIES.includes(f));
@@ -3544,6 +3584,15 @@ export async function holdKeeper(ctx, agent, fleet) {
       return r;
     },
     release: () => releaseNow(),
+    /** This run's walk ends, and nothing the keeper does for itself (m59-errand-end.mjs). `release` above ends a hold, not a walk. */
+    endWalk: why => ask('end_errand', { by, ...runner, why, walk_only: true }).catch(e => ({ error: e.message })),
+    /** All that is this run's in the keeper: walk, open trade, faculties, busy mark. */
+    end: async why => {
+      done = true; clearInterval(beat);
+      const r = await ask('end_errand', { by, ...runner, why }).catch(e => ({ error: e.message }));
+      if (r?.ended !== true) await ask('commander_release', { faculties: KEEPER_FACULTIES, by }).catch(() => {});
+      return r;
+    },
     /**
      * LEND THE BODY TO THE KEEPER, AND TAKE IT BACK. `harvest` hands the hunt to the keeper's farm posture, and a
      * keeper whose work faculty is leased yields directional action -- it reports "hunting" and never swings. The
@@ -3561,7 +3610,7 @@ export async function holdKeeper(ctx, agent, fleet) {
     reclaim: async () => {
       if (done || !lent) return !done;
       lent = false;
-      const again = await ask('commander_claim', { faculties: KEEPER_FACULTIES, by, lease_ms: KEEPER_LEASE_MS,
+      const again = await ask('commander_claim', { faculties: KEEPER_FACULTIES, by, ...runner, lease_ms: KEEPER_LEASE_MS,
         why: `fleet errand: ${ctx.name} (taking the body back after lending it)` }).catch(() => null);
       const got = (Array.isArray(again?.granted) ? again.granted : Object.keys(again?.faculties ?? {}))
         .filter(f => KEEPER_FACULTIES.includes(f));
@@ -6074,7 +6123,7 @@ They are driven by tools/m59-menagerie.mjs and ` +
   const runId = `${Date.now().toString(36)}-${process.pid}`;
   const activity = createRunTelemetry({ call, run: runId, script: name, source: telemetry.source, code: telemetry.code });
   const origin = moveOrigin({ source: 'fleetscript', name, run_id: runId });
-  const ctx = { log: onLog, pollMs, minHealth, fragileBelow, healMs, budgetFloorMs, budgetCapMs, survivalPauseMs,
+  const ctx = { log: (...a) => { if (!stopping || cleanUp.getStore()) onLog(...a); }, pollMs, minHealth, fragileBelow, healMs, budgetFloorMs, budgetCapMs, survivalPauseMs,
                 reviveMs, packSettleMs, learnSettleMs, name, runId, origin,
                 // THE DECLARATION AND THE NAMES THAT COUNT AS CHARACTERS. Carried on ctx so
                 // the check happens at ONE door (runStep) rather than in each verb — the
@@ -6119,12 +6168,30 @@ They are driven by tools/m59-menagerie.mjs and ` +
     // The save stays, and the next run on the body sets it aside once it sees the keeper has moved on from the lift.
     Promise.all([...ctx.lifts.keys()].map(a => restoreConfinement(ctx, a, { why: 'the run was interrupted' }).catch(() => {}))),
     sleep(LIFT_CALL_MS)]);
-  const onSignal = () => { restoreAllLifts().catch(() => {}).then(freeAll).finally(() => process.exit(130)); };
-  const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  for (const sig of SIGNALS) { try { process.once(sig, onSignal); } catch { /* not here */ } }
-  const dropSignalHandlers = () => {
-    for (const sig of SIGNALS) { try { process.off(sig, onSignal); } catch { /* fine */ } }
+  // STOPPED: every body stands, has its orders back and is free again before this process goes, and the last line says
+  // what it carries: a run cut short may leave money or goods in the pack that were meant for somewhere else.
+  const beats = new Map();
+  let jobHandle = null;
+  const stopRun = async () => {
+    const bodies = [...new Set([...held, ...ctx.holds.keys()])], late = new Map();
+    await Promise.all(bodies.map(async a => {
+      clearInterval(beats.get(a));
+      await ctx.holds.get(a)?.endWalk?.('the run was stopped');
+      late.set(a, await goodsDone(a));
+    }));
+    await Promise.race([restoreAllLifts(), sleep(10_000)]).catch(() => {});
+    await Promise.all(bodies.map(async a => {
+      const r = await ctx.holds.get(a)?.end?.('the run was stopped');
+      await call('autopilot', { agent: a, action: 'free', by: `fleetscript:${name}` }, 10_000).catch(() => {});
+      const pack = await call('inventory', { agent: a }, 10_000).catch(() => null);
+      const trade = late.get(a) ? `, "${late.get(a)}" was still going on` : r?.trade === 'called-off' ? ', the open trade was called off' : '';
+      onLog(`  [${a}] stopped${r?.walk === 'waits' ? ' (the keeper is still bringing them to safety)' : ''}${trade}; ${carriedWords(pack?.items)}`);
+    }));
+    await Promise.race([jobHandle?.end?.({ ok: false, result: 'stopped' }), sleep(2_000)]).catch(() => {});
+    claim.release();
   };
+  const dropSignalHandlers = addStopper(stopRun);
+  claim.yieldSignals?.();
 
   const results = {};
   const runOne = async agent => {
@@ -6179,7 +6246,7 @@ They are driven by tools/m59-menagerie.mjs and ` +
         busyRenewal = call('autopilot', { agent, action: 'busy', by: `fleetscript:${name}`, kind: 'fleetscript', label: name,
                             ...(cargo === null ? {} : { cargo }), lease_ms: BUSY_LEASE_MS }, 20_000).catch(() => {});
       }, KEEPER_BEAT_MS);
-      busyBeat.unref?.();
+      busyBeat.unref?.(); beats.set(agent, busyBeat);
       // Waivable, and the sharpest edge in the file: without the lease a DUM bot re-decides
       // about every thirty seconds and quietly overwrites the order while every call still
       // reports success. Anything waiving this is choosing to race the keeper.
@@ -6536,7 +6603,14 @@ They are driven by tools/m59-menagerie.mjs and ` +
       // three attempts, a thrown error, a Ctrl-C — the keeper may still be walking the route
       // we asked for. Handing the faculties back without cancelling gives it a journey it
       // never chose, across the roads that kill this fleet.
+      if (stopping) return;      // stopRun gives the bodies back
       await hold.cancelJourney?.('the fleet errand ended').catch(() => {});
+      // A run that failed may have left its walk going. One that went well may have sent them off on purpose.
+      if (results[agent]?.ok !== true) {
+        const w = await hold.endWalk?.('the script failed');
+        if (w?.walk === 'waits') ctx.log(agent, 'the keeper is bringing them to safety first; the walk of this run ends after that');
+        else if (w?.walk === 'ended') ctx.log(agent, 'the walk of this run was ended');
+      }
       // GUARANTEE `confineLift`: THE ORDERS GO BACK BEFORE THE LEGS DO. Whatever ended the run, a confinement it
       // lifted is restored here, while the faculties are still held, so the keeper never gets the body back in the
       // errand's survive posture. Read back; a restore that did not take stays on disk and is said out loud.
@@ -6561,7 +6635,7 @@ They are driven by tools/m59-menagerie.mjs and ` +
   // ON THE BOARD, AFTER THE LOCK: a job is a run that holds characters, and until the claim succeeded this one held
   // nobody. Never a precondition -- registerJob resolves to a no-op handle when the board is unreachable.
   const jobSpec = job ?? getJobContext();
-  const jobHandle = jobSpec ? await registerJob({
+  jobHandle = jobSpec ? await registerJob({
     name, kind: 'fleetscript', agents: control.names, onLog,
     finishOnAlert: finishOnAlert === true || jobSpec.finishOnAlert === true,
     restart: jobSpec.restart ?? (jobSpec.line ? replRestart(jobSpec.line, fleet, runId) : null),

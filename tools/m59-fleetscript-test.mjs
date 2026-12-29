@@ -2537,16 +2537,16 @@ console.log('\nbusy ownership is established before the first errand walk');
   const src = readToolSource(new URL('./m59-keeper-process.mjs', import.meta.url), 'utf8');
   const begin = src.indexOf("case 'autopilot_claim':");
   const end = src.indexOf('// WHO IS ACTUALLY STANDING HERE', begin);
-  const dispatch = new Function('name', 'args', 'autopilot', 'json', 'stateCache', `switch(name){${src.slice(begin,end)}}`);
-  const action = (name,args) => { let result; dispatch(name,args,ap,x=>{result=x;},{invalidate(){}}); return result; };
-  action('autopilot_claim',{by:'prior-director',faculties:['work','movement'],lease_ms:120000});
+  const dispatch = new (async () => {}).constructor('name', 'args', 'autopilot', 'json', 'stateCache', 'errands', `switch(name){${src.slice(begin,end)}}`);
+  const action = async (name,args) => { let result; await dispatch(name,args,ap,x=>{result=x;},{invalidate(){}},{note(){},released(){}}); return result; };
+  await action('autopilot_claim',{by:'prior-director',faculties:['work','movement'],lease_ms:120000});
   const restoreFetch=globalThis.fetch;
   fakeBroker({rooms:{a1:2}});
   const brokerFetch=globalThis.fetch;
   globalThis.fetch=async(u,o)=>{
     const url=String(u),reply=x=>({ok:true,json:async()=>x});
     if(url.includes(':'+KEEPER_PORT+'/live'))return reply({agent:'a1',character:'Tester',pid:4242});
-    if(url.includes(':'+KEEPER_PORT+'/action')){const b=JSON.parse(o.body);return reply(action(b.name,b.args));}
+    if(url.includes(':'+KEEPER_PORT+'/action')){const b=JSON.parse(o.body);return reply(await action(b.name,b.args));}
     if(url.includes(':'+KEEPER_PORT+'/cancel'))return reply(ap.s.cancelMovement());
     if(/127\.0\.0\.1:19\d\d\d\//.test(url))throw Error('connection refused');
     const b=o?.body?JSON.parse(o.body):null;

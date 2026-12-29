@@ -73,6 +73,7 @@ import { lootPolicyStatus } from './m59-loot-policy-runtime.mjs';
 import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
 import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
+import { ErrandWatch } from './m59-errand-end.mjs';
 import { startTacticalJob, endOwnWalk, giveWayToKeeper, requireNotToCover, tacticalJobStatus, walkCourse, walkOnTo } from './m59-tactical-job.mjs';
 import { listenAfterCast } from './m59-plain-words.mjs';
 import { audioView } from './m59-audio-observations.mjs';
@@ -472,6 +473,9 @@ session.replayCaptureEnabled = process.env.M59_REPLAY_CAPTURE !== '0';
 session.pacer; // exists from constructor
 
 let autopilot = null;
+// What a FleetScript run leaves here ends with it, also when its process was killed (m59-errand-end.mjs).
+const errands = new ErrandWatch({ session: () => session, keeper: () => autopilot, log: line => { stateCache.invalidate(); console.error(`[keeper] ${agent} ${line}`); } });
+setInterval(() => { errands.tick().catch(e => console.error(`[keeper] ${agent} errand watch: ${e.message}`)); }, 1000).unref();
 session.combat.keeper = () => autopilot;
 session.combat.character = () => character;
 session.combat.watchEligibility = () => !!autopilot && joinWanted && !errandHold && !autopilot.inert &&
@@ -3512,6 +3516,13 @@ const server = createServer(async (req, res) => {
             return;
           }
 
+          case 'end_errand': {
+            const result = await errands.end({ by: String(args.by ?? ''), run_id: args.run_id == null ? null : String(args.run_id),
+              why: String(args.why ?? 'the script ended').slice(0, 80), walk_only: args.walk_only === true });
+            stateCache.invalidate();
+            json(result);
+            return;
+          }
           // The broker owns the short commander capability; this process owns the
           // Autopilot and its per-faculty claims. Preserve that ownership API across the
           // keeper-process boundary so a split keeper can be driven without stopping its
@@ -3564,6 +3575,7 @@ const server = createServer(async (req, res) => {
               })().catch(e => console.error('[lease] ending its own trip: ' + e.message));
               await Promise.race([letGo, new Promise(r => setTimeout(r, 4000))]);
             }
+            if (result.granted.some(f => f !== 'social')) errands.note(args);
             // The broker decides who owns a faculty from /state: a cached copy refused the next commander.
             stateCache.invalidate();
             json(result);
@@ -3581,6 +3593,7 @@ const server = createServer(async (req, res) => {
                 Math.min(Number(args.leaseMs ?? args.lease_ms ?? 20000),
                   name === 'autopilot_heartbeat' ? 900000 : 30000)),
             });
+            if (result.renewed.length) errands.note(args);       // also after a handoff to a new keeper
             stateCache.invalidate();
             json(result);
             return;
@@ -3595,6 +3608,7 @@ const server = createServer(async (req, res) => {
               faculties: Array.isArray(args.faculties) ? args.faculties : null,
               by: String(args.by ?? ''),
             });
+            errands.released(String(args.by ?? ''));
             stateCache.invalidate();
             json(result);
             return;
