@@ -9,6 +9,8 @@ import { createAlerts } from './m59-ally-alerts.mjs';
 import { addressed, heardOrder } from './m59-ally-talk.mjs';
 import { actProblem, allyKeeperAct, asCommander, commanderAct, commanderArgs } from './m59-ally-act.mjs';
 import { noteOrderedGear, orderedOff, weaponsAsOrdered } from './m59-ally-gear.mjs';
+import { readFileSync } from 'node:fs';
+import { RoomSceneStore } from './m59-rts-scene.mjs';
 import { equipBest } from './m59-skills.mjs';
 import { safeRoomFrom } from './m59-ally-kinds.mjs';
 import { createMarket, tooPoor } from './m59-ally-errand.mjs';
@@ -237,6 +239,14 @@ test('formation squares: places from 1, facing, blocked ones replaced, and the s
   assert.equal(formationSquare({ shape: 'line', place: 2, at, walkable: () => false }), null);
   for (const shape of ['line', 'column', 'wedge']) for (let n = 1; n < 9; n++) assert.notDeepEqual(idealPlace({ shape, place: n, leader: at }), at);
   let h = headingOf(null, at); assert.equal(h.facing, 90); h = headingOf(h, { col: 21, row: 20 }); assert.equal(h.facing, 90); h = headingOf(h, { col: 23, row: 20 }); assert.equal(h.facing, 0); assert.equal(headingOf(h, { col: 23, row: 25 }).facing, 270);
+});
+test('formation squares: a place in the rock is replaced on this side of it, not beyond', () => {
+  // Ugol's Warren Entrance, from the map the orders use. West of column 14 is rock; the cave goes on beyond it, a long way round.
+  const scene = new RoomSceneStore(JSON.parse(readFileSync(new URL('../substrate/m59-map.json', import.meta.url), 'utf8'))).get(2500), flags = Buffer.from(scene.planes.flags, 'base64');
+  const walkable = (c, r) => c >= 1 && r >= 1 && c <= scene.cols && r <= scene.rows && !!(flags[(r - 1) * scene.cols + c - 1] & 1); assert.ok(walkable(9, 16) && !walkable(11, 14) && !walkable(13, 14));
+  const all = [1, 2, 3, 4].map(place => formationSquare({ shape: 'line', place, at: { col: 17, row: 14 }, facing: 90, walkable }));
+  assert.deepEqual(all.map(p => p.moved), [false, false, true, true]); assert.ok(all.every(p => p.col >= 13 && walkable(p.col, p.row)), JSON.stringify(all)); assert.equal(new Set(all.map(p => `${p.col},${p.row}`)).size, 4);
+  for (const [i, ideal] of [[2, 13], [3, 11]]) { const d = apart(all[i], { col: ideal, row: 14 }); for (let c = 13; c <= 20; c++) for (let r = 9; r <= 19; r++) if (walkable(c, r) && !all.some(p => p.col === c && p.row === r)) assert.ok(apart({ col: c, row: r }, { col: ideal, row: 14 }) >= d, `${c},${r} is nearer to place ${i + 1}`); }
 });
 test('formation: each to its own place, turned that way; round a leader it moves with him', async () => {
   const w = setup(); w.bot('b', 11, 11); w.bot('c', 12, 12); w.bot('d', 13, 13);
