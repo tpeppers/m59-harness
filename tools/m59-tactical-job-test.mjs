@@ -154,6 +154,19 @@ for (const why of ['lease', 'health', 'stand down']) {
   assert.notEqual(tacticalJobStatus(s.job, { ...args, started_at: first.started_at }).state, 'completed', why);
   if (why === 'lease') await assert.rejects(async () => startTacticalJob(s, { policy: {} }, { ...args, retarget: true }, authority).then?.(() => s.job.promise.then(() => { if (s.job.error) throw Error(s.job.error); })), /lost movement/);
 }
+// A WALK THAT IS LED ON: an aim beyond the old one follows it, without a stop; the way back, another room or lease does not.
+{
+  const { walkOnTo, walkCourse } = await import('./m59-tactical-job.mjs'), me = { col: 10, row: 10 };
+  const job = over => ({ kind: 'move', leaseToken: 'L', tacticalId: 't', course: { to: { col: 20, row: 10 }, room: 7, over: false }, ...over });
+  const next = (j, over = {}) => walkOnTo(j, { col: 28, row: 12, room: 7, leaseToken: 'L', me, ...over });
+  assert.equal(next(job()), true);
+  for (const [j, over, why] of [[job(), { col: 4 }, 'he turned back'], [job(), { room: 8 }, 'another room'], [job(), { leaseToken: 'M' }, 'another lease'], [job({ done: true }), {}, 'over'],
+    [job({ cancelled: true }), {}, 'cancelled'], [job({ kind: 'travel' }), {}, 'a journey'], [job({ course: { to: { col: 20, row: 10 }, room: 7, over: true } }), {}, 'just ended'], [null, {}, 'none']]) assert.equal(next(j, over), false, why);
+  const walked = [], j = job(); let end, stop = false;
+  const run = walkCourse(j.course, to => { walked.push(to.col); return new Promise(r => { end = r; }); }, () => stop); next(j); next(j, { col: 30 }); end('first'); await new Promise(r => setTimeout(r, 1));
+  assert.deepEqual(walked, [20, 30], 'the first aim is reached, then the newest'); next(j, { col: 40, me: { col: 21, row: 10 } }); stop = true; end('second');
+  assert.equal(await run, 'second'); assert.deepEqual(walked, [20, 30], 'a cancelled walk goes nowhere else'); assert.equal(j.course.over, true);
+}
 // TRAVEL: the room changes, the lease does not. A refused packet ends the walk instead of being retried.
 {
   const setup = () => {

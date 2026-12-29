@@ -71,7 +71,7 @@ import { lootPolicyStatus } from './m59-loot-policy-runtime.mjs';
 import { hostileBasis } from './m59-ally.mjs';
 import { menageriePathFor } from './m59-menagerie-roster.mjs';
 import { rtsJobReport, rtsCastArityOk, rtsStepSquare } from './m59-rts-safety.mjs';
-import { startTacticalJob, tacticalJobStatus } from './m59-tactical-job.mjs';
+import { startTacticalJob, tacticalJobStatus, walkCourse, walkOnTo } from './m59-tactical-job.mjs';
 import { listenAfterCast } from './m59-plain-words.mjs';
 import { audioView } from './m59-audio-observations.mjs';
 import { intentObservation,setIntentTarget } from './m59-intent-observations.mjs';
@@ -2252,6 +2252,13 @@ const server = createServer(async (req, res) => {
             // `retarget`: the same commander aims his own running walk somewhere else. The old one ends at its
             // next packet and the new one starts from there, so a follower turns without standing still first.
             const old = session.job;
+            // Is the old aim on the way to the new one, it is not even cut short: a leg pays its walking time before
+            // it is sent, so ending it gives that time away. The walk goes on from its first aim to the next.
+            if (args.retarget === true && walkOnTo(old, { col, row, room: Number(args.room), leaseToken, me: session.client?.self })) {
+              old.label = `move to ${col},${row} in room ${Number(args.room)}`;
+              json({ accepted: true, extended: true, order_id: old.tacticalId, started_at: old.startedAt, destination: { col, row }, max_steps: maxSteps });
+              return;
+            }
             // A journey of the same lease too: the follower who has come into his leader's room walks up to him.
             if (args.retarget === true && old && !old.done && ['move', 'travel'].includes(old.kind) && old.leaseToken === leaseToken) {
               session.cancelMovement(old.controlToken, 'RTS walk aimed at a newer square',
@@ -2259,9 +2266,10 @@ const server = createServer(async (req, res) => {
               await Promise.race([old.promise.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
               requireKeeperRtsAuthority(args, 'move-intent');
             }
+            const course = { to: { col, row }, room: Number(args.room), over: false };
             const job = session.startJob('move',
               `move to ${col},${row} in room ${Number(args.room)}`,
-              movementGeneration => session.walkTo(col, row, {
+              movementGeneration => walkCourse(course, to => session.walkTo(to.col, to.row, {
                 maxSteps, hardCap: 400, movementGeneration, controlToken,
                 beforeMutation: (packet, detail) => {
                   requireKeeperRtsAuthority(args, packet);
@@ -2275,8 +2283,9 @@ const server = createServer(async (req, res) => {
                       !liveGeometry.standable(next.row, next.col))
                     throw new Error(`RTS ${packet} next step ${next.col},${next.row} is not walkable`);
                 },
-              }),
+              }), () => session.movementWasCancelled(movementGeneration, controlToken) || Number(session.world?.room?.num) !== course.room),
               { controlToken, leaseToken });
+            job.course = course;
             job.tacticalId = controlToken;      // so tactical_status can say how exactly this one ended
             json({ accepted: true, started_at: job.startedAt, destination: { col, row }, max_steps: maxSteps });
             return;

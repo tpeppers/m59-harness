@@ -11103,6 +11103,7 @@ const TOOLS = [
         return { accepted: true, agent: a.agent, room: actualRoom,
                  destination: { col, row }, max_steps: maxSteps,
                  control_token: token, lease_token: a.lease_token,
+                 ...(started.extended ? { extended: true, order_id: started.order_id } : {}),
                  started_at: started.started_at ?? Date.now(), keeper: true };
       }
       const geometry = s.world?.geometry;

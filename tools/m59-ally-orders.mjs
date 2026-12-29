@@ -357,8 +357,8 @@ export class AllyOrders {
     try {
       const out = await this.io.call(tool, { ...args, agent: rec.agent, control_token: token, lease_token: rec.lease,
         server_host: this.io.server.host, server_port: this.io.server.port });
-      // `extended`: the journey under way goes on to the new room, under the order id it already had.
-      rec.step = out?.extended ? { ...rec.step, ...step } : { ...step, tool, token, at: this.now(), started_at: out?.started_at ?? null };
+      // `extended`: the walk or journey under way goes on to the new aim, under the order id it already had.
+      rec.step = out?.extended ? { ...rec.step, ...step, ...(step.what === 'walk' ? { at: this.now(), best: undefined, trail: undefined } : {}) } : { ...step, tool, token, at: this.now(), started_at: out?.started_at ?? null };
       rec.moved_at = this.now(); rec.refusal = null; rec.busySince = null;
       return true;
     } catch (error) {

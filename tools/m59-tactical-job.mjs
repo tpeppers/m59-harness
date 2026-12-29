@@ -103,6 +103,28 @@ export function tacticalJobStatus(job, args, now = Date.now()) {
 // packet and a new one starts from there. Every check below is made again first, for the new room.
 export const TRAVEL_DEADLINE_MS = 45 * 60_000;
 const RETARGET_WAIT_MS = 1_500;
+/**
+ * A WALK THAT GOES ON. `course.to` is where it ends; a newer aim that lies beyond it is `course.next`, and the walk
+ * goes there when it has reached the first. `walkOnTo` says whether this job may be led on so: the same lease, the
+ * same room, still running, and the old aim is nearer to the new one than the body is (else he turned back).
+ */
+export function walkOnTo(job, { col, row, room, leaseToken, me }) {
+  const course = job?.course, apart = (a, b) => Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row));
+  if (!job || job.done || job.cancelled || job.kind !== 'move' || !job.tacticalId || job.leaseToken !== leaseToken) return false;
+  if (!course || course.over || course.room !== room || !Number.isFinite(me?.col) || !Number.isFinite(me?.row)) return false;
+  const to = { col, row };
+  if (apart(course.to, to) >= apart(me, to)) return false;
+  course.next = to; return true;
+}
+export async function walkCourse(course, walk, stopped) {
+  try {
+    for (;;) {
+      const out = await walk(course.to);
+      if (!course.next || stopped()) return out;
+      course.to = course.next; course.next = null;
+    }
+  } finally { course.over = true; }
+}
 async function retargetTravel(session, keeper, args, authority) {
   const old = session.job, destination = args.target.destination_room;
   const ours = job => job && !job.done && !job.cancelled && ['move', 'travel'].includes(job.kind) && job.leaseToken === args.lease_token;
