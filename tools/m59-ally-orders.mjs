@@ -83,6 +83,7 @@ const BETWEEN_ROOMS = /session is in room \d+, not \d+|room mismatch: expected|r
 // Out of the game for some seconds (to live, or restarting), or a new keeper that knows of no lead: the next heartbeat says which.
 const OUT_OF_TOUCH = /owner is keeper\b|not in game|no running keeper|lost the running keeper|ECONN|fetch failed|socket hang up|(?:stable room number|live room object id) is unavailable|keeper identity could not be verified/i;
 const SELF_CARE = /^(?:resting at a wall|seeing to their own safety)/;      // how an order says that it waits for that
+const TOO_LOW = /health is unknown or at\/below 35%/;      // a fight stopped by itself; its keeper takes the bot a moment later
 const OWN_SAFETY = /owner is (?:inert|combat)\b/i;      // the lease holds, the keeper has the body just now
 const IN_THE_WAY = /something is (?:standing )?in the way|ground there|cannot get to it|too long/;
 /** Why an item stayed on the floor: the server's words when it has some. */
@@ -712,7 +713,7 @@ export class AllyOrders {
       const st = await this.stepState(rec);
       if (st.state === 'running') return null;
       // Its keeper took it out of the fight, to a wall: the order waits like every other, and goes on when it is well.
-      if (OWN_SAFETY.test(st.reason ?? '')) { rec.step = null; rec.fought = true; this.ownSafety(rec, st.reason, true); return null; }
+      if (OWN_SAFETY.test(st.reason ?? '') || TOO_LOW.test(st.reason ?? '')) { rec.step = null; rec.fought = true; this.ownSafety(rec, st.reason, true); return null; }
       rec.step = null; rec.refusal = this.words(rec, st.reason, 'the fight was broken off');
       // Creatures walk about: a way that was blocked a moment ago is tried again before giving it up.
       if (IN_THE_WAY.test(rec.refusal) && (rec.blocked = (rec.blocked ?? 0) + 1) < STEP_TRIES) return null;

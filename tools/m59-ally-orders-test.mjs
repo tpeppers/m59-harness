@@ -460,6 +460,10 @@ test('at 25 % nobody is sent into a fight, also when his keeper had him and lets
   for (const order of FIGHTS) {
     const { w, a } = await atTheWall(order), before = w.calls.length; a.hp = 25; await w.run(6); a.own = null; await w.run(6);
     assert.equal(w.calls.slice(before).filter(([, x]) => x.action === 'attack').length, 0, order.kind);
+    // Its fight stops at 35 % by itself, a moment before its keeper takes it: the order waits. If no keeper comes it says why, and there is no fight either.
+    for (const keeper of [true, false]) { const g = setup(); g.bot('you', 12, 11); g.thing(1, 'orc', 13, 10, { life: 900 }); g.give(['a'], order); await g.run(3); const b = g.bots.a, from = g.calls.length; b.hp = 25; g.over(b, 'failed', 'tactical: health is unknown or at/below 35%; returning control');
+      const states = new Set(), see = async s => { for (let i = 0; i < s * 2; i++) { await g.run(0.5); states.add(g.state('a').order?.state); } }; await see(1); if (keeper) b.own = 'inert:resting at a wall (25%)'; await see(10);
+      assert.equal(g.calls.slice(from).filter(([, x]) => x.action === 'attack').length, 0, order.kind); if (keeper) assert.deepEqual([...states], ['doing'], order.kind); else assert.match(order.kind === 'assist' ? 'too badly hurt' : g.state('a').recent[0].detail, /too badly hurt/); }
     const f = setup(); f.bot('you', 12, 11); f.thing(1, 'orc', 13, 10, { life: 900 }); f.bots.a.hp = 25; try { f.give(['a'], order); } catch { /* refused at once is as good */ } await f.run(5); assert.equal(f.sent('attack').length, 0, order.kind);
   }
 });
