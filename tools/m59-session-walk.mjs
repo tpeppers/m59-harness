@@ -8152,7 +8152,7 @@ export function sessionWalkPrototype(deps) {
     if (!track?.waypoints?.length && fromRoom == null && c.self) {
       const me = c.self, g = this.world?.geometry ?? null;
       const nearest = t => Math.min(...t.waypoints.filter(wp => !g || typeof g.walkable !== 'function'
-        || g.walkable(Math.floor(wp.y / KOD_FINENESS), Math.floor(wp.x / KOD_FINENESS)))
+        || g.walkable(Math.floor(wp.y / KOD_FINENESS) + 1, Math.floor(wp.x / KOD_FINENESS) + 1))
         .map(wp => Math.hypot(wp.x - me.x, wp.y - me.y)));
       const best = tracksLeavingBy(here, Number(toRoom), loadTracks(), ignoreStrikes ? {} : undefined)
         .map(o => ({ ...o, d: nearest(o.track) })).sort((a, b) => a.d - b.d)[0];
@@ -8172,15 +8172,13 @@ export function sessionWalkPrototype(deps) {
     const me0 = c.self;
     if (!me0) return { rode: false, why: 'own position unknown' };
     const JOIN_WITHIN = Number(process.env.M59_TRACK_JOIN_WITHIN || 640);
-    // THE STATION'S OWN SQUARE: wire position / 64, no +1 (x = col*64 + 32, see walkFine's callers).
-    // The +1 that stood here boarded every track one row and one column off. Streets of Tos (50) into
-    // Frisconar's (53): the last station is the door, r25c24, and the body was sent to r26c25, up on
-    // the block behind the wall. It reached the door square, went to and fro along that wall for
-    // 4-20 s, and only then did leaveVia take the door, first try. m59-track-midroom-test.mjs.
     let joinAt = -1, joinDist = Infinity;
     for (let i = 0; i < track.waypoints.length; i++) {
       const wp = track.waypoints[i];
-      const row = Math.floor(wp.y / KOD_FINENESS), col = Math.floor(wp.x / KOD_FINENESS);
+      // LEGACY +1, KEPT ON PURPOSE: it only decides which stations may be joined. Testing the station's
+      // own square instead lets tracks be ridden that never were: 599:598>2 then boards at r5c59, is
+      // blocked fifteen stations on and leaves the body at r40c13, where 599>2 is exhausted.
+      const row = Math.floor(wp.y / KOD_FINENESS) + 1, col = Math.floor(wp.x / KOD_FINENESS) + 1;
       if (geo && typeof geo.walkable === 'function' && !geo.walkable(row, col)) continue;
       const d = Math.hypot(wp.x - me0.x, wp.y - me0.y);
       if (d < joinDist) { joinDist = d; joinAt = i; }
@@ -8190,6 +8188,10 @@ export function sessionWalkPrototype(deps) {
     const started = Date.now();
     if (joinDist > KOD_FINENESS) {
       const wp = track.waypoints[joinAt];
+      // BOARD AT THE STATION'S OWN SQUARE: wire position / 64, no +1 (x = col*64 + 32). The +1 that stood
+      // here sent the body one row and one column off. Streets of Tos (50) into Frisconar's (53): the
+      // last station is the door, r25c24, and r26c25 is up on the block behind the wall, so the body
+      // paced along that wall for 4-20 s before leaveVia took the door. m59-track-midroom-test.mjs.
       const board = await this.walkTo(Math.floor(wp.x / KOD_FINENESS),
                                       Math.floor(wp.y / KOD_FINENESS),
                                       { maxSteps: 60, movementGeneration, controlToken }).catch(() => null);
