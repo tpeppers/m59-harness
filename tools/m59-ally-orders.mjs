@@ -738,6 +738,8 @@ export class AllyOrders {
   }
   async do_attack(b, rec, s, world) {
     const o = rec.order;
+    // Its keeper took it out of the fight and out of the room: it goes back there when it is well.
+    if (rec.fought && s.room !== o.room) { await this.toRoom(b, rec, s, world, o.room); return; }
     const target = this.creature(s, x => x.id === o.target_id && same(x.name, o.name))[0];
     const left = s.room === o.room ? this.leftTheFight(rec, target) : null; if (left === 'wait') return;
     if (left === 'gone') return this.finish(b, 'done', `the ${o.name} is gone`);
@@ -751,6 +753,7 @@ export class AllyOrders {
   async do_attack_all(b, rec, s, world) {
     const o = rec.order, t = this.now();
     rec.home ??= s.room;
+    if (rec.fought && s.room !== rec.home) { await this.toRoom(b, rec, s, world, rec.home); return; }
     if (s.room !== rec.home) return this.finish(b, 'failed', 'they left the room');
     const near = this.creature(s, x => same(x.name, o.name) && (rec.skip.get(x.id) ?? 0) < 2);
     if (near.length || rec.step?.what === 'attack') {

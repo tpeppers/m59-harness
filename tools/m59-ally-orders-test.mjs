@@ -449,6 +449,13 @@ test('at the wall out of a fight: called off it stays off, and a target that die
       a.own = null; a.hp = 100; await w.run(4); assert.equal(a.job?.kind, 'attack'); }
   }
 });
+test('taken out of a fight and out of the room: it goes back when it is well, and fights on', async () => {
+  for (const order of FIGHTS.slice(1)) {
+    const { w, a } = await atTheWall(order); a.room = 2; await w.run(8); assert.equal(w.state('a').order?.state, 'doing', order.kind);
+    a.own = null; a.hp = 100; await w.run(2); assert.equal(a.job?.a.target.destination_room, 1, `${order.kind}: on its way back`); await w.run(12);
+    assert.equal(a.room, 1); assert.equal(a.job?.kind, 'attack', order.kind);
+  }
+});
 test('at 25 % nobody is sent into a fight, also when his keeper had him and lets go too early', async () => {
   for (const order of FIGHTS) {
     const { w, a } = await atTheWall(order), before = w.calls.length; a.hp = 25; await w.run(6); a.own = null; await w.run(6);
