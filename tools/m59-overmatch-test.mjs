@@ -258,6 +258,30 @@ test('keeper: called back at 60 %, no rung of the survival stage takes it to a w
   }
 });
 
+test("keeper: the walk to a quiet corner in a town never runs beside a commander's order", async () => {
+  // Labs of 2026-12-29: `settle` and a retreat sent alternate packets for one body in the streets of Tos, both under generation 0.
+  const { Session } = await import('./m59-game.mjs');
+  for (const fine of [false, true]) for (const [what, before, during, packets] of [
+    ['no order', null, null, 6], ['an order that is already running', { leaseToken: 'x' }, null, 0], ['an order that comes on the way', null, { leaseToken: 'x' }, 2],
+    ['a job nobody leads', { done: false }, null, 6], ['an order that is over', { leaseToken: 'x', done: true }, null, 6]]) {
+    const k = keeper({ health: 130, room: 50 });
+    delete k.ap.settle; let sent = 0;
+    const walk = async ({ controlToken } = {}) => {
+      while (sent < 6) {
+        if (Session.prototype.movementWasCancelled.call(k.s, 0, controlToken)) return { arrived: false, reason: 'movement_cancelled' };
+        if (++sent === 2 && during) k.s.job = during;
+        await null;
+      }
+      return { arrived: true };
+    };
+    Object.assign(k.s, { movementGeneration: 0, cancelledMovementTokens: new Set(), job: before, walkTo: (_c, _r, o) => walk(o), walkFine: (_x, _y, o) => walk(o) });
+    k.ap.restingSquare = () => ({ col: 25, row: 20, steps: 5, clearance: 6, viaFine: fine });
+    const out = await k.ap.settle('test');
+    assert.equal(sent, packets, what); assert.equal(out.settled, packets === 6, what); assert.equal(k.ap.settledIn === 50, packets === 6, what);
+    assert.equal(k.s.movementCancellationChecks?.size ?? 0, 0, what);
+  }
+});
+
 test('keeper: the verdict is gathered from the room it stands in, and says why it is off', () => {
   const on = keeper({ maxHealth: 143, monsters: two });
   const v = on.ap.overmatch();

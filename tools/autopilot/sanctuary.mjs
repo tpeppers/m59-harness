@@ -335,6 +335,12 @@ export class SanctuaryPart {
     const room = this.s.world?.room;
     if (!room) return { settled: false };
     if (this.settledIn === room.num) return { settled: false, already: true };
+    // NEVER A SECOND WALK UNDER A COMMANDER'S ORDER. A leased job and this walk share one movement
+    // generation, so neither ended the other: in the streets of Tos (a town, so "safe") both sent
+    // packets for one body, and a retreat ran to and fro for up to 48 s (2026-12-29). The order's
+    // own walk also sets PFLAG_MOVED_SINCE_ENTRY; the seat is taken when the order is over.
+    const ordered = () => { const job = this.s.job; return !!job?.leaseToken && !job.done && !job.cancelled; };
+    if (ordered()) return { settled: false, ordered: true };
     // A FAILED ATTEMPT IS NOT A SEAT. Marking the room settled up front meant the
     // first try was the only try — and the first try is exactly the one that fails,
     // because the pass right after a reconnect can run before room contents have come
@@ -365,13 +371,18 @@ export class SanctuaryPart {
     // Fine movement when the grid refuses the route, because in an inn the grid is
     // usually the thing that is wrong. FINENESS is 64 units to the square and the
     // centre is the half — the same arithmetic moveToSquare does.
-    const w = spot.viaFine
+    const controlToken = Symbol('settle until an order comes');
+    (this.s.movementCancellationChecks ??= new Map()).set(controlToken, ordered);
+    let w;
+    try { w = spot.viaFine
       ? await this.s.walkFine(spot.col * 64 + 32, spot.row * 64 + 32,
-                              { maxSteps: 24, stride: 48, arriveWithin: 48 })
+                              { maxSteps: 24, stride: 48, arriveWithin: 48, controlToken })
                     .then(r => ({ arrived: r.arrived, reason: r.reason, fine: true }))
                     .catch(e => ({ arrived: false, reason: e.message, fine: true }))
-      : await this.s.walkTo(spot.col, spot.row, { maxSteps: Math.max(20, spot.steps + 8) })
+      : await this.s.walkTo(spot.col, spot.row, { maxSteps: Math.max(20, spot.steps + 8), controlToken })
                     .catch(e => ({ arrived: false, reason: e.message }));
+    } finally { this.s.movementCancellationChecks.delete(controlToken); }
+    if (ordered()) return { settled: false, ordered: true, spot };
     this.movedAt = Date.now();
     const terminal = this.terminalMovement(w, 'settling movement', { room: room.name });
     if (terminal) return { settled: false, ...terminal, spot };
