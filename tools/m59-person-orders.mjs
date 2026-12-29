@@ -87,7 +87,7 @@ const TARGETS = {
   give: t => TARGETS.bring(t),
   retreat: t => has(t, ['destination_room']) && integer(t.destination_room),
   // The person's own square. With a leader and a place it moves when he does.
-  formation: t => (has(t, ['shape', 'facing', 'col', 'row']) || (has(t, ['shape', 'facing', 'col', 'row', 'leader', 'place']) && label(t.leader) && integer(t.place, 1, 80))) &&
+  formation: t => typeof t.moved === 'boolean' && (has(t, ['shape', 'facing', 'col', 'row', 'moved']) || (has(t, ['shape', 'facing', 'col', 'row', 'moved', 'leader', 'place']) && label(t.leader) && integer(t.place, 1, 80))) &&
     FORMATION_SHAPES.includes(t.shape) && integer(t.facing, 0, 359) && integer(t.col, 1, 4096) && integer(t.row, 1, 4096),
   use: t => has(t, ['item']) && label(t.item),
   equip: t => has(t, ['item']) && label(t.item),
@@ -321,7 +321,7 @@ export class PersonOrders {
   #placeSquare({ at: ground, leader, ...rest }) {
     const whole = p => p && { col: Math.floor(p.col), row: Math.floor(p.row) };
     let at = null; try { at = this.formationSquare({ at: whole(ground) ?? null, leader: whole(leader) ?? null, ...rest }); } catch (e) { this.#say('formation', e.message); }
-    return integer(at?.col, 1, 4096) && integer(at?.row, 1, 4096) ? { col: at.col, row: at.row } : null;
+    return integer(at?.col, 1, 4096) && integer(at?.row, 1, 4096) ? { col: at.col, row: at.row, moved: at.moved === true } : null;
   }
 
   /** One row for each person who can be asked or who shares something: what the ally roster shows of them. */
@@ -809,7 +809,7 @@ export class PersonOrders {
       if (turns) o.heading = headingOf(o.heading ?? null, stands, o.target.facing);
       const facing = turns ? o.heading.facing : o.target.facing;
       const at = this.#placeSquare({ leader: o.leadPlace, shape: o.target.shape, facing, place: o.target.place, room: o.room });
-      if (at && (at.col !== o.target.col || at.row !== o.target.row || facing !== o.target.facing)) {
+      if (at && (at.col !== o.target.col || at.row !== o.target.row || at.moved !== o.target.moved || facing !== o.target.facing)) {
         o.target = { ...o.target, ...at, facing }; o.rev++; o.quiet = true; o.placedAt = now; o.path = []; o.anchor = null; o.progressAt = now;
       }
     }
@@ -938,7 +938,7 @@ function titleOf(o, room) {
     case 'bring': return `Bring ${o.target.leader} ${o.target.amount} ${o.target.item}`;
     case 'give': return `Give ${o.target.leader} ${o.target.amount} ${o.target.item}`;
     case 'retreat': return `Retreat to ${room.name}`;
-    case 'formation': return o.target.leader ? `Form a ${o.target.shape} with ${o.target.leader}` : `Form a ${o.target.shape} here`;
+    case 'formation': return `Form a ${o.target.shape} ${o.target.leader ? `with ${o.target.leader}` : 'here'}${beside(o)}`;
     case 'use': return `Use ${o.target.item}`;
     case 'equip': return `Put on ${o.target.item}`;
     case 'rest': return 'Rest';
@@ -968,6 +968,9 @@ const NOT_FOR_PEOPLE = { safety: 'a person sets their own safety', stance: 'a pe
   eat: 'a person eats when they like', unequip: 'a person takes off what they like', errand: 'a person does their own errands', receive: 'a person takes what they are offered by themselves',
   say: 'a person speaks for themselves' };
 
+/** In the bots' own words (m59-ally-kinds.mjs): their square is not the one the shape gives them. */
+const beside = o => o.target.moved ? ', beside it: the ground there is blocked' : '';
+
 /** An order's state in the few words a commander's list has room for. */
 function inWords(o) {
   const left = o.many ? `${o.many.here.length} left` : '';
@@ -975,9 +978,9 @@ function inWords(o) {
     case 'asked': return 'asked';
     case 'seen': return 'has seen it';
     case 'accepted': return left || 'said yes';
-    case 'doing': return left || (o.action === 'route' || o.next ? 'on the way' : o.action === 'follow' ? 'with you' : o.action === 'formation' ? (o.measured && o.distance <= PLACE_NEAR ? 'in place' : 'on the way to their place') : ['attack', 'assist'].includes(o.action) && o.object ? `at the ${o.object.name}` : 'doing it');
+    case 'doing': return left || (o.action === 'route' || o.next ? 'on the way' : o.action === 'follow' ? 'with you' : o.action === 'formation' ? (o.measured && o.distance <= PLACE_NEAR ? `in place${beside(o)}` : 'on the way to their place') : ['attack', 'assist'].includes(o.action) && o.object ? `at the ${o.object.name}` : 'doing it');
     case 'stalled': return left || 'not moving';
-    case 'completed': return { formation: 'in place', equip: 'wearing it', retreat: 'safe', use: 'has used it' }[o.action] ?? 'done';
+    case 'completed': return { formation: `in place${beside(o)}`, equip: 'wearing it', retreat: 'safe', use: 'has used it' }[o.action] ?? 'done';
     case 'declined': return 'said no';
     case 'cancelled': return 'stood down';
     case 'replaced': return 'a newer order';

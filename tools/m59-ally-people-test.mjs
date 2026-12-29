@@ -218,6 +218,19 @@ test('formation: a person turns with the leader as the bots do, unless the order
   for (let row = 16; row < 20; row++) { w.me.objects = [lead(502, 30, row)]; await w.run(1000); } assert.deepEqual(at(), [32, 19, 180]);
 });
 
+test('formation: a place on blocked ground is given beside it, and the card and the roster say so as a bot does', async () => {
+  const { formationSquare } = await import('./m59-ally-formation.mjs'), w = able(), said = 'beside it: the ground there is blocked'; let wall = (c, r) => c === 20 && r === 20;
+  w.book.formationSquare = p => formationSquare({ ...p, walkable: (c, r) => !wall(c, r) });
+  await w.ask({ kind: 'formation', leader: 'Test Lead', shape: 'line', facing: 90, col: 20, row: 20 }); await w.run(250);
+  let o = w.screen().at(-1); assert.notDeepEqual([o.col, o.row], [20, 20]); assert.equal(o.title, `Form a line here, ${said}`);
+  w.say('shown'); w.say('accepted'); w.me.col = o.col + 0.5; w.me.row = o.row + 0.5; await w.run(2500); assert.deepEqual([w.row().recent[0].state, w.row().recent[0].detail], ['completed', `in place, ${said}`]);
+  wall = () => false; w.me.objects = [lead(502, 30, 20)]; await w.run(250); await w.ask({ kind: 'formation', leader: 'Test Lead', shape: 'column', facing: 90 }); await w.run(250);
+  o = w.screen().at(-1); assert.equal(o.title, 'Form a column with Test Lead', 'free ground: nothing is said');
+  w.say('shown'); w.say('accepted'); w.me.col = o.col + 0.5; w.me.row = o.row + 0.5; await w.run(500); assert.equal(w.row().order.detail, 'in place');
+  wall = (c, r) => c === 30 && r === 23; w.me.objects = [lead(502, 30, 21)]; await w.run(2000); assert.match(w.screen().at(-1).title, new RegExp(said), 'he walked on, and now it is blocked');
+  w.me.objects = [lead(502, 30, 25)]; await w.run(2000); assert.equal(w.screen().at(-1).title, 'Form a column with Test Lead');
+});
+
 test('nobody reads the roster any more: the order does not outlive its commander for long', async () => {
   const w = world(); w.me.objects = [lead()]; w.report(); await w.ask({ kind: 'follow', leader: 'Test Lead' });
   for (let i = 0; i < 4 * 95; i++) { w.now += 250; w.report(); if (i === 4) { w.say('shown'); } await w.book.tick(); }
