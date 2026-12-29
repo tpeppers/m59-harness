@@ -45,6 +45,13 @@ await test('the operator, piloting a fleet character, still gets the status line
   assert.match(spoken[0], /^Kermit: hunting .* 30\/37 health/);
 });
 
+await test('an order from the one who leads it is answered by the gateway alone; a question, and an order from another, as before', async () => {
+  const led = said => { const x = keeper([{ speaker: 2, ...said }]); x.k.commanderLeads = () => true; x.k.claims = new Map([['movement', { owner: 'commander:1', why: 'Gonzo' }]]); return x; };
+  for (const [name, text, n] of [['Gonzo', 'Kermit, follow me', 0], ['Gonzo', 'Gonzo says, "Kermit, follow me"', 0], ['Gonzo', 'Kermit, how are you?', 1]]) {
+    const { k, spoken } = led({ name, text }); await k.social(); assert.equal(spoken.length, n, text);
+  }
+  const { k, spoken } = keeper([{ speaker: 2, name: 'Gonzo', text: 'Kermit, follow me' }]); await k.social(); assert.equal(spoken.length, 1, 'nobody leads it');
+});
 await test('our own speech echoed back is not a question', async () => {
   const { k, spoken } = keeper([{ speaker: 3, name: 'Kermit', text: 'Kermit here' }]);
   await k.social();

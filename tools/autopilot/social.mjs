@@ -16,9 +16,11 @@
 import { allyVerdict } from '../m59-ally.mjs';
 import { withCastRite } from '../m59-castrite.mjs';
 import { sameName } from '../m59-chalice.mjs';
+import { addressed, heardOrder } from '../m59-ally-talk.mjs';
 import { arenaCall } from '../m59-chatter.mjs';
 import { askVerdict, chooseWord, npcForRoom, npcMatches } from '../m59-faction-ask.mjs';
 import * as grudge from '../m59-grudge.mjs';
+import { leaderWord } from '../m59-faculty-claim.mjs';
 import { roomIsNoCombat } from '../m59-hazards.mjs';
 import { recentPvpDeathRooms } from '../m59-pvp-return.mjs';
 import { stationaryTradeActive } from '../m59-stationary-trade.mjs';
@@ -133,6 +135,12 @@ export class SocialPart {
                                           note: 'left to the chatter, which answers with `challenge`' });
       return;
     }
+
+    // AN ORDER FROM WHOEVER LEADS IT IS NOT A QUESTION. The gateway hears it and has the character answer
+    // ("coming"); this one answered the same words with its quarry and health as well (2026-12-29).
+    const lead = this.commanderLeads?.() ? leaderWord(this.claims.get('movement').why) : null;
+    if (lead && lead !== 'C&C' && toMe.every(e => sameName(e.name, lead) &&
+        heardOrder(addressed(unwrapSpeech(String(e.text || '')).said, [c.me.name]).rest))) return;
 
     if (Date.now() - (this.lastReply || 0) < 25000) return;
     this.lastReply = Date.now();
