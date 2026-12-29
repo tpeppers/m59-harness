@@ -76,6 +76,18 @@ export class SeatDoor {
     if (!row) throw coded(409, 'not-yours', 'you do not lead them any more');
   }
 
+  // THE TAKEOVER ENDS THE LEAD NOW. The broker ends it at the next heartbeat after a person took the bot; without one the
+  // lease lapses by itself up to thirty seconds later, and a player who is back by then is refused by his own old lead.
+  async #endLead(seat) {
+    const args = { ...this.binding(), broker_pid: seat.pid, lease_token: seat.lease };
+    for (let i = 0; i < 5 && seat.lease; i++) {
+      const r = await this.gate.broker('commander_lease', { action: 'status', ...args }, 5000).catch(() => null), row = r?.agents?.find(a => a.agent === seat.agent && a.granted !== false);
+      if (r && (r.error || r.state !== 'active' || !row)) return void (seat.lease = null);
+      if (r) await this.gate.broker('commander_lease', { action: 'heartbeat', ...args, agents: r.agents.filter(a => a.granted !== false).map(a => ({ agent: a.agent, character: a.character })) }, 5000).catch(() => {});
+      await wait(300);
+    }
+  }
+
   /** A ticket for one bot this lease leads. The caller proves the lead with the lease's own token. */
   async lend({ agent, broker_pid: pid, lease_token: lease }) {
     if (!AGENT.test(agent ?? '') || !Number.isInteger(pid) || typeof lease !== 'string' || lease.length < 16 || lease.length > 200) throw coded(400, 'bad-request', 'name one bot, the broker and the lease that leads it');
@@ -136,7 +148,7 @@ export class SeatDoor {
       const x = s.session; if (!x) continue;
       if (x.closing) { s.state = 'returning'; continue; }
       const room = x.view.player?.room_resource ?? null;
-      if (s.state === 'entering' && x.state === 'open' && room !== null) Object.assign(s, { state: 'in', inAt: now, endsAt: now + this.seatMs, room });
+      if (s.state === 'entering' && x.state === 'open' && room !== null) Object.assign(s, { state: 'in', inAt: now, endsAt: now + this.seatMs, room }), this.#endLead(s).catch(() => {});
       if (s.state === 'entering' && now - s.at > ENTER_MS) { this.#close(s, 'it took too long to get in').catch(() => {}); continue; }
       if (s.state === 'in') {
         // Dying takes a body to the Underworld. The keeper's own way back from there is better than any player's.

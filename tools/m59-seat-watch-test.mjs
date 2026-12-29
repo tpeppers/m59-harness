@@ -9,9 +9,9 @@
 // The list of clients is a file the broker is made to read in place of tasklist; no meridian.exe runs, so no other
 // broker on this computer sees anything.
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, Rig, freePort, sleep, until } from './m59-possession-rig.mjs';
 import { seatFile } from './m59-seat-door.mjs';
@@ -36,6 +36,7 @@ try {
   await until(() => rig.agents.every(a => rig.game.people[a].session), 60_000, 'the bots');
   // The window, still open on its last picture after the door ended the seat; the door's file names its port.
   const door = await freePort(), window = rig.run(['-e', 'setInterval(()=>{},1000)'], { name: 'window' });
+  mkdirSync(dirname(seatFile(rig.fleet, rig.tree)), { recursive: true });
   writeFileSync(seatFile(rig.fleet, rig.tree), JSON.stringify({ pid: process.pid, port: door, control: 1, token: 'x' }));
   writeFileSync(list, JSON.stringify([{ pid: window.pid, cmd: `meridian.exe /U:t1 /H:127.0.0.1 /P:${door}` }]));
   const claim = async () => (await rig.mcp('pilot', { action: 'status' })).piloted.find(p => p.agent === 't1') ?? null, seen = {};
