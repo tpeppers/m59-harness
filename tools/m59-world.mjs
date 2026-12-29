@@ -23,8 +23,8 @@
 // are 64-units-per-square kod wire points unless explicitly labelled client/BSP.
 
 import { sharedRoomGeometry, roomHasDeclaredFallJump, protocolToClient } from './m59-roo.mjs';
-import { finePath, fineReachableSquares, pointOfSquare, boundsAround, CLIENT_PER_SQUARE } from './m59-finepath.mjs';
-import { exitsOf, findPath, inferredExits, codeExits, edgeExitsOf, edgeCandidatesOf, LEAVE,
+import { finePath, fineReachableSquares, fineReachableSteps, pointOfSquare, boundsAround, CLIENT_PER_SQUARE } from './m59-finepath.mjs';
+import { exitsOf, findPath, inferredExits, codeExits, edgeExitsOf, edgeCandidatesOf, serveStagesSteps, LEAVE,
          AVOID_IN_TRANSIT, SPELL_WALLS, selectedEdgeAt, routingRevision } from './m59-map.mjs';
 import { inRegion, describeWhen } from './m59-codeexits.mjs';
 import { livePortals, planWithPortals } from './m59-portals.mjs';
@@ -788,6 +788,12 @@ export class World {
     return answer;
   }
   _approachSquareUncached(me, geo, toCol, toRow) {
+    const steps = this._approachSteps(me, geo, toCol, toRow);
+    let step;
+    do step = steps.next(); while (!step.done);
+    return step.value;
+  }
+  *_approachSteps(me, geo, toCol, toRow) {
     let best = null;
     for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
       if (!dr && !dc) continue;
@@ -797,6 +803,7 @@ export class World {
       // Same as reach(): this is melee range, not a journey. The square next to a monster
       // is frequently a tight one, and choosing between the eight of them on a preference
       // meant for crossing rooms picks the roomy side rather than the near one.
+      yield;
       const p = geo.path(me.row, me.col, r, c, { clearance: 0 });
       if (!p.found) continue;
       if (!best || p.steps.length < best.steps) best = { col: c, row: r, steps: p.steps.length, path: p.steps };
@@ -828,19 +835,13 @@ export class World {
     // + room.roo as a guard against a World being reused across rooms. Portal objects are
     // per-client observations and are appended after the cached static result.
     if (origin && Number.isFinite(origin.row) && Number.isFinite(origin.col)) {
-      // Connectivity of a body inside a narrow tile can change across its wall.
-      // Keep fine-origin answers separate rather than sharing an exclusion with
-      // another actor merely because both occupy the same coarse square.
-      const fineOriginKey = Number.isFinite(me?.x) && Number.isFinite(me?.y)
-        ? `|${me.x},${me.y}` : '';
       // THE DOOR STATE IS PART OF THE ANSWER. A door that moves swaps the geometry's step
       // mask (applyDoorState / applyCeilingDoors attach a NEW mask object each time), and the
       // flood below reads that mask -- so an answer computed with the Icky Cave illusion wall
       // shut was served, from this same square, for the 30 s it stood open: exits() offered
       // only 587 and 5, route() constrained the first hop to those, and travel(2500) reported
       // "no route ... the obstacle is the graph itself" (t4, prod 2026-11-05).
-      const key = `${room.num}|${room.roo ?? ''}|m${stepMaskGeneration(geo?._stepMask)}|` +
-                  `${origin.row},${origin.col}${fineOriginKey}`;
+      const key = this._exitKey(room, geo, me, origin);
       const shared = sharedExitCache(this.map);
       // Existing offline fixtures clear `_exitCache` explicitly to force one fresh compute.
       // Preserve that hook without clearing the fleet-wide cache for every other World.
@@ -876,9 +877,79 @@ export class World {
     return portals.length ? [...result, ...portals] : result;
   }
 
+  _exitKey(room, geo, me, origin) {
+    // Connectivity of a body inside a narrow tile can change across its wall.
+    // Keep fine-origin answers separate rather than sharing an exclusion with
+    // another actor merely because both occupy the same coarse square.
+    const fine = Number.isFinite(me?.x) && Number.isFinite(me?.y) ? `|${me.x},${me.y}` : '';
+    return `${room.num}|${room.roo ?? ''}|m${stepMaskGeneration(geo?._stepMask)}|` +
+           `${origin.row},${origin.col}${fine}`;
+  }
+
+  // WHAT THE EXITS OF THIS ROOM DEPEND ON BESIDES WHERE THE BODY STANDS: the room itself, its door
+  // or illusion-wall state (a new step mask, see exits()), a retired guess, and the portals in it.
+  // Null while there is nothing to measure from.
+  exitEpoch() {
+    const room = this.room, geo = this.geometry;
+    if (!room || !geo || !this.self) return null;
+    const portals = [];
+    for (const o of this.c.room?.objects?.values?.() ?? [])
+      if (o.id !== this.c.selfId && isTeleporter(o.flags)) portals.push(`${o.id}@${o.row},${o.col}`);
+    return `${this.c.room?.id ?? ''}|${room.num}|m${stepMaskGeneration(geo._stepMask)}|r${routingRevision}|${portals.sort().join(';')}`;
+  }
+
+  // The rows of `exits()` measured in slices, for a watcher (m59-exit-rows.mjs). The body may walk on
+  // meanwhile: everything is measured from where it stood at the start. Returns `{ rows, from, region }`;
+  // `region` is every square that can be reached from there AND lead back, which are the squares the
+  // same rows are true for. Beyond a drop or behind a door they are not.
+  *exitSurvey() {
+    const room = this.room, geo = this.geometry, self = this.self;
+    if (!room || !geo || !self) return null;
+    const me = { ...self }, origin = { ...this.origin() };
+    const still = Object.create(this, {
+      room: { value: room }, geometry: { value: geo }, self: { value: me },
+      origin: { value: () => origin },
+      // In slices the fine search may take the time it needs. The live 500 ms run out on a busy
+      // machine, and then a boundary keeps openings the body cannot get to.
+      fineConnectivityBudget: { value: this.fineConnectivityBudget ?? { maxMs: 5000 } },
+    });
+    const key = this._exitKey(room, geo, me, origin), shared = sharedExitCache(this.map);
+    let rows = shared?.get(key);
+    if (!rows) {
+      rows = immutableExitCopy(yield* still._exitSteps(room, geo, me, origin));
+      if (shared && shared === sharedExitCache(this.map) && key === this._exitKey(room, geo, me, origin))
+        touchCache(shared, key, rows, SHARED_EXIT_CACHE_CAP);
+    }
+    yield;
+    const portals = still._dynamicPortalExits(geo, me);
+    const from = `${origin.row},${origin.col}`, collision = !!geo.hasStepMask;
+    const into = new Map([[from, []]]), queue = [{ row: origin.row, col: origin.col, key: from }];
+    for (let i = 0; i < queue.length; i++) {
+      if (i % 32 === 31) yield;
+      for (const next of geo.neighbors(queue[i].row, queue[i].col, { collision })) {
+        if (collision && !geo.walkable(next.row, next.col)) continue;
+        const square = `${next.row},${next.col}`;
+        if (!into.has(square)) { into.set(square, []); queue.push({ row: next.row, col: next.col, key: square }); }
+        into.get(square).push(queue[i].key);
+      }
+    }
+    yield;
+    const region = new Set([from]);
+    for (const square of region) for (const before of into.get(square)) region.add(before);
+    return { rows: portals.length ? [...rows, ...portals] : rows, from, region };
+  }
+
   // The static work from the old exits() body. `exits()` is the caching wrapper and appends
   // client-local portal observations after this shared projection.
   _computeExits(room, geo, me, origin) {
+    const steps = this._exitSteps(room, geo, me, origin);
+    let step;
+    do step = steps.next(); while (!step.done);
+    return step.value;
+  }
+
+  // One algorithm for both callers: `_computeExits` runs it through, `exitSurvey` a slice at a time.
+  *_exitSteps(room, geo, me, origin) {
     const out = [];
 
     // PRICE THIS ORIGIN ONCE, NOT ONCE PER EDGE EXIT.  The distance to a square is a
@@ -890,13 +961,14 @@ export class World {
     // exact same stages and distances it did when it owned an identical private flood.
     let originFloods = null;
     let fineOriginReach = null;
-    const exitFloods = () => {
+    const exitFloods = function* () {
       if (originFloods) return originFloods;
-      const flood = collision => {
+      const flood = function* (collision) {
         const reachable = [{ row: origin.row, col: origin.col, steps: 0 }];
         const seen = new Set([`${origin.row},${origin.col}`]);
         for (let index = 0; index < reachable.length; index++) {
           const at = reachable[index];
+          if (index % 32 === 31) yield;
           // NO FINE WIDENING HERE. This flood decides which exits are OFFERED, and
           // widening it into fine-open cells is how room 27 came to offer the stranded
           // 2500 boundary and then plan an eight-hop route through it. The fine view is
@@ -931,10 +1003,10 @@ export class World {
         }
         return new Map(reachable.map(stage => [`${stage.col},${stage.row}`, stage]));
       };
-      const coarseBySquare = flood(false);
+      const coarseBySquare = yield* flood(false);
       originFloods = {
         coarseBySquare,
-        moverBySquare: geo.hasStepMask ? flood(true) : coarseBySquare,
+        moverBySquare: geo.hasStepMask ? yield* flood(true) : coarseBySquare,
       };
       return originFloods;
     };
@@ -999,6 +1071,7 @@ export class World {
       // The boundary square to aim for. Walking past row 0 or piRows+1 is what
       // triggers StandardLeaveDir, so the target is one step outside the grid, and
       // the square to stand on first is the last one inside it.
+      yield;
       let approach = null, alternates = [], viableCount = 0;
       const precise = [];
       if (geo && me && origin) {
@@ -1020,7 +1093,8 @@ export class World {
         // with no mover-reachable stage falls back to a coarse-reachable one and is
         // flagged rather than dropped. Being wrong about a wall costs a walk; refusing
         // costs the errand, and does it silently.
-        const { coarseBySquare, moverBySquare } = exitFloods();
+        const { coarseBySquare, moverBySquare } = yield* exitFloods();
+        yield* serveStagesSteps(room, e);
         // AND THE COARSE FALLBACK IS OFF WHERE THE ROOM HAS A ONE-WAY DROP IN IT.
         //
         // The same argument the `from_body` fallback below already makes, arriving by a
@@ -1190,7 +1264,7 @@ export class World {
           && Number.isFinite(me?.x) && Number.isFinite(me?.y)) {
         // One search per origin, shared by all its boundaries. Starting at the
         // exit itself would reverse the question on a one-way drop.
-        const reach = fineOriginReach ??= fineReachableSquares(geo, {
+        const reach = fineOriginReach ??= yield* fineReachableSteps(geo, {
           x: protocolToClient(me.x), y: protocolToClient(me.y),
         }, this.fineConnectivityBudget);
         if (reach.complete) {
@@ -1297,6 +1371,7 @@ export class World {
         for (let r = 1; r <= geo.rows; r++) {
           for (let c = 1; c <= geo.cols; c++) {
             if (!inRegion(ce.when, r, c) || !geo.walkable(r, c)) continue;
+            yield;
             const p = this.reach(c, r);
             if (p.reachable) {
               direct.push({ col: c, row: r, steps: p.steps, reachable: true,
@@ -1313,7 +1388,8 @@ export class World {
             // every square satisfying row 15..17, col 1..6 is disconnected in the square
             // graph, while passable half-square wall segments lead into it. Throwing these
             // candidates away produced a local refusal before one packet reached the server.
-            const approach = this.approachSquare(c, r);
+            yield;
+            const approach = yield* this._approachSteps(origin, geo, c, r);
             if (approach)
               staged.push({ col: c, row: r, steps: approach.steps + 1, reachable: false,
                             verified: false,
@@ -1374,6 +1450,7 @@ export class World {
     }
 
     for (const g of room.goExits) {
+      yield;
       const rr = (geo && me && !g.locked) ? this.reach(g.col, g.row) : { reachable: null };
       // A locked internal partition can leave neighbouring portal squares on
       // different sides of the BSP although the coarse grid joins them. Prefer
@@ -1382,7 +1459,7 @@ export class World {
       // fallback and never remove a declared exit on this model evidence.
       if(!g.locked&&room.goExits.some(e=>e.locked)&&!isMutableGeometry(room.num)&&
          Number.isFinite(me?.x)&&Number.isFinite(me?.y)){
-        const fine=fineOriginReach??=fineReachableSquares(geo,{
+        const fine=fineOriginReach??=yield* fineReachableSteps(geo,{
           x:protocolToClient(me.x),y:protocolToClient(me.y)},this.fineConnectivityBudget);
         if(fine.complete&&!fine.squares.has(`${g.row},${g.col}`)){
           rr.verified=false;rr.fine_disconnected=true;

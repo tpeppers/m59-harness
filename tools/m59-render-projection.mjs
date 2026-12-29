@@ -225,6 +225,10 @@ export function keeperView(state, roomView, mapRoomFor = () => null, clocks = {}
       })())
     : null;
 
+  // The keeper sends its live World's own rows once it has measured them, and null until then. They
+  // belong to the room of that room view, so they go out only when the two clocks agree on it.
+  const exitRows = agrees && Array.isArray(rv.exits) ? rv.exits : null;
+
   let roomBindingNote = null;
   if (!boundAgrees) {
     if (stateWire && roomViewWire && !sameRoomWire(stateWire, roomViewWire))
@@ -280,13 +284,13 @@ export function keeperView(state, roomView, mapRoomFor = () => null, clocks = {}
     // The shape `arrivalReport` reads, and the shape a real `World.snapshot()` returns.
     vitals: { health: s.hp ?? null, mana: s.mana ?? null, vigor: s.vigor ?? null },
     objects: projection?.objects ?? [],
-    // The tactical scene's exits need a World, which lives in the keeper process. ALWAYS an
-    // array: `arrivalReport` reads `v.exits.length` without a guard.
-    exits: [],
-    // AND IT HAS TO SAY THAT THE EMPTY ARRAY IS AN ABSENCE, NOT A MEASUREMENT.
+    // The tactical scene's exits need a World, which lives in the keeper process: these are its
+    // rows (m59-exit-rows.mjs). ALWAYS an array: `arrivalReport` reads `v.exits.length`.
+    exits: exitRows ?? [],
+    // AND WITHOUT THEM IT HAS TO SAY THAT THE EMPTY ARRAY IS AN ABSENCE, NOT A MEASUREMENT.
     //
     // `arrivalReport` turned this into `exits: 0` — a NUMBER, which reads as a count somebody
-    // took. Read off the code rather than from a sighting: this line is unconditional, and
+    // took. Read off the code rather than from a sighting: this line was unconditional, and
     // `arrivalReport` did `exits: v.exits.length` with no guard, so EVERY keeper-backed arrival
     // report — which is every character in a running fleet — said a room had no exits. West
     // Jasper declares thirty-five.
@@ -299,10 +303,11 @@ export function keeperView(state, roomView, mapRoomFor = () => null, clocks = {}
     // Same family as the instrument failures that filled that day: one that cannot produce the
     // value which would show the problem produces a confident wrong one instead. So the absence
     // is FLAGGED, and every reader that turns this into a scalar has to check it.
-    exits_unknown: true,
-    exits_note: 'the broker holds a keeper SNAPSHOT and tactical exits need the live World — ' +
-                'ask the keeper (/action look), or `node tools/m59-exits.mjs <room>` for every ' +
-                'way in and out of the room with its provenance',
+    ...(exitRows ? {} : {
+      exits_unknown: true,
+      exits_note: 'the keeper has not measured the exits from here yet — a `look` begins it; ' +
+                  '`node tools/m59-exits.mjs <room>` gives every way in and out of the room with its provenance',
+    }),
     scenery: { total: 0 },
     as_of_ms: s.as_of_ms ?? null,
     ...(rv && !agrees

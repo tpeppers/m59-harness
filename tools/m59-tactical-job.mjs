@@ -47,16 +47,18 @@ export function tacticalExitDescriptor(exit) {
     how: text(exit.how, 240), trigger: text(exit.trigger, 160) };
 }
 
+const EXIT_KEYS = ['kind', 'destination_room', 'col', 'row', 'how', 'trigger'];
+const sameTacticalExits = (exits, target) => exits.filter(exit => {
+  const descriptor = tacticalExitDescriptor(exit);
+  return EXIT_KEYS.every(key => descriptor[key] === target?.[key]);
+});
+
 export function selectTacticalExit(exits, target, room, confine = []) {
   requireThat(target && Number.isSafeInteger(target.destination_room) && target.destination_room > 0,
     'exit destination is not known');
   requireThat(!confine.length || confine.map(Number).includes(target.destination_room),
     'exit is outside the keeper confinement');
-  const keys = ['kind', 'destination_room', 'col', 'row', 'how', 'trigger'];
-  const matches = exits.filter(exit => {
-    const descriptor = tacticalExitDescriptor(exit);
-    return keys.every(key => descriptor[key] === target[key]);
-  });
+  const matches = sameTacticalExits(exits, target);
   requireThat(matches.length === 1, 'clicked exit changed or is ambiguous; refresh and click again');
   const exit = matches[0];
   requireThat(['go', 'edge', 'region'].includes(exit.kind), 'unsupported or locked exit');
@@ -244,8 +246,15 @@ export function startTacticalJob(session, keeper, args, authority) {
     return object;
   };
   if (args.action === 'attack') targetIdentity = { nameRsc: currentTarget().nameRsc };
-  else exit = selectTacticalExit(session.world.exits(), target, args.binding.room,
-    Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms : []);
+  else {
+    // The click names a row this keeper published (m59-exit-rows.mjs). World.exits() measures from
+    // where the body stands NOW and may put the same door on another square a few steps later, so
+    // the published rows answer first; they are gone once the room or its doors change.
+    const confine = Array.isArray(keeper.policy?.confineRooms) ? keeper.policy.confineRooms : [];
+    const published = session.publishedExits?.() ?? null;
+    const known = published && sameTacticalExits(published, target).length;
+    exit = selectTacticalExit(known ? published : session.world.exits(), target, args.binding.room, confine);
+  }
 
   const guard = kind => {
     requireThat(Date.now() < deadline, 'order deadline expired');

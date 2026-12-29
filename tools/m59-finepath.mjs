@@ -160,7 +160,15 @@ export function finePath(geo, from, to, { bounds = null, maxNodes = 20000, goalS
 // exactly as before, so the common case costs nothing; the complete case costs one more search
 // of a component small enough to exhaust, under its own node and time budget.
 const PHASES = [[0, STEP / 2], [STEP / 2, 0], [STEP / 2, STEP / 2]];
-export function fineReachableSquares(geo, from, { maxNodes = 20000, maxMs = 500 } = {}) {
+export function fineReachableSquares(...args) {
+  const search = fineReachableSteps(...args);
+  let step;
+  do step = search.next(); while (!step.done);
+  return step.value;
+}
+
+/** The same search, handing back every 64 nodes. `maxMs` counts its own work, not the caller's pauses. */
+export function* fineReachableSteps(geo, from, { maxNodes = 20000, maxMs = 500 } = {}) {
   const squares = new Set();
   const result = (complete, reason, nodes) => ({ complete, reason, nodes, squares });
   if (!geo?.collisionReady || typeof geo.traceFineMoveClient !== 'function'
@@ -172,12 +180,13 @@ export function fineReachableSquares(geo, from, { maxNodes = 20000, maxMs = 500 
   if (typeof geo._occupiable === 'function' && !geo._occupiable(from.x, from.y))
     return result(false, 'origin has no occupiable floor', 0);
   // One search from one seed, adding the squares it touches to `into`.
-  const flood = (seed, into) => {
-    const started = Date.now();
+  const flood = function* (seed, into) {
+    let started = Date.now();
     const queue = [{ x: seed.x, y: seed.y }], seen = new Set([key(seed.x, seed.y)]);
     for (let i = 0; i < queue.length; i++) {
       if (i >= maxNodes || (i % 64 === 0 && Date.now() - started >= maxMs))
         return { done: false, reason: 'fine connectivity budget exhausted', nodes: i };
+      if (i && i % 64 === 0) { const spent = Date.now() - started; yield; started = Date.now() - spent; }
       const cur = queue[i], square = squareOf(cur.x, cur.y);
       into.add(`${square.row},${square.col}`);
       for (const m of MOVES) {
@@ -194,7 +203,7 @@ export function fineReachableSquares(geo, from, { maxNodes = 20000, maxMs = 500 
     }
     return { done: true, nodes: queue.length };
   };
-  const first = flood(from, squares);
+  const first = yield* flood(from, squares);
   if (!first.done) return result(false, first.reason, first.nodes);
   for (const [dx, dy] of PHASES) {
     const aim = { x: from.x + dx, y: from.y + dy };
@@ -203,7 +212,7 @@ export function fineReachableSquares(geo, from, { maxNodes = 20000, maxMs = 500 
     try { seed = moveLands(geo, from.x, from.y, aim.x, aim.y); }
     catch { return result(false, 'fine connectivity unavailable', first.nodes); }
     if (!seed || !inside(seed)) continue;
-    const again = flood(seed, squares);
+    const again = yield* flood(seed, squares);
     if (!again.done) return result(false, again.reason, first.nodes + again.nodes);
     return result(true, 'fine component exhausted', first.nodes + again.nodes);
   }

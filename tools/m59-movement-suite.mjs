@@ -112,6 +112,7 @@ const SUITES = [
   ['m59-conditional-anchor-test.mjs','conditional edges retain compatible anchors and cross from the actual prepared eastern Brax exit without mixing branch coordinates'],
   ['m59-rail-action-http-test.mjs','native long actions use an explicit absolute HTTP budget and never repeat ambiguous writes'],
   ['m59-rail-observer-test.mjs','ordered rail own-body reads, keeper identity, refused writes and actual multi-leg shelf resumption'],
+  ['m59-exit-rows-test.mjs', 'the exits an RTS client draws are the live World\'s rows, measured in slices, and an order takes each'],
   ['m59-world-cached-exits-test.mjs', 'status reads use exact-origin cached exits without synchronous route planning'],
   ['m59-go-exit-connectivity-test.mjs', 'locked partitions rank fine-connected go portal siblings before coarse-only wall targets without removing fallback exits'],
   ['m59-spotclaims-lock-test.mjs','Windows sharing races retry atomic acquisition without removing live owners or bypassing persistent permission errors'],

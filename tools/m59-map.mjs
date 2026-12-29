@@ -667,6 +667,26 @@ function servedStages(room, list) {
   return out;
 }
 
+/** Does the work `edgeCandidatesOf(..., { live: true })` remembers for this wall, handing back after every opening. */
+export function* serveStagesSteps(room, edge) {
+  if (!room?.roo || room.rooDimensionMismatch) return;
+  const direction = edge?.leaveName ?? LEAVE_NAME[edge?.leave], geo = sharedRoomGeometry(room);
+  if (!geo?.collisionReady || typeof geo.withEnterableStages !== 'function') return;
+  const list = labExitApproaches(room, direction) ?? geo.edgeApproachCandidates(direction);
+  if (!Array.isArray(list) || !list.length) return;
+  const memo = SERVED_STAGES.get(list);
+  if (memo && memo.token === geo._reachablePointsCache) return;
+  const kept = [];
+  let token = geo._reachablePointsCache;
+  for (const approach of list) {
+    kept.push(...geo.withEnterableStages([approach]));
+    token ??= geo._reachablePointsCache;
+    yield;
+    if (token !== geo._reachablePointsCache) return;          // a door moved: nothing to remember
+  }
+  SERVED_STAGES.set(list, { token, out: kept.length ? Object.freeze(kept) : list });
+}
+
 export function edgeCandidatesOf(room, edgeOrDirection, condition = null, { live = false } = {}) {
   if (!room?.roo || room.rooDimensionMismatch) return [];
   const direction = typeof edgeOrDirection === 'string'
