@@ -178,6 +178,18 @@ export class RoomSceneStore {
   }
 }
 
+/** (room, col, row) -> can somebody stand there. A room without a scene answers true: the broker decides. */
+export function floorOf(store) {
+  const floors = new WeakMap();      // kept beside the scene, not on it: the scene object itself is served to clients
+  return (room, col, row) => {
+    const scene = store?.get(room);
+    if (!scene?.planes?.flags) return true;
+    if (row > scene.rows || col > scene.cols) return false;
+    if (!floors.has(scene)) floors.set(scene, Buffer.from(scene.planes.flags, 'base64'));
+    return !!(floors.get(scene)[(row - 1) * scene.cols + col - 1] & 0x01);
+  };
+}
+
 function encode(value) {
   if (value === null || value === undefined) return '';
   const raw = String(value);

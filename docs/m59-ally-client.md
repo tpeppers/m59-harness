@@ -80,7 +80,8 @@ V  <id%> <agent> <kind> <at> <room|-> <room name%|-> <text%>   an alert, oldest 
 TK <id%> <agent> <at> <from%> <text%>                          what a bot said to you, oldest first, the last 20
 ```
 
-- `OK` is the contract's `order_kinds`, the kinds the harness itself uses. A kind that is not in the list: do not offer it, for bots by
+- `OK` is the contract's `order_kinds` (`LISTED_KINDS`: a new kind for bots stands there once it was seen to work on a real server; with
+  `M59_ALLY_ALL_KINDS=1` all do) and what a person can be asked. A kind that is not in the list: do not offer it, for bots by
   the first list and for people by the second. "Heal me" in the menu is `cast` underneath, "safety on" and "safety off" are `safety`.
 - `AT` is the number that `room` in `BY`, `BQ` and `V` is to be compared with. `-` when the harness cannot tell, and never a guess: Hazar and Raza
   share their room files, so there it is `-` until the broker itself says which of the two you are in.

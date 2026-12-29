@@ -266,7 +266,7 @@ function five(answer = () => ({})) {
   const book = { active: false, tick: async () => {}, state: a => states[a] ?? { order: null, queued: [], recent: [] }, talk: { list: () => lines } };
   const dispatchAlly = async (reader, allies, op, body) => { sent.push(body); const got = answer(body); if (got instanceof Error) throw got; return { orders: body.agents.map(agent => ({ agent })), ...got }; };
   const seen = [], createAlerts = () => { const events = []; return { note: rows => { seen.push(rows.map(r => r.agent)); for (const r of rows) if (r.health?.value === 50 && !events.length) events.push({ id: 't2-hurt-7', agent: r.agent, kind: 'hurt', at: 7, room: r.room, text: 'Miss Piggy is badly hurt' }); }, list: () => events }; };
-  const w = four(() => {}, { makeOrders: () => book, dispatchAlly, extras: { createAlerts } }); let t = Date.now();
+  const w = four(() => {}, { makeOrders: () => book, dispatchAlly, makeAlerts: createAlerts }); let t = Date.now();
   w.client.version = 5; w.client.place.facing = 45;
   const sync = () => { const d = Date.now(); w.tick(d - t); t = d; };
   return Object.assign(w, { sent, lines, states, async say(line) { sync(); return w.run('ally.line', { line }); }, async menu(args) { sync(); return w.run('ally.order', args); }, last: () => sent.at(-1) });
@@ -319,6 +319,17 @@ test('protocol 5: one of them: the harness picks, the others go back to their wo
   assert.match((await w.say('one of cora hold')).message, /only bots/); w.end();
   const none = five(b => b.pick ? Object.assign(new Error('one knows no healing spell, one has no mana'), { code: 'nobody-can', status: 409 }) : {}); await none.pass(); await none.pass();
   assert.deepEqual(await none.say('one of kermit, miss piggy heal me'), { ok: false, message: 'one knows no healing spell, one has no mana' }); assert.equal(none.broker.leases.size, 0); none.end();
+});
+
+test('protocol 5 on the real order book: a formation, one of them, a stance, and the kinds that are listed', async () => {
+  const w = four(); w.client.version = 5; w.client.place.facing = 90; let t = Date.now(); const sync = () => { const d = Date.now(); w.tick(d - t); t = d; };
+  const say = async line => { sync(); return w.run('ally.line', { line }); }, rows = async () => { w.tick(2500); await w.pass(); await w.pass(); return w.file(5); };
+  await w.pass(); await w.pass(); const line = await say('kermit, miss piggy, cora formation line here'); assert.equal(line.ok, true, line.message); assert.match(line.message, /^formation line: Kermit, Miss Piggy, Cora \(asked\)$/);
+  assert.deepEqual([w.asked.at(-1).order.first_place, w.asked.at(-1).order.facing], [3, 90]);
+  let f = await rows(); assert.match(f.find(l => l.startsWith('BY\tt1')), /^BY\tt1\t-\tline\t1\t/); assert.match(f.find(l => l.startsWith('BY\tt2')), /^BY\tt2\t-\tline\t2\t/);
+  const { LISTED_KINDS } = await import('./m59-ally-orders.mjs'); assert.equal(f.find(l => l.startsWith('OK\t')).split('\t')[1], LISTED_KINDS.join(','));
+  t = Date.now(); assert.equal((await say('kermit defensive')).ok, true); const one = await say('one of kermit, miss piggy rest until recovered'); assert.match(one.message, /^rest until recovered: Kermit$/, one.message);
+  f = await rows(); assert.match(f.find(l => l.startsWith('BY\tt2')), /\tline\t2\t/, 'the other keeps its place'); w.end();
 });
 
 test('protocol 5: a person is asked for what a person can be asked; the refusal comes in words', async () => {

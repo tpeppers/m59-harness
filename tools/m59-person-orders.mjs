@@ -16,6 +16,7 @@ import { promises as fsp } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseGuideRequest, renderGuide, FORMATION_SHAPES, ORDER_ACTIONS, ORDER_ACTIONS2, ORDER_ACTIONS3 } from './m59-guide-format.mjs';
+import { headingOf } from './m59-ally-formation.mjs';
 import { writeWhole } from './runtime/write-whole.mjs';
 
 export const PERSON_ORDERS_SCHEMA = 'm59-orders/1';
@@ -251,12 +252,15 @@ export class PersonOrders {
   }
 
   // ---- the same orders in the words a bot takes (m59-ally-orders.mjs), through the RTS gateway
-  // Whoever sends one says who he is only for the screen: `from` is shown, never trusted.
-  async ask({ id, agent, order, from = null } = {}) {
+  // Whoever sends one says who he is only for the screen: `from` is shown, never trusted. `heading`: which way the leader
+  // looks, as the bots' order book saw him walk; used while a formation names no `facing` of its own.
+  async ask({ id, agent, order, from = null, heading = null } = {}) {
     this.#heardAlly();
     const bad = why => refuse('bad-order', why, 400);
     if (!nonceLike(id) || !label(agent) || !order || typeof order !== 'object') bad('an order has an id, an agent and an order');
-    const { kind } = order, key = idKey(id);
+    const { kind } = order;
+    // One request may ask several people under one id. The same id for the same person is the same click; for another it is not.
+    const whose = this.#byId.get(idKey(id))?.agent ?? this.#asking.get(idKey(id))?.agent, key = whose === undefined || whose === agent ? idKey(id) : idKey(`${id}/${agent}`);
     if (kind === 'stand_down') { const known = this.#slots.get(agent)?.order?.id ?? null; await this.cancel({ agent }); return this.#allyOrder(agent, known) ?? { order_id: id, agent, kind, state: 'done', detail: 'as you were' }; }
     if (NOT_FOR_PEOPLE[kind]) bad(NOT_FOR_PEOPLE[kind]);
     const f = this.#facts(agent);
@@ -288,7 +292,7 @@ export class PersonOrders {
       if (never) refuse('bad-target', `nobody is sent there: ${never}`);
       if (to === room) refuse('bad-target', 'they are in that safe room already');
       target = { destination_room: to };
-    } else if (kind === 'formation') target = this.#ownPlace(order, look, room);
+    } else if (kind === 'formation') target = this.#ownPlace(order, look, room, integer(heading, 0, 359) ? heading : 90);
     else if (kind === 'use') target = { item: order.item };
     else if (kind === 'equip') { if (order.item === undefined) bad('name the item: a person knows best what suits them'); target = { item: order.item }; }
     else if (kind === 'rest') { if (order.until !== undefined) bad('a person decides how long they rest'); target = {}; }
@@ -304,13 +308,14 @@ export class PersonOrders {
   }
 
   /** The square a person takes in a formation. `first_place` is this person's: whoever asks several counts it up. */
-  #ownPlace(order, look, room) {
+  #ownPlace(order, look, room, heading) {
     if (!this.formationSquare) refuse('bad-target', 'this harness cannot place a formation');
     const fixed = order.col !== undefined, place = order.first_place ?? 1;
     const him = fixed ? { col: order.col, row: order.row } : placeOf(others(look).find(x => isPlayer(x) && sameText(x.name, order.leader)));
     if (!him) refuse('bad-target', `${order.leader} is not in their room`);
-    const facing = order.facing ?? 90, at = this.#placeSquare({ [fixed ? 'at' : 'leader']: him, shape: order.shape, facing, place, room });
+    const facing = order.facing ?? heading, at = this.#placeSquare({ [fixed ? 'at' : 'leader']: him, shape: order.shape, facing, place, room });
     if (!at) refuse('bad-target', 'there is no room for them in that formation');
+    // The bots turn with a leader who walks another way; a person's place turns with them (#watchLeader).
     return { shape: order.shape, facing, ...at, ...(fixed ? {} : { leader: order.leader, place }) };
   }
   #placeSquare({ at: ground, leader, ...rest }) {
@@ -800,9 +805,12 @@ export class PersonOrders {
       if (foe && canAttack(foe)) o.object = { id: foe.id, name: foe.name, self: false, player: false, place: placeOf(foe) };
     }
     if (o.action === 'formation' && him && now - (o.placedAt ?? 0) >= PLACE_AGAIN_MS) {
-      const at = this.#placeSquare({ leader: o.leadPlace, shape: o.target.shape, facing: o.target.facing, place: o.target.place, room: o.room });
-      if (at && (at.col !== o.target.col || at.row !== o.target.row)) {
-        o.target = { ...o.target, ...at }; o.rev++; o.quiet = true; o.placedAt = now; o.path = []; o.anchor = null; o.progressAt = now;
+      const turns = o.ally?.order.facing === undefined, stands = { col: Math.floor(o.leadPlace.col), row: Math.floor(o.leadPlace.row) };
+      if (turns) o.heading = headingOf(o.heading ?? null, stands, o.target.facing);
+      const facing = turns ? o.heading.facing : o.target.facing;
+      const at = this.#placeSquare({ leader: o.leadPlace, shape: o.target.shape, facing, place: o.target.place, room: o.room });
+      if (at && (at.col !== o.target.col || at.row !== o.target.row || facing !== o.target.facing)) {
+        o.target = { ...o.target, ...at, facing }; o.rev++; o.quiet = true; o.placedAt = now; o.path = []; o.anchor = null; o.progressAt = now;
       }
     }
     if (!HANDS_OVER.has(o.action)) return null;

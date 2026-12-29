@@ -1,19 +1,33 @@
 #!/usr/bin/env node
 // The lasting orders over the gateway's own socket: who may ask, what is refused, and that every step
-// goes out as an ordinary lease-bound broker call. A pretend broker; one loopback server on a free port.
+// goes out as an ordinary lease-bound broker call. A pretend broker, but the REAL order book for people behind its real
+// socket: a stand-in there once said yes to orders the book refuses. Two loopback servers on free ports.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrokerReader, createGatewayServer } from './m59-rts-gateway.mjs';
+import { createServer } from 'node:http';
+import { formationSquare } from './m59-ally-formation.mjs';
+import { OrderGuests, guestAgent } from './m59-order-guests.mjs';
+import { PersonOrders, servePersonOrders } from './m59-person-orders.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 
 const TOKEN = 'fixture-control-token-123', LEASE = 'm59l_fixture_commander_lease', GAME = { host: '127.0.0.1', port: 5959 };
 let lease = 'active', calls = [], me = { col: 5, row: 5 }, down = false, asks = [], polls = 0;
-const dir = mkdtempSync(join(tmpdir(), 'm59-ally-gw-')), KEY = 'orders-key-1';
+const dir = mkdtempSync(join(tmpdir(), 'm59-ally-gw-')), KEY = 'orders-key-1-fixture-of-32-chars-or-more';
 writeFileSync(join(dir, 'token'), KEY);
-const PERSON = { agent: 'p-0123456789ab', character: 'Cora', driver: 'person', askable: true, shared: { pack: true, vault: false, abilities: false, vitals: false }, room: { num: 200, name: 'Inn' }, seen_at: Date.now(), order: null, recent: [] };
+// Cora plays on a bridge and reports once a second, as mcs/shared/ally-me.mjs does; Dora's client is from before the new kinds.
+const guest = (character, more) => ({ character, server: '127.0.0.1:5959', session: 's1', player_id: 501, room_resource: 70, room_security: 7, col: 12.5, row: 20.5, accepting: true, display: true, share: { pack: true }, carried: {},
+  pack: [{ id: 9, name: 'mace', amount: 1 }], worn: [], objects: [{ id: 502, name: 'Anna', col: 14, row: 22, is_player: true, can: [] }], facts: [], ...more });
+const CORA = guest('Cora', { kinds: ['retreat', 'formation', 'give', 'use', 'equip', 'rest'] }), DORA = guest('Dora', { player_id: 503 }), PERSON = { agent: guestAgent('127.0.0.1:5959', 'Cora') }, OLD = guestAgent('127.0.0.1:5959', 'Dora');
+const book = new PersonOrders({ dir, fleet: 'lab', brokerPid: 1234, tickMs: 0, facts: () => null, pidAlive: () => false, agents: () => [], roomInfo: n => n === 200 ? { name: 'Inn', room_resource: 70 } : null,
+  guests: new OrderGuests({ roomBy: r => r === 70 ? { num: 200, name: 'Inn', size: { cols: 60, rows: 60 } } : null, taken: () => false }), safeRoom: () => 11, formationSquare });
+book.setEnabled(true); book.start();
+const report = async () => { for (const p of [CORA, DORA]) book.guests.report(p); book.allyRows(); await book.tick(); };
+const peopleServer = createServer((req, res) => servePersonOrders(req, res, { orders: book, local: true, token: KEY }));
+await new Promise(r => peopleServer.listen(0, '127.0.0.1', r)); await report(); await report(); const reports = setInterval(report, 500);
 const health = () => ({ pid: 1234, fleet: 'lab', game_server: GAME, sessions: ['t1', 't2'], session_game_servers: { t1: GAME, t2: GAME }, person_orders: { token_file: join(dir, 'token') } });
 const aggregate = agents => ({ schema: 'm59-broker-rts-read/v1', read_only: true, observed_at: new Date().toISOString(), sequence: `${Date.now()}-1234`,
   health: health(), agents, equipment: {}, spells: {}, inventory: {}, commerce: {},
@@ -27,13 +41,10 @@ const fetchBroker = async (url, init) => {
   if (u.pathname === '/rts/v1/ally-detail') { const agent = u.searchParams.get('agent');
     return agent === 't9' ? json({ schema: 'm59-ally-detail/1', agent, driver: 'bot' }) : agent === 'zz' ? json({ error: 'nobody by that name', code: 'unknown' }, 404) : json({ schema: 'm59-ally-detail/1', agent, driver: agent === 't1' ? 'bot' : 'person', shared: { pack: true } }); }
   if (u.pathname.startsWith('/orders/v1/')) {
-    if (init.headers.authorization !== `Bearer ${KEY}`) return json({ error: 'no' }, 401);
-    const body = JSON.parse(init.body); asks.push([u.pathname, body]);
-    if (u.pathname.endsWith('/me')) return json({ agent: PERSON.agent, enabled: true, orders: [] });
-    if (body.order.kind === 'rest') return json({ error: 'a person rests when they like', code: 'bad-order' }, 400);
-    return json({ order: { order_id: body.id, agent: body.agent, kind: body.order.kind, state: 'asked' } });
+    asks.push([u.pathname, JSON.parse(init.body)]);
+    return fetch(`http://127.0.0.1:${peopleServer.address().port}${u.pathname}`, init);
   }
-  if (u.pathname === '/rts/v1/read') { const a = u.searchParams.getAll('agent'), v = aggregate(a.length ? a : ['t1', 't2']); if (u.searchParams.has('people')) { polls++; v.people = [PERSON]; } return json(v); }
+  if (u.pathname === '/rts/v1/read') { const a = u.searchParams.getAll('agent'), v = aggregate(a.length ? a : ['t1', 't2']); if (u.searchParams.has('people')) { polls++; v.people = book.allyRows(); } return json(v); }
   const { params } = JSON.parse(init.body); calls.push(params);
   if (params.name === 'move_intent') me = { col: params.arguments.col, row: params.arguments.row };
   return json({ result: { content: [{ type: 'text', text: JSON.stringify({ accepted: true, started_at: 1 }) }] } });
@@ -50,7 +61,7 @@ let n = 0;
 const post = async (path, body, headers = {}) => { const r = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}`, ...headers }, body: JSON.stringify({ order_id: `ally-${++n}-0000`, ...body }) }); return { status: r.status, ...await r.json() }; };
 const order = (o, extra = {}) => ({ broker_pid: 1234, agents: ['t1'], lease_token: LEASE, order: o, ...extra });
 const get = async path => { const r = await fetch(base + path); return { status: r.status, ...await r.json() }; };
-test.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }); });
+test.after(() => { clearInterval(reports); server.close(); peopleServer.close(); peopleServer.closeAllConnections?.(); book.close?.(); rmSync(dir, { recursive: true, force: true }); });
 
 test('the same locks as every other order', async () => {
   const o = order({ kind: 'rest' });
@@ -110,11 +121,28 @@ test('people are asked, bots are driven, and one call is one or the other', asyn
   const to = (agents, o, more = {}) => ({ broker_pid: 1234, agents, order: o, ...more });
   const r = await post('/v1/ally/orders', to([PERSON.agent], { kind: 'follow', leader: 'Anna' }, { from: 'Anna' }));
   assert.equal(r.status, 202, JSON.stringify(r)); assert.deepEqual([r.orders[0].state, r.asked], ['asked', [PERSON.agent]]); assert.equal(asks.at(-1)[1].from, 'Anna');
-  const line = await post('/v1/ally/orders', to([PERSON.agent], { kind: 'formation', leader: 'Anna', shape: 'line', first_place: 3 })); assert.equal(line.status, 202); assert.equal(asks.at(-1)[1].order.first_place, 3); assert.equal((await post('/v1/ally/orders', to([PERSON.agent], { kind: 'give', leader: 'Anna', item: 'herb' }))).status, 202);
   const mixed = await post('/v1/ally/orders', to(['t1', PERSON.agent], { kind: 'follow', leader: 'Anna' }, { lease_token: LEASE })); assert.deepEqual([mixed.status, mixed.code], [400, 'mixed']);
-  const no = await post('/v1/ally/orders', to([PERSON.agent], { kind: 'rest' })); assert.deepEqual([no.status, no.code], [400, 'bad-order']);
+  const no = await post('/v1/ally/orders', to([PERSON.agent], { kind: 'rest', until: 'recovered' })); assert.deepEqual([no.status, no.code, no.error], [400, 'bad-order', 'a person decides how long they rest']);
   assert.equal((await post('/v1/ally/orders', to(['p-ffffffffffff'], { kind: 'rest' }, { lease_token: LEASE }))).status, 403);
-  assert.equal((await post('/v1/ally/me', { me: { character: 'Cora' } })).agent, PERSON.agent); assert.equal((await post('/v1/ally/me', { me: {} }, { authorization: 'x' })).status, 401);
+  assert.equal((await post('/v1/ally/me', { me: CORA })).agent, PERSON.agent); assert.equal((await post('/v1/ally/me', { me: {} }, { authorization: 'x' })).status, 401);
+});
+
+test('the new kinds reach a person through the real order book, and one whose game cannot draw them is refused in words', async () => {
+  const once = (agents, o, more = {}) => post('/v1/ally/orders', { broker_pid: 1234, agents, order: o, from: 'Anna', ...more }), card = agent => book.drawn(agent).at(-1);
+  // The book takes only so many a second; a player clicks slower than this test.
+  const to = async (...a) => { for (;;) { const r = await once(...a); if (r.code !== 'rate') return r; await new Promise(r => setTimeout(r, 300)); } };
+  // As the bridge sends the people's half of a mixed formation: three bots have places 1 to 3.
+  const line = await to([PERSON.agent], { kind: 'formation', shape: 'line', facing: 90, col: 17, row: 14, leader: 'Anna', first_place: 4 }); assert.equal(line.status, 202, JSON.stringify(line));
+  assert.deepEqual([line.orders[0].formation, card(PERSON.agent).kind, card(PERSON.agent).col, card(PERSON.agent).row, card(PERSON.agent).from], [{ shape: 'line', place: 4 }, 'formation', 11, 14, 'Anna'], 'her own square on her card');
+  for (const o of [{ kind: 'retreat' }, { kind: 'equip', item: 'mace' }, { kind: 'use', item: 'mace' }, { kind: 'give', item: 'mace', leader: 'Anna' }, { kind: 'rest' }]) { const r = await to([PERSON.agent], o); assert.equal(r.status, 202, JSON.stringify(r)); assert.deepEqual([card(PERSON.agent).kind, card(PERSON.agent).state], [o.kind, 'asked']);
+    const old = await to([OLD], o); assert.deepEqual([old.status, old.code], [409, 'no-display'], JSON.stringify(old)); assert.match(old.error, /^[a-z].* /i); assert.deepEqual(book.drawn(OLD), []); }
+  // Several people in one request: each a place of their own, in the order of the list.
+  DORA.kinds = CORA.kinds; await report(); const two = await to([OLD, PERSON.agent], { kind: 'formation', shape: 'column', facing: 0, col: 20, row: 20, leader: 'Anna', first_place: 2 }); assert.equal(two.status, 202, JSON.stringify(two));
+  assert.deepEqual([OLD, PERSON.agent].map(a => [card(a).col, card(a).row]), [[18, 20], [16, 20]]); assert.deepEqual(two.orders.map(o => o.formation.place), [2, 3]);
+  const picked = await to([PERSON.agent], { kind: 'rest' }, { pick: 'one' }); assert.deepEqual([picked.status, picked.code], [400, 'bad-request']); assert.equal((await to([PERSON.agent], { kind: 'give', leader: 'Anna' })).status, 400);
+  // Which way she faces when nobody says: the bots' order book saw the leader walk.
+  const free = await to([PERSON.agent], { kind: 'formation', shape: 'line', leader: 'Anna' }); assert.equal(free.status, 202); assert.equal(asks.at(-1)[1].heading, 90);
+  await to([OLD, PERSON.agent], { kind: 'stand_down' });
 });
 
 test('the roster has the people in it, and only ally reads keep them asked', async () => {

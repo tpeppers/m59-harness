@@ -16,7 +16,8 @@ import { plain } from './m59-plain-words.mjs';
 import { ScriptRuns } from './m59-script-runs.mjs';
 import { BrokerReader, createAllyOrders, dispatchAllyRequest, dispatchCommanderRequest } from './m59-rts-gateway.mjs';
 import { RoomSceneStore } from './m59-rts-scene.mjs';
-import { ORDER_KINDS, allyRoster } from './m59-ally-orders.mjs';
+import { LISTED_KINDS, allyRoster } from './m59-ally-orders.mjs';
+import { createAlerts } from './m59-ally-alerts.mjs';
 import { PERSON_KINDS } from './m59-person-orders.mjs';
 import { movementMapFile } from './m59-map-path.mjs';
 import { REMOTE_PID_BASE } from './m59-plan-relay.mjs';
@@ -144,7 +145,7 @@ const orderText = o => !o ? '' : [DOING[o.kind] + (o.name ? ` ${o.name}` : ''), 
 
 // ---------------------------------------------------------------- the desk's side
 export function createAllyDesk({ fleet, now = Date.now, log = console.error, fetchImpl = fetch, makeOrders = null, loadMap = null,
-  extras = {},     // createAlerts (m59-ally-alerts.mjs)
+  makeAlerts = createAlerts,
   dispatchAlly = dispatchAllyRequest,
   brokerUrl = `http://127.0.0.1:${Number(process.env.M59_PLAN_BROKER_PORT || process.env.M59_BROKER_PORT || 8901)}`, autoTick = true } = {}) {
   const people = new Map();                 // the person's own agent -> what they lead and what they were told
@@ -243,7 +244,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
   }
 
   // ONE EVENT FOR ONE HAPPENING, and what the bots he leads said to him: two lists of twenty (protocol 5).
-  const alertsOf = p => p.client?.version >= 5 && extras.createAlerts ? p.alerts ??= extras.createAlerts() : null;
+  const alertsOf = p => p.client?.version >= 5 ? p.alerts ??= makeAlerts() : null;
   const noteAlerts = p => { try { alertsOf(p)?.note(p.rows.filter(r => r.driver !== 'person' || r.health), now()); } catch (e) { log(`[allies] alerts: ${why(e)}`); } };
   function hearTalk(p) {
     for (const l of list(orders?.talk?.list?.())) if (p.held.has(l.agent) && !p.heard.has(l.id)) { p.heard.add(l.id); p.talk = [...p.talk, l].slice(-20); }
@@ -311,7 +312,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
   }
   async function ask(p, agent, order) {
     const order_id = id();
-    const o = (await reader.personOrders('ask', { id: order_id, agent, order, from: p.character })).order;
+    const o = (await reader.personOrders('ask', { id: order_id, agent, order, from: p.character, ...(order.kind === 'formation' ? { heading: book().facingOf?.(p.character) } : {}) })).order;
     if (order.kind !== 'stand_down') { p.asked.set(order_id, { at: now(), agent, order }); startTimer(); }
     return o;
   }
@@ -335,7 +336,7 @@ export function createAllyDesk({ fleet, now = Date.now, log = console.error, fet
     const c = ctx.client, out = { link: checkLink(p), me: own(ctx) };
     const want = new Map(list(c.queries).map(q => [q.what, q.arg]));
     for (const k of Object.keys(p.pages)) if (k.startsWith('detail:') && k !== 'detail:' + want.get('detail')) delete p.pages[k];
-    if (c.version >= 5) Object.assign(out, { kinds: { bots: ORDER_KINDS, people: PERSON_KINDS }, room: p.denied ? null : theRoom(p), alerts: p.denied ? [] : list(p.alerts?.list()), talk: p.denied ? [] : p.talk });
+    if (c.version >= 5) Object.assign(out, { kinds: { bots: LISTED_KINDS, people: PERSON_KINDS }, room: p.denied ? null : theRoom(p), alerts: p.denied ? [] : list(p.alerts?.list()), talk: p.denied ? [] : p.talk });
     if (p.denied) return out;
     const agent = want.get('detail');
     if (agent && p.rows.some(r => r.agent === agent)) {

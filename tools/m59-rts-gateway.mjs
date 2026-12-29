@@ -16,7 +16,7 @@ import {
 import {
   AtlasMapGeneration, DEFAULT_ATLAS_TOPOLOGY_LIMITS,
 } from './m59-atlas-topology.mjs';
-import { RoomSceneStore, toNativeRoomScene } from './m59-rts-scene.mjs';
+import { RoomSceneStore, floorOf, toNativeRoomScene } from './m59-rts-scene.mjs';
 import {
   RTS_SCENE_BINDING_SCHEMA, RTS_SCENE_V3_NATIVE_VERSION, RTS_SCENE_V3_SCHEMA,
   RoomSceneV3Store, toNativeRoomSceneV3,
@@ -1501,21 +1501,13 @@ export function dispatchControlOrder(reader, body, options = {}) {
 // through `reader.order`, so it meets the same broker checks as a hand-made order.
 export const ALLY_TICK_MS = 500;
 export function createAllyOrders(reader, { sceneStore = null, map = null, now = Date.now, log = line => console.error(line) } = {}) {
-  const floors = new WeakMap();
   return new AllyOrders({
     fleet: reader.expectedFleet, server: reader.controlServer,
     read: agents => reader.controlState(agents, { requireIdleKeeper: false, people: true }),
     everybody: () => reader.allyState([]),
     progress: (here, name, to, crossed) => journeyProgress(map, { here, name, to, crossed }),
     call: (tool, args) => reader.order(tool, args),
-    walkable: (room, col, row) => {
-      const scene = sceneStore?.get(room);
-      if (!scene?.planes?.flags) return true;
-      if (row > scene.rows || col > scene.cols) return false;
-      // Kept beside the scene, not on it: the scene object itself is served to clients.
-      if (!floors.has(scene)) floors.set(scene, Buffer.from(scene.planes.flags, 'base64'));
-      return !!(floors.get(scene)[(row - 1) * scene.cols + col - 1] & 0x01);
-    },
+    walkable: floorOf(sceneStore),
     exits: room => {
       const r = map?.rooms?.[String(room)];
       return r ? { rows: r.rows, cols: r.cols, exits: [...(r.goExits ?? []).filter(e => !e.locked), ...(r.edgeExits ?? [])] } : null;
@@ -1574,7 +1566,7 @@ export async function dispatchAllyRequest(reader, allies, operation, body) {
       for (const [n, agent] of agents.entries()) {
         try {
           if (body.mode === 'queue' && people.get(agent).order) throw coded(409, 'queue-full', 'a person takes one order at a time');
-          done.push((await reader.personOrders('ask', { id, agent, order: order.kind === 'formation' ? { ...order, first_place: (order.first_place ?? 1) + n } : order, from: body.from ?? null })).order);
+          done.push((await reader.personOrders('ask', { id, agent, order: order.kind === 'formation' ? { ...order, first_place: (order.first_place ?? 1) + n } : order, from: body.from ?? null, ...(order.kind === 'formation' ? { heading: allies?.facingOf?.(order.leader) } : {}) })).order);
         } catch (error) { refused.push({ agent, code: error.code ?? 'failed', error: plain(error.message), status: error.status }); }
       }
       if (!done.length) throw coded(refused[0].status ?? 409, refused[0].code, refused[0].error);

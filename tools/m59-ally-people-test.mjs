@@ -204,9 +204,18 @@ test('use and rest end by his word, in any room; equip only when the server show
   delete w.me.worn; w.now += 1000; w.report(); await assert.rejects(w.ask({ kind: 'equip', item: 'mace' }), /cannot be seen/);
 });
 
-test('a safe room is an inn that can be reached, or the room they are in when nothing can fight there', async () => {
-  const { safeRoomFrom } = await import('./m59-ally-data.mjs'), { loadMap } = await import('./m59-map.mjs'), map = loadMap();
-  assert.deepEqual([101, 200, 38].map(n => safeRoomFrom(map, n)), [106, 200, 52]); assert.equal(safeRoomFrom(map, 999999), null);
+test('a person is sent to the safe room the bots choose, and never to a hazard', async () => {
+  const { safeRoomFrom } = await import('./m59-ally-kinds.mjs'), { allySurroundings } = await import('./m59-rts-gateway.mjs'), { hazardReason, loadMap } = await import('./m59-map.mjs'), around = allySurroundings(loadMap());
+  const to = [101, 200, 38].map(n => safeRoomFrom(n, around)); assert.deepEqual(to, [103, 200, 52]); assert.ok(to.every(n => !hazardReason(n))); assert.equal(safeRoomFrom(999999, around), null);
+});
+
+test('formation: a person turns with the leader as the bots do, unless the order says which way', async () => {
+  const { formationSquare } = await import('./m59-ally-formation.mjs'), w = able(); w.book.formationSquare = formationSquare; w.me.objects = [lead(502, 30, 20)]; await w.run(250);
+  const at = () => { const t = w.screen().at(-1); return [t.col, t.row, t.facing]; };
+  await w.book.ask({ id: 'mcs.90:x', agent: AGENT, from: 'Test Lead', heading: 0, order: { kind: 'formation', leader: 'Test Lead', shape: 'column' } }); await w.run(250); assert.deepEqual(at(), [28, 20, 0], 'he looks east: behind him is west');
+  for (let row = 19; row > 14; row--) { w.me.objects = [lead(502, 30, row)]; await w.run(1000); } assert.deepEqual(at(), [30, 17, 90], 'he walked north: behind him is south');
+  await w.ask({ kind: 'formation', leader: 'Test Lead', shape: 'column', facing: 180 }); await w.run(250); assert.deepEqual(at(), [32, 15, 180]);
+  for (let row = 16; row < 20; row++) { w.me.objects = [lead(502, 30, row)]; await w.run(1000); } assert.deepEqual(at(), [32, 19, 180]);
 });
 
 test('nobody reads the roster any more: the order does not outlive its commander for long', async () => {

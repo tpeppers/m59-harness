@@ -11,9 +11,6 @@
 import { hazardReason, LEAVE_NAME, selectedEdgeAt, SPELL_WALLS } from './m59-map.mjs';
 import { geometryFor, safeSpots } from './m59-safespots.mjs';
 import { loadSpells } from './m59-spells.mjs';
-import { ROOM_NO_COMBAT } from './m59-hazards.mjs';
-import { CITY_INNS } from './m59-underworld.mjs';
-import { JUNGLE_SANCTUARIES } from './m59-kocatan-gate.mjs';
 
 export const DETAIL_SCHEMA = 'm59-ally-detail/1', SPOTS_SCHEMA = 'm59-safe-spots/1', PLACES_SCHEMA = 'm59-places/1';
 export const DETAIL_PARTS = Object.freeze(['vitals', 'pack', 'vault', 'abilities']);
@@ -164,14 +161,6 @@ export function routeBetween(map, from, to) {
   const way = [Number(to)];
   while (way[0] !== Number(from)) way.unshift(prev.get(way[0]));
   return way;
-}
-
-/** Where somebody in trouble goes: `from` itself when nothing can fight there, else the nearest inn or sanctuary; null when no way is known. */
-export function safeRoomFrom(map, from) {
-  if (roomOf(map, from)?.flags & ROOM_NO_COMBAT) return Number(from);
-  if (!roomOf(map, from)) return null;
-  const { hops } = routesFrom(map, from);
-  return [...Object.values(CITY_INNS).map(x => x.inn), 1001, 1011, ...JUNGLE_SANCTUARIES].filter(n => hops.has(n) && !hazardReason(n)).sort((a, b) => hops.get(a) - hops.get(b))[0] ?? null;
 }
 
 /** The square to leave by, toward `to`: { col, row, to, to_name, rooms_left }, or null. `at` picks the nearest of a long edge. */

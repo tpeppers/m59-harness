@@ -151,7 +151,11 @@ import { PLAN_RELAY_PATH, servePlanRelay } from './m59-plan-relay.mjs';
 import { LiveObservation, clientReader, indexRooms } from './m59-live-observation.mjs';
 import { PersonOrders, servePersonOrders, PERSON_ORDERS_PATH } from './m59-person-orders.mjs';
 import { OrderGuests } from './m59-order-guests.mjs';
-import { abilitiesFrom, allyDetail, findRoom, nextExitSquare, safeRoomFrom, shareOf, spellSafety } from './m59-ally-data.mjs';
+import { abilitiesFrom, allyDetail, findRoom, nextExitSquare, shareOf, spellSafety } from './m59-ally-data.mjs';
+import { formationSquare } from './m59-ally-formation.mjs';
+import { safeRoomFrom } from './m59-ally-kinds.mjs';
+import { allySurroundings } from './m59-rts-gateway.mjs';
+import { RoomSceneStore, floorOf } from './m59-rts-scene.mjs';
 import { GUIDE_RELAY_PATH, serveGuideRelay, forgetGuide, leaseFacts, claimPidAlive } from './m59-guide-relay.mjs';
 import { roomPoint } from './m59-room3d.mjs';
 import { readBook, observeShop, npcInfo, whoSells, roomInfo, recent as recentNpcs, WANDERERS } from './m59-worldbook.mjs';
@@ -21977,10 +21981,13 @@ const readAllyDetail = agent => {
     vaults, abilities: character ? abilitiesFrom(abilities.loadBook(character), v ? { read: v.abilities_read ?? null, skills: v.skills ?? [], spells: (v.spells ?? []).map(spell) } : null) : null });
 };
 
+// The bots' own answers to the same questions: the gateway and the desk ask these functions too.
+const surroundings = allySurroundings(worldMap), floor = floorOf(new RoomSceneStore(worldMap));
 const personOrders = new PersonOrders({
   guests: orderGuests, share: sharedBy, spellSafety,
   nextExit: (from, to, at) => nextExitSquare(worldMap, from, to, at),
-  safeRoom: from => safeRoomFrom(worldMap, from), neverRoom: num => hazardReason(num),
+  safeRoom: from => safeRoomFrom(from, surroundings), neverRoom: num => hazardReason(num),
+  formationSquare: ({ room, ...place }) => formationSquare({ ...place, walkable: (col, row) => floor(room, col, row) }),
   whereIs: name => {
     const agent = allyOf(name);
     if (agent) { const s = sessions.get(agent); return Number(s?._roomView?.room_num ?? s?._state?.room?.num) || null; }

@@ -436,7 +436,8 @@ export const provider = { id: 'heartbeat',
         readBeat()?.pid === child.pid && !existsSync(completed), diagnostic);
       fakeBroker.kill();
       await brokerExited;
-      await waitUntil(() => exited, 8000);
+      // It looks every 5 s. On a loaded PC 3 of 70 runs left, rightly, after more than 8 s; the operation stays blocked all the while.
+      await waitUntil(() => exited, 30_000);
       ok('the independent heartbeat detects parent loss during a blocked operation', exited && exitCode === 0 &&
         /broker pid .* is gone/.test(diagnostic), diagnostic);
       ok('parent loss stops the desk before the blocked operation can complete', !existsSync(completed));
