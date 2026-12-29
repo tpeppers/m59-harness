@@ -2130,11 +2130,22 @@ export function weaponsOf(c) {
 // that actually runs out. `maxWaste` is how much overshoot is tolerable.
 export const VIGOR_MAX = 200;
 
+// THE CHANTS ONLY A CEREMONY BREAKS OUT OF: multicst.kod spells, held as a type-1 enchantment on every caster for minutes.
+export const CHANT_SPELLS = new Set(['shadow rift', 'blood inheritance', 'bond', 'hunt', 'shatterlock', 'summon bovine']);
+/** The multi-caster chant this client is in the middle of, or null. Pure over the client's own enchantment list. */
+export const chantOf = c => (c?.enchantments?.() ?? []).map(e => String(e?.name ?? '').toLowerCase().trim()).find(n => CHANT_SPELLS.has(n)) ?? null;
+
 export async function eat(s, { maxItems = 4, stomach = null, upToVigor = null,
                                maxWaste = 12, refresh = true,
                                exclude = [],
                                beforeMutation = null, shouldCancel = null } = {}) {
   const c = s.need();
+  // NEVER A MOUTHFUL IN THE MIDDLE OF A CHANT. Using an item breaks the caster's trance (user.kod EVENT_USE), and when the
+  // last chanter stops the prism's whole charge is lost. Prod 2026-12-29 09:59:03Z: Beaker's keeper topped vigor up from
+  // 173 to 177 with an edible mushroom 174 s into a 12-minute Shadow Rift, and the ceremony was gone.
+  const chant = chantOf(c);
+  if (chant) return { ate: [], filling: 0, vigor: c.vitals()?.vigor?.value ?? null, chanting: chant,
+                      reason: `chanting ${chant}: eating would break the trance` };
   if (refresh) {
     await s.pacer.submit('read', () => c.requestInventory());
     await c.waitFor({ kinds: ['inventory'], timeoutMs: 3000 });
