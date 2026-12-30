@@ -599,6 +599,98 @@ export const buffRoom = ({
 // (creaweap.kod:126-129). That is why the drop matters beyond tidiness, and why created weapons
 // also carry an IA_MADE timer that deletes them after `spellpower * 2` minutes on their own
 // (creaweap.kod:120-123).
+// THE WEAPON IT MAKES MUST LEAVE THE PACK AGAIN, AND THAT IS PROVED, NOT ASSUMED.
+//
+// Operator, 2026-12-30: "drops the mended weapons after each success (ensuring the pack never fills)". The drop was
+// always sent; its answer was thrown away, and so were three other facts. Prod the same evening, Raphael (hk3):
+//   * `created` came back [] while the server said "An axe appears." -- the delta was read a moment early. The run
+//     ended with the axe in the pack: the one weapon this loop has ever been seen to leave behind.
+//   * the next run ended "a full pack deletes the weapon it just made" with 311 bulk free. The cast had said why:
+//     "create weapon costs 15 mana, you have 11". The rest between steps waits for ONE iteration's mana and then
+//     plans as many as a full bar buys.
+//   * the second cast and the drop aimed at a NAME, and the caster was wielding a hammer of its own.
+// So: wait for the mana here, find the new weapon by comparing the pack before and after, aim at its id, and read the
+// pack back after the drop. A weapon that will not leave stops the run, because the next one would join it.
+//
+// IDS ARE RENUMBERED ON EVERY SERVER SAVE, so an id that disappeared proves nothing by itself: the count of that
+// weapon must fall back too. When the two disagree nothing more is dropped -- the only candidate left might be the
+// caster's own.
+const WEAPON = /\b(sword|axe|hammer|mace|scimitar)\b/i;
+const packWeapons = async (agent, call) => {
+  const items = (await call('inventory', { agent, fresh: true }, 30_000).catch(() => null))?.items;
+  return Array.isArray(items) ? items.filter(o => Number(o?.id) > 0 && WEAPON.test(String(o.name ?? ''))) : null;
+};
+const countOf = (list, name) => list.filter(o => o.name === name).length;
+
+export const cycleOnce = async ({ agent, call, apply, castMs = 0, per, waitMs = 240_000, tick = 1_500 }) => {
+  const pause = ms => new Promise(r => setTimeout(r, ms));
+  // 0. THE MANA FOR BOTH CASTS, or no weapon: one that cannot be worked on is only bulk.
+  let mana = null;
+  for (const until = Date.now() + waitMs; ;) {
+    mana = manaOf(await call('status', { agent }, 30_000).catch(() => null));
+    if (mana != null && mana >= per) break;
+    if (Date.now() >= until) return { ok: false, why: `${mana ?? 'unread'} mana, and one weapon needs ${per}` };
+    await pause(Math.min(5_000, tick * 3));
+  }
+
+  // 1. MAKE ONE, AND FIND OUT WHAT IT IS.
+  const before = await packWeapons(agent, call);
+  if (!before) return { ok: false, why: 'the pack could not be read, so a new weapon could not be told from an old one' };
+  const had = new Set(before.map(o => o.id));
+  const made = await call('cast', { agent, spell: 'create weapon', observe_created: true }, 60_000).catch(() => null);
+  const v = readCast(made);
+  if (v.refusedByKeeper)
+    return { ok: false, why: 'the keeper refused create weapon — it answered on /action ' +
+                             'rather than sending, so read that keeper\'s log' };
+  if (made?.cast === false) return { ok: false, why: `create weapon was not cast: ${made.reason ?? 'no reason given'}` };
+  // creaweap.kod:19-20, createweapon_inv_full_rsc: "%s%s appears in the air before you, but before you can drop something and
+  // grab it, it vanishes." It says "appears" too, so it is read first.
+  if (/it vanishes/.test(v.text)) return { ok: false, why: 'the pack is full: the new weapon vanished (creaweap.kod:126-129)' };
+  let mine = null;
+  for (let k = 0; k < 8 && !mine; k++) {
+    if (k) await pause(tick);
+    // An id that is new AND one more of that weapon than before: after a save every id is new.
+    const now = await packWeapons(agent, call);
+    mine = now?.find(o => !had.has(o.id) && countOf(now, o.name) > countOf(before, o.name)) ?? null;
+    if (!mine && !/appears/.test(v.text) && k >= 2) break;
+  }
+  if (!mine) {
+    if (/appears/.test(v.text))
+      return { ok: false, why: 'the server said a weapon appeared and the pack never showed it — stopping before a second one' };
+    return { ok: true, worked: false, weapon: null, improved: v.improved ? 1 : 0, why: 'create weapon failed its roll' };
+  }
+
+  // 2. CAST THE ONE THING ON THE THING THAT WAS ACTUALLY MADE, and wait out its viCast_time.
+  const applied = await call('cast', { agent, spell: apply, target: mine.id }, Math.max(60_000, castMs * 3)).catch(() => null);
+  const a = readCast(applied);
+
+  // 3. DROP IT WHATEVER HAPPENED, AND SEE IT GONE. Cast on, it is spent for ever — mend leaves the weapon at
+  //    `hits = maxHits`, which is the exact state mend itself refuses (mend.kod:83-89), and the enchant sets
+  //    ATCK_WEAP_MAGIC. Uncast, it is still bulk.
+  let gone = false;
+  for (let k = 0; k < 4 && !gone; k++) {
+    const now = await packWeapons(agent, call);
+    if (now && !now.some(o => o.id === mine.id)) {
+      gone = countOf(now, mine.name) <= countOf(before, mine.name);
+      if (!gone) break;                                  // renumbered: which one is ours can no longer be told
+      continue;
+    }
+    if (now?.some(o => o.id === mine.id && o.name === mine.name))
+      await call('act', { agent, verb: 'drop', target: mine.id }, 30_000).catch(() => null);
+    await pause(tick);
+  }
+  if (!gone) {                                           // the last drop may have landed after the last read
+    const now = await packWeapons(agent, call);
+    gone = !!now && !now.some(o => o.id === mine.id) && countOf(now, mine.name) <= countOf(before, mine.name);
+  }
+  const improved = (v.improved ? 1 : 0) + (a.improved ? 1 : 0);
+  if (!gone) return { ok: false, weapon: mine.name, improved,
+                      why: `the ${mine.name} (id ${mine.id}) would not leave the pack — stopping before the pack fills` };
+  return { ok: a.sent && a.spent !== 0, weapon: mine.name, applied: apply, worked: a.sent && a.spent !== 0, dropped: true, improved,
+           why: !a.sent ? `${apply} was not cast: ${applied?.reason ?? 'no answer'}`
+              : a.spent === 0 ? `${apply} refused on "${mine.name}" and spent nothing` : undefined };
+};
+
 export const weaponCycle = ({ iterations = 4, maxMana = 65, apply = 'enchant weapon' } = {}) => {
   const spell = KRAANAN[apply];
   if (!spell || spell.kind !== 'weapon')
@@ -612,32 +704,7 @@ export const weaponCycle = ({ iterations = 4, maxMana = 65, apply = 'enchant wea
   const steps = [];
   for (let i = 0; i < iterations; i++) {
     steps.push(verify(async ({ agent, call }) => {
-      // 1. MAKE ONE, AND FIND OUT WHAT IT IS.
-      const made = await call('cast',
-        { agent, spell: 'create weapon', observe_created: true }, 60_000).catch(() => null);
-      const v = readCast(made);
-      if (v.refusedByKeeper)
-        return { ok: false, why: 'the keeper refused create weapon — it answered on /action ' +
-                                 'rather than sending, so read that keeper\'s log' };
-      const weapon = (made?.created ?? []).map(c => c?.name).filter(Boolean)[0] ?? null;
-      if (!weapon)
-        return { ok: false, why: 'create weapon reported no new item — a full pack deletes the ' +
-                                 'weapon it just made (creaweap.kod:126-129), so check bulk' };
-
-      // 2. CAST THE ONE THING ON THE THING THAT WAS ACTUALLY MADE, and wait out its viCast_time.
-      const applied = await call('cast',
-        { agent, spell: apply, target: weapon }, Math.max(60_000, spell.castMs * 3)).catch(() => null);
-      const a = readCast(applied);
-
-      // 3. DROP IT WHATEVER HAPPENED. Cast on, it is spent for ever — mend leaves the weapon at
-      //    `hits = maxHits`, which is the exact state mend itself refuses (mend.kod:83-89), and
-      //    the enchant sets ATCK_WEAP_MAGIC. Uncast, it is still bulk, and it will delete itself
-      //    out of the pack on its own IA_MADE timer regardless.
-      await call('act', { agent, verb: 'drop', target: weapon }, 30_000).catch(() => null);
-
-      return { ok: a.sent && a.spent !== 0, weapon, applied: apply, worked: a.spent !== 0,
-               improved: (v.improved ? 1 : 0) + (a.improved ? 1 : 0),
-               why: a.spent === 0 ? `${apply} refused on "${weapon}" and spent nothing` : undefined };
+      return cycleOnce({ agent, call, apply, castMs: spell.castMs, per });
     }, `factory ${i + 1}/${iterations}: create a weapon (15 mana, no reagents), cast ${apply} ` +
        `on it${spell.castMs ? ` (${spell.castMs / 1000}s cast)` : ''}, drop it — two practice ` +
        `rolls at levels 1 and ${spell.level} per iteration`));

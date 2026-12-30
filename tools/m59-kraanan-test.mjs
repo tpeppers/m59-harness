@@ -32,7 +32,7 @@
 import { readFileSync } from 'node:fs';
 import { rtsCastArityOk } from './m59-rts-safety.mjs';
 import { KRAANAN, OPERATOR_TRIPLE, PRACTICE, learnGate, buffRoom, buffsAtLevel,
-         weaponSpells, drillableAtLevel, durationRange, weaponCycle, trainLevel, trainLevel2,
+         weaponSpells, drillableAtLevel, durationRange, weaponCycle, cycleOnce, trainLevel, trainLevel2,
          drill, selfTargetable, script } from './fleetscripts/practice-kraanan.mjs';
 
 let pass = 0, fail = 0;
@@ -274,8 +274,8 @@ console.log('the weapon cycle is the factory the operator described, in his orde
   // creaweap.kod:63-110 picks the class from spellpower: mace/short sword/hammer/axe/...
   ok('the cast that makes the weapon asks the broker what it made',
      /observe_created: true/.test(SRC));
-  ok('and the applied spell targets that observed name rather than a guessed one',
-     /spell: apply, target: weapon/.test(SRC));
+  ok('and the applied spell targets the id of the weapon that arrived, never a name',
+     /spell: apply, target: mine\.id/.test(SRC));
   ok('the source says why guessing is wrong, naming the spellpower table',
      /creaweap\.kod:63-110/.test(SRC));
   ok('and it drops the weapon whatever happened, since a cast-on weapon is spent for ever',
@@ -283,6 +283,63 @@ console.log('the weapon cycle is the factory the operator described, in his orde
   // 65 mana against 15 + 17 = 32 an iteration is two iterations a bar.
   const six = weaponCycle({ iterations: 6, maxMana: 65 }).steps.filter(s => s.do === 'rest').length;
   ok('and it rests every two iterations on a 65 bar, since one costs 32 mana', six === 2, `${six}`);
+}
+
+console.log('');
+console.log('the made weapon leaves the pack again, and the script proves it (operator, 2026-12-30)');
+{
+  // A pack with the caster's own hammer in it, and a world whose misbehaviour each case chooses.
+  const world = (o = {}) => {
+    const w = { mana: 57, next: 900, made: 0, drops: [], targets: [], reads: 0, pack: [{ id: 1, name: 'hammer' }, { id: 2, name: 'sapphire' }], ...o };
+    w.call = async (tool, a) => {
+      if (tool === 'status') return { vitals: { mana: { value: w.mana } } };
+      if (tool === 'inventory') { w.reads++; if (w.late && w.reads >= w.late.at) { w.pack.push(w.late.item); w.late = null; } return { items: w.pack.map(x => ({ ...x })) }; }
+      if (tool === 'cast' && a.spell === 'create weapon') {
+        w.made++;
+        if (w.vanish) return { cast: true, messages: ['An axe appears in the air before you, but before you can drop something and grab it, it vanishes.'], created: [] };
+        if (w.fizzle) return { cast: true, messages: ['You fail.'], created: [] };
+        const item = { id: w.next++, name: w.makes ?? 'axe' };
+        if (w.lateBy) w.late = { at: w.reads + w.lateBy, item }; else w.pack.push(item);
+        return { cast: true, messages: [`A ${item.name} appears.`], created: [] };
+      }
+      if (tool === 'cast') { w.targets.push(a.target); return w.mendRefused ? { cast: false, reason: 'no sapphire' } : { cast: true, messages: ['Pieces bind themselves together to form a new whole.'] }; }
+      if (tool === 'act' && a.verb === 'drop') {
+        w.drops.push(a.target);
+        if (w.renumber) { w.pack = w.pack.map(x => ({ ...x, id: x.id + 5000 })); return {}; }
+        if (w.drops.length > (w.dropFails ?? 0)) w.pack = w.pack.filter(x => x.id !== a.target);
+        return {};
+      }
+      return null;
+    };
+    return w;
+  };
+  const once = (w, x = {}) => cycleOnce({ agent: 'a', call: w.call, apply: 'mend', per: 24, waitMs: 20, tick: 1, ...x });
+  const names = w => w.pack.map(x => x.name).join();
+
+  let w = world(), r = await once(w);
+  ok('a mended weapon is dropped', r.ok && r.dropped && names(w) === 'hammer,sapphire', JSON.stringify(r));
+  w = world(); for (let i = 0; i < 25; i++) r = await once(w);
+  ok('twenty-five in a row leave the pack exactly as it was', r.ok && w.made === 25 && names(w) === 'hammer,sapphire', names(w));
+  w = world({ makes: 'hammer' }); r = await once(w);
+  ok("making a hammer never touches the caster's own hammer", r.ok && w.targets[0] === 900 && w.drops.join() === '900' && w.pack.some(x => x.id === 1));
+  w = world({ dropFails: 2 }); r = await once(w);
+  ok('a drop that did not take is sent again', r.ok && w.drops.length === 3 && names(w) === 'hammer,sapphire', `${w.drops.length}`);
+  w = world({ dropFails: 99 }); r = await once(w);
+  ok('a weapon that will not leave stops the run and says so', r.ok === false && /would not leave the pack/.test(r.why), r.why);
+  w = world({ mendRefused: true }); r = await once(w);
+  ok('a refused mend still drops the weapon, and names the refusal', r.ok === false && names(w) === 'hammer,sapphire' && /no sapphire/.test(r.why), r.why);
+  w = world({ lateBy: 4 }); r = await once(w);
+  ok('a weapon that shows up late is still found and dropped', r.ok && names(w) === 'hammer,sapphire', JSON.stringify(r));
+  w = world({ vanish: true }); r = await once(w);
+  ok('a really full pack is called a full pack', r.ok === false && /pack is full/.test(r.why), r.why);
+  w = world({ mana: 11 }); r = await once(w);
+  ok('eleven mana is called eleven mana, and nothing is made', r.ok === false && /11 mana/.test(r.why) && w.made === 0, r.why);
+  w = world({ fizzle: true }); r = await once(w);
+  ok('a failed roll goes on to the next one', r.ok === true && r.worked === false && w.drops.length === 0);
+  w = world({ makes: 'hammer', renumber: true }); r = await once(w);
+  ok("ids renumbered by a save: it stops, and does not guess which hammer is the caster's", r.ok === false && w.drops.length === 1, JSON.stringify(r));
+  w = world(); const inv = w.call; w.call = async (t, a) => t === 'inventory' ? null : inv(t, a); r = await once(w);
+  ok('an unreadable pack makes nothing', r.ok === false && w.made === 0);
 }
 
 console.log('');
