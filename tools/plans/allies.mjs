@@ -29,7 +29,7 @@ export function createAlliesProvider(options = {}) {
       const row = { group: 'Allies', icon: '', disabled: !!no };
       const say = text => no ? `Not now: ${no}.` : text;
       return [
-        { ...row, id: 'ally.order', title: 'Give an order', describe: say('Tell bots of your fleet what to do. In the game: Alt+right-click, or type order.'), args: [
+        { ...row, id: 'ally.order', title: 'Give an order', describe: say('Tell bots of your fleet what to do. In the game: right-click, or type order.'), args: [
           { id: 'who', title: 'Who', type: 'text', default: 'all', help: WHO },
           { id: 'order', title: 'Order', type: 'choice', default: 'follow', options: Object.entries(v5 ? LABEL5 : LABEL).map(([value, label]) => ({ value, label })) },
           { id: 'name', title: 'Creature or item', type: 'text', optional: true, help: 'Empty: your own target.' },

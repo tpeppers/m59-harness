@@ -1,7 +1,7 @@
 # Leading bots from the game client
 
 A person playing a fleet character in the development client can lead the other bots of that fleet without
-leaving the game: a list on the MANAGE tab, a menu on **Alt + right click**, and typed orders. The orders
+leaving the game: a list on the MANAGE tab, a menu on **right click** (its first entry is "View description"; clients from before 2026-12-29: Alt + right click), and typed orders. The orders
 are the lasting ones of [`m59-ally-orders.md`](m59-ally-orders.md).
 
 | file | job |
