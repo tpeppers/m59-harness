@@ -15,6 +15,9 @@ and rail-book hashes. It opens no game connection. Exit1 indicates a failed
 positive/negative control or changed inputs; exit2 indicates explicitly
 unresolved/controller-only scope, rather than silently counting it as success.
 
+`m59-uptime-test.mjs` (8) pins the question every death asks the uptime ledger: the same answer as the whole-file
+reader at every chunk size, and a 60 MB ledger under a 64 MB heap. Reading it whole is what killed keepers.
+
 `m59-worktrees-test.mjs` (62) pins what `tools/m59-worktrees.mjs` may delete. It builds a throwaway repository
 with one worktree per rule and runs the real `--audit`, `--clean`, `--done` and `--hook` against it: a clean
 worktree, a file put back to a version main once had, and an uncommitted deletion go; a new file nobody else has,

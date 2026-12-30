@@ -19,7 +19,8 @@
 //
 // This is deliberately a SEPARATE ledger from the journal. The journal lives in the
 // keeper, and a keeper that is gone cannot write "I am gone".
-import { appendFileSync, readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync,
+         openSync, closeSync, fstatSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fleetName } from './m59-fleetpath.mjs';
@@ -60,6 +61,57 @@ export function readLedger(file = UPTIME_FILE) {
   return readFileSync(file, 'utf8').split('\n').filter(Boolean)
     .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean)
     .sort((a, b) => a.at - b.at);
+}
+
+// THE ROWS THAT CAN DECIDE outageAround(agent, at), READ FROM THE END OF THE FILE.
+//
+// outages() is a two-state machine, and `start` or `revive` always leaves it closed. So a resume
+// older than `at` by more than the grace settles everything before it: no earlier outage can
+// contain `at`. The read goes backwards in chunks and stops there, which is normally within the
+// last few hundred KB. An agent with no such row is read to the start of the file, but one chunk
+// at a time and keeping only its own start/stop/revive rows, so the heap does not grow with the
+// file either way. ORDER_SLACK_MS covers rows that several keepers appended slightly out of order.
+const ORDER_SLACK_MS = 60_000;
+const DECIDES = new Set(['start', 'stop', 'revive']);
+export function readLedgerAround(agent, at, file = UPTIME_FILE, { chunkBytes = 1 << 20, stats = null } = {}) {
+  if (!existsSync(file)) return [];
+  const needle = Buffer.from(`"agent":${JSON.stringify(agent)}`);
+  const rows = [];                                        // newest first until the end
+  const settled = line => {
+    if (!line.includes(needle)) return false;
+    let e; try { e = JSON.parse(line.toString('utf8')); } catch { return false; }
+    if (e?.agent !== agent || !DECIDES.has(e.event)) return false;
+    rows.push(e);
+    return e.event !== 'stop' && e.at + GRACE_MS + ORDER_SLACK_MS < at;
+  };
+  const fd = openSync(file, 'r');
+  try {
+    let pos = fstatSync(fd).size, done = false;
+    let carry = Buffer.alloc(0);                          // a line whose start is in an earlier chunk
+    while (pos > 0 && !done) {
+      const want = Math.min(chunkBytes, pos);
+      pos -= want;
+      const buf = Buffer.allocUnsafe(want + carry.length);
+      let got = 0;
+      while (got < want) {
+        const n = readSync(fd, buf, got, want - got, pos + got);
+        if (!n) throw new Error(`${file} was cut short while it was being read`);
+        got += n;
+      }
+      if (stats) stats.bytes = (stats.bytes || 0) + got;
+      carry.copy(buf, want);
+      let end = buf.length;
+      while (!done && end > 0) {
+        const nl = buf.lastIndexOf(10, end - 1);
+        if (nl < 0) break;
+        done = settled(buf.subarray(nl + 1, end));
+        end = nl;
+      }
+      carry = Buffer.from(buf.subarray(0, end));
+    }
+    if (!done && carry.length) settled(carry);
+  } finally { closeSync(fd); }
+  return rows.reverse().sort((a, b) => a.at - b.at);
 }
 
 // Every window during which a given agent had nothing driving it. An outage that never
@@ -107,7 +159,14 @@ export function wasDeliberate(outage) {
   return !!outage && DELIBERATE.test(String(outage.why || ''));
 }
 
-export function outageAround(agent, at, ledger = readLedger()) {
+//
+// THE KEEPER ASKS THIS IN THE MOMENT AFTER EVERY DEATH, so it must not read the ledger whole. It
+// did until 2026-12-30: the file had grown to 208 MB and 1.49 million rows, one readLedger() held
+// about 850 MB, and a keeper with an ordinary 400 MB live ran out of heap while writing the
+// post-mortem of a character that had JUST DIED. 129 of the 144 heap crashes in the keeper logs
+// have a post-mortem within a second of the next login: the crash followed the death, and cost
+// the record of it. Pass `ledger` only from a report that has already read it.
+export function outageAround(agent, at, ledger = readLedgerAround(agent, at)) {
   for (const o of outages(agent, ledger)) {
     if (at >= o.from && at <= o.to + GRACE_MS)
       return { ...o, died_ms_into_outage: at - o.from,
