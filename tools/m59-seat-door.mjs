@@ -257,7 +257,7 @@ async function serve(argv) {
   const startProxy = () => {
     const out = openSync(join(evidence, 'proxy.log'), 'w', 0o600);
     child = spawn(process.execPath, ['--import', leash, join(HERE, 'm59-proxy.mjs'), '--listen', String(proxy.listen), '--bind', '127.0.0.1', '--server', `${server.host}:${server.port}`, '--observe',
-      '--gate-control', String(proxy.gate), '--attach', String(proxy.attach), '--fleet-state', roster], { cwd: REPO, stdio: ['pipe', out, out], windowsHide: true, env: { ...process.env, M59_EVIDENCE_DIR: evidence, M59_STATE_FILE: roster } });
+      '--gate-control', String(proxy.gate), '--attach', String(proxy.attach), '--fleet-state', roster, '--fleet', name || '-'], { cwd: REPO, stdio: ['pipe', out, out], windowsHide: true, env: { ...process.env, M59_EVIDENCE_DIR: evidence, M59_STATE_FILE: roster } });
     child.stdin.on('error', () => {});
     child.on('exit', () => { if (leaving) return; log('the proxy ended; starting it again'); setTimeout(startProxy, Math.min(30_000, 1000 * 2 ** starts++)); });
   };

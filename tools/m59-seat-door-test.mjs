@@ -11,7 +11,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SeatDoor, TICKET_MS, SEAT_MS, endOf, loginDigest, seatAddress, seatFile } from './m59-seat-door.mjs';
 import { frame } from './m59-gate-friend.mjs';
@@ -89,7 +89,8 @@ if (!process.argv.includes('--rules')) {
   const TOKEN = 'seat-test-control-token-0001', tickets = []; let rig, door, gateway, base, reader, n = 0; const lines = [], clients = [];
   const post = async (path, body, headers = {}) => { const r = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}`, ...headers }, body: JSON.stringify({ order_id: `seat-test-${++n}-abcdef`, ...body }) }); return { status: r.status, body: await r.json() }; };
   const get = async path => (await fetch(base + path)).json();
-  const doorOn = async () => { door = rig.run(rig.tool('m59-seat-door.mjs', 'serve', '--fleet', rig.fleet, '--http', rig.port), { name: 'seat-door', env: { M59_CLIENT_CONTEXT_DIR: rig.ctx } }); await until(async () => { if (door.exitCode !== null) throw Error(door.text()); return (await get('/v1/link')).seats; }, 40_000, 'the door'); };
+  // A checkout with no default fleet, as the live one: the door has to name the fleet to the proxy it starts.
+  const doorOn = async () => { const noDefault = join(rig.tmp, 'fleet-default'); writeFileSync(noDefault, '!require-explicit\n'); door = rig.run(rig.tool('m59-seat-door.mjs', 'serve', '--fleet', rig.fleet, '--http', rig.port), { name: 'seat-door', env: { M59_CLIENT_CONTEXT_DIR: rig.ctx, M59_FLEET: '', M59_FLEET_DEFAULT_FILE: noDefault } }); await until(async () => { if (door.exitCode !== null) throw Error(door.text()); return (await get('/v1/link')).seats; }, 40_000, 'the door'); };
   const lead = agent => until(async () => { const r = await reader.tool('commander_lease', { action: 'acquire', ...(await bind()), agents: [{ agent, character: rig.who[agent].character }], owner: 'Seat Tester', lease_ms: 30_000, interrupt_own_trip: true, pause_scripts: true }); lead.last = JSON.stringify(r.agents); lead.token = r.lease_token ?? lead.token; return r.lease_token ? { agent, lease_token: r.lease_token, broker_pid: r.broker_pid } : null; }, 60_000, `the lead: ${lead.last}`, 700);
   const bind = async () => ({ fleet: rig.fleet, broker_pid: (await rig.health()).pid, server_host: '127.0.0.1', server_port: rig.game.port });
   const lend = async l => { const r = await post('/v1/seat/lend', l); if (r.body.ticket) tickets.push(r.body.ticket); return r; };
