@@ -4039,9 +4039,11 @@ export class Autopilot {
     const startedAt = Date.now();
     this.stageFlightStartedAt ??= new Map();
     this.stageFlightStartedAt.set(stage, startedAt);
+    // What takes the body back from an invocation the ladder stopped waiting for: fenceOverrunFights.
+    (this.stageTokens ??= new Map()).set(stage, stageToken);
     const settled = running.then(
-      v => { this.stageInFlight.delete(stage); this.stageFlightStartedAt.delete(stage); return v; },
-      e => { this.stageInFlight.delete(stage); this.stageFlightStartedAt.delete(stage); throw e; });
+      v => { this.stageInFlight.delete(stage); this.stageFlightStartedAt.delete(stage); this.stageTokens.delete(stage); return v; },
+      e => { this.stageInFlight.delete(stage); this.stageFlightStartedAt.delete(stage); this.stageTokens.delete(stage); throw e; });
     // Attached BEFORE the race, because the race is what may stop observing it.
     settled.catch(() => {});
     this.stageInFlight.set(stage, settled);

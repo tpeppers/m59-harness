@@ -34,6 +34,7 @@ export function bodyAuthority(session) {
   const owner = context?.session === session ? context.owner : null;
   return {
     stage: context?.session===session?context.stage??null:null,
+    stageToken: context?.session===session?context.stageToken??null:null,
     priority: Math.max(owner ? 2 : 0, context?.session===session ? context.priority??0 : 0),
     bind: fn => () => scope.run(context, fn),
     guard() {

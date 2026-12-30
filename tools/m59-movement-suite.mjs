@@ -289,6 +289,8 @@ const SUITES = [
    'a PvP flight with cup: true sips the Chalice of the Rain before it walks, never inside the ten-minute attack ban'],
   ['m59-in-flight-hold-test.mjs',
    'no directional rung starts while another rung is still walking the body; survival still runs every pass (Ko\'catan East Tower, 2026-10-27)'],
+  ['m59-overrun-fight-test.mjs',
+   'a fight the ladder stopped waiting for gives the body up when survival rests, takes a wall or leaves the room (Scooter and Bunsen, 2115, 2026-12-30)'],
   ['m59-kocatan-door-test.mjs',
    'one walker crosses 2013 -> 2115 past the guard with every go on a doorway square; a second walker reproduces the live refusals'],
   ['m59-inroom-door-test.mjs',

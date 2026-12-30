@@ -14,7 +14,7 @@
 //   continueSurvivalDecision, continueSurvivalDecisionStep, leaveRoomForRecovery, blinkPastSurvivalJam,
 //   takeRecoverySpot, watchRecoveryApproach, takeSafeSpotObserved
 import { noteHealingRecovery, spentSessionExit } from '../m59-healing-session.mjs';
-import { withRecoveryCommand } from '../m59-body-command.mjs';
+import { bodyAuthority, withRecoveryCommand } from '../m59-body-command.mjs';
 import { oceanRockThreats } from '../m59-cooperative-logoff.mjs';
 import { keeperOrigin, liveMoveOrder } from '../m59-move-origin.mjs';
 import { OF } from '../m59-parse.mjs';
@@ -57,6 +57,9 @@ function shorterOceanRecoveryExit(pilot, exits, fallback) {
     original_to: fallback.to, original_steps: fallback.steps_away });
   return east;
 }
+
+// The rungs whose overrun invocation is a fight, so survival may take the body from it (fenceOverrunFights).
+const OVERRUN_FIGHTS = Object.freeze(['passFightBack', 'passCooperative', 'passBuddy', 'passCooperativeCombat', 'passFarm']);
 
 const REST_FLAT_MS = 90_000, REST_AGAIN_MS = 10 * 60_000;      // restIsOver, restingIsNoUse
 
@@ -575,6 +578,7 @@ export class SafeSpotsPart {
     if (d.retry_at && Date.now()<d.retry_at) return true;
     if (d.status==='recovering') {
       if (this.checkFreeze()) return true;
+      this.fenceOverrunFights('resting at the recovery wall',{decisionId:d.id});
       // POISONED AND REACHED: THE SHELTER WILL NOT HOLD (autopilot/poison-exit.mjs). Asked before anything here sits the
       // body down, because this branch ENDS THE PASS before the survival ladder: Waldorf (t4), 2026-11-19, rested 8 s at a
       // time from 112 to 10 health while the flee line (45%) and the doomed rung never ran. Not exposed, the verdict is
@@ -680,6 +684,10 @@ export class SafeSpotsPart {
   // reports progress; failing ends the decision and returns false, so the ordinary ladder (fight back, trade in place)
   // has this same pass. Tried at most once per SPENT_EXIT_RETRY_MS from one room (playDead reads _spentExitTried).
   async leaveRoomForRecovery(d) {
+    // This walk is the only one from here on: an older one on the same generation drags the body back at every step.
+    if(!this.fenceOverrunFights('leaving the room to recover',{decisionId:d.id}) && liveMoveOrder(this.s))
+      this.s.cancelMovement?.(null,'leaving the room to recover replaces the walk under way',
+        {origin:keeperOrigin('survival_exit'),preserveId:d.id});
     const s=this.s,room=s.world?.room?.num??null;
     this._spentExitTried={room,at:Date.now()};
     let exits=[];try{exits=s.world?.exits?.()??[];}catch{exits=[];}
@@ -849,9 +857,38 @@ export class SafeSpotsPart {
     return !!r?.arrived || !!r?.cancelled;
   }
 
+  // A FIGHT THE LADDER STOPPED WAITING FOR STILL HAS THE BODY. runStageBounded abandons the wait at a rung's deadline,
+  // never the work, and watchFarmDanger (which can cancel the work) stops watching at that same moment. Scooter (t21) and
+  // Bunsen (t5), Ko'catan 2115, 2026-12-30: passFarm overran at 30 s and passFightBack at 15 s, the next pass took a wall
+  // and rested, and the old fight went on walking on the same movement generation. It carried each body off its wall into
+  // the avars; the hit there read as "attackers reach this wall", and the walk out of the room then fought the old walk
+  // step for step (r11c21, r12c23, r11c20, r12c25, ...) for 41 s, from 95 health to 0.
+  // So a survival decision that is about to rest or walk ends such a fight first: its token refuses every packet it still
+  // has queued, and the new generation stops its walk. Fights only -- a town trip has its own hand-over -- never the rung
+  // that is asking, and never a proved leg to cover that is making ground. Returns true when it fenced something.
+  fenceOverrunFights(why, { decisionId=null } = {}) {
+    const s=this.s;
+    if(!this.stageTokens?.size || continuingProvenRefugeLeg(s))return false;
+    const asking=bodyAuthority(s).stageToken,fenced=[];
+    for(const stage of OVERRUN_FIGHTS) {
+      const token=this.stageTokens.get(stage);
+      if(!token || token===asking || token.cancelled || !this.stageInFlight?.has(stage))continue;
+      token.cancelled=true;fenced.push(stage);
+    }
+    if(!fenced.length)return false;
+    if(this.farmCombat?.pending)
+      this.farmCombat={...this.farmCombat,pending:false,interrupted_at:Date.now(),reason:'survival preemption'};
+    const cancelled=s.cancelMovement?.(null,`${why}: an overrun ${fenced.join(', ')} still had the body`,
+      {origin:keeperOrigin('survival_preempt'),preserveId:decisionId??currentSurvivalDecision(s)?.id});
+    this.tally.overrun_fights_fenced=(this.tally.overrun_fights_fenced||0)+fenced.length;
+    this.note('an overrun fight gives the body up to survival',{stages:fenced,why,cancelled:cancelled?.cancelled??null});
+    return true;
+  }
+
   async takeRecoverySpot(why, { source = 'recovery', route=false, decisionId=null, preparedRefuge=null } = {}) {
     // Cancel the old script's paced packets before this keeper starts its approach.
     // Replacing the visible move order alone leaves both walkers on one generation.
+    this.fenceOverrunFights('taking a recovery spot',{decisionId});
     const order=liveMoveOrder(this.s);
     if(order?.kind==='walk'&&order.origin?.source==='fleetscript'){
       const handoff=this.s.cancelMovement?.(null,'keeper recovery preempts the script walk',

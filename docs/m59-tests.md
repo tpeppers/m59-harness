@@ -155,6 +155,12 @@ deadline abandoned is still walking, so while it is in flight no directional run
 `M59_IN_FLIGHT_HOLD_MS` (30 min) is presumed hung and no longer holds; `0` restores the old ladder. Prod
 2026-10-27: a town trip and a hunt relocation on one body at the Ko'catan East Tower.
 
+`m59-overrun-fight-test.mjs` (19) pins the other half: a FIGHT the deadline abandoned (`passFightBack`,
+`passFarm`, the cooperative and buddy rungs) loses the body when a survival decision rests, takes a wall or
+leaves the room (`fenceOverrunFights`). Prod 2026-12-30: Scooter and Bunsen were walked off their walls in
+2115 by such a fight, which then fought the walk out of the room step for step. A town trip and the fight's
+own walk to cover are not fenced.
+
 `m59-kocatan-door-test.mjs` (21) pins the 2013 -> 2115 door on the real Session walk and committed geometry,
 against a model of koctower.kod / kocatwn.kod / user.kod: three GO squares, a captain who says "You may pass."
 as a room broadcast, "You are unable to go anywhere." judged on the SERVER's square. One walker crosses and
