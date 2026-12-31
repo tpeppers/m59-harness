@@ -138,6 +138,32 @@ export function releaseConfirmedPassage(session) {
   session._passage = null;
   return true;
 }
+// A HOLDER THAT STOPS MOVING GIVES THE PASS BACK, IF ITS BODY IS OUTSIDE (operator, 2026-12-31).
+//
+// Release needs a confirmed position, and only a walk asks for one. In the Icky Cave (prod 2026-12-31, room 27) Rizzo
+// stood outside the passage they had claimed, their errand hung, nothing read their position again, and a claim with no body in the
+// passage held every other keeper out for half an hour. So each claim re-reads its OWN position while nothing uses it.
+// The owner releases, never a waiter, and only on a fresh read that puts the body outside: a body in the passage keeps it.
+// `touched` moves on every admission check, so a step already on its way out is never stripped of its ticket.
+export const PASSAGE_STALL_MS = 30_000;
+export async function releaseStalledPassage(session,{stallMs=PASSAGE_STALL_MS,now=Date.now}={}){
+  const held=session._passage;
+  if(!held)return false;
+  const idle=()=>session._passage===held&&now()-(held.touched??0)>=stallMs;
+  if(!idle())return false;
+  await session.confirmPosition?.({timeoutMs:5000}).catch?.(()=>null);
+  if(!session._passage)return true;         // the fresh read already released it
+  return idle()&&releaseConfirmedPassage(session);
+}
+function watchPassage(session,held){
+  let busy=false;
+  const timer=setInterval(()=>{
+    if(session._passage!==held){clearInterval(timer);return;}
+    if(busy)return;busy=true;
+    releaseStalledPassage(session).catch(()=>false).finally(()=>{busy=false;});
+  },10_000);
+  timer.unref?.();
+}
 export function adoptPassageConvoy(session){
  const held=session._passage,c=session.client,me=c?.self,convoy=session.passageConvoy;
  if(!held||!convoy?.flow)return{adopted:false,reason:'no_owned_passage_or_convoy'};
@@ -154,6 +180,7 @@ export function claimPassageMove(session, target) {
   const c = session.client, me = c?.self, geo = session.world?.geometry;
   if (!me || !geo?.collisionReady) return null;
   const zone = passageAlong(geo,me,target);
+  if (session._passage) session._passage.touched = Date.now();
   if (!zone || contains(zone,me)) return null; // incumbents can leave
   const refusal = extra => ({available:true,moved:false,blocked:true,reason:'object_blocked',
     traffic:'passage_admission',zone:zone.id,...extra});
@@ -174,6 +201,7 @@ export function claimPassageMove(session, target) {
     if([...members].some(([owner,held])=>owner!==session&&crossingAdmissionConflict({...held,agent:owner},{agent:session,flow,entry})))return refusal({note:'another session holds passage admission'});
     members.set(session,{agent,flow,entry,character:selfName(session),entryPending:true});local.set(resource,members);
   }
-  session._passage = {zone,agent,file:!!file,key:resource,roomId:c.room.id,flow,entry,entryPending:true};
+  session._passage = {zone,agent,file:!!file,key:resource,roomId:c.room.id,flow,entry,entryPending:true,touched:Date.now()};
+  watchPassage(session,session._passage);
   return null;
 }

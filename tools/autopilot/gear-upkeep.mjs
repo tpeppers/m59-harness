@@ -34,8 +34,13 @@ const weaponMagicFile = agent => join(WEAPON_MAGIC_DIR, `${String(agent ?? 'unkn
 
 export class GearUpkeepPart {
   // @part 1
-  // Drop broken, unworn weapons on a timer, with a bounded number per sweep.
+  // Drop broken, unworn weapons AND ARMOUR (body, shield, helm, gauntlets) on a timer, with a bounded number per sweep.
   // Money, gems, equipped items and the user's dropJunk preference remain protected.
+  //
+  // A PROTECTED NAME DOES NOT SAVE A BROKEN PIECE (operator, 2026-12-31). Stock names ("leather armor" the guild still
+  // wants) kept ruined suits in packs for ever: they were never looked at, and refused here if they were. A stock-protected
+  // piece goes only on a fresh look at its own id (skills.confirmBroken). What stays whatever its condition: the
+  // character's own keep lists, duty-bound and never-sell names, a graded (magic) piece, and heldBackIds.
   async sweepBroken() {
     if (this.policy.dropJunk === false) return null;
     const every = Number(this.policy.dropBrokenEverySec);
@@ -43,9 +48,11 @@ export class GearUpkeepPart {
     if (Date.now() - (this.lastBrokenSweep ?? 0) < gapMs) return null;
     this.lastBrokenSweep = Date.now();
     const s = this.s, c = s.need();
-    const worn = skills.equippedNow(c) ?? new Set();
+    const worn = skills.equippedNow(c);
+    if (!worn) return null;      // unknown is not "nothing worn": a drop now could take the suit off the body
+    const isGear = name => skills.weaponScore(name) > 0 || !!skills.armourKind(name);
     const spares = (c.inventory || [])
-      .filter(o => !worn.has(o.id) && skills.weaponScore(c.rsc.get(o.nameRsc) || '') > 0)
+      .filter(o => !worn.has(o.id) && isGear(c.rsc.get(o.nameRsc) || ''))
       .map(o => o.id);
     // ASKING IS WHAT MAKES IT KNOWN. A spare is never swung, so nothing ever discovers it
     // is broken unless somebody looks — which is the loop that let those swords accumulate.
@@ -53,15 +60,30 @@ export class GearUpkeepPart {
     // `junkAndBroken` reports WHY, not a flag — there is no `d.broken`, and filtering on
     // one would have matched nothing and swept nothing, silently, for ever. Junk is left to
     // makeRoom: this sweep is only about gear the server will refuse to wield.
-    const dead = skills.junkAndBroken(c).filter(d => /broken/.test(d.why || '')
-      && !skills.itemIsProtected(d.name, this.protectedItemNames()));
+    const names = this.protectedItemNames();
+    const broken = skills.junkAndBroken(c).filter(d => /broken/.test(d.why || ''));
+    // Armour is kept when graded or held back even if no list names it. Broken weapons follow the older rule: only a name keeps one.
+    const kept = id => Number((c.inventory || []).find(x => x.id === id)?.rarity ?? 0) !== 0 || this.heldBackIds(c).has(Number(id));
+    let dead = broken.filter(d => !skills.itemIsProtected(d.name, names) && !(skills.armourKind(d.name) && kept(d.id)));
+    const stock = broken.filter(d => skills.itemIsProtected(d.name, names) && isGear(d.name));
+    if (stock.length && dead.length < 3) {
+      const own = [...(this.policy.vaultItems ?? []), ...(this.policy.protectedItems ?? []),
+                   ...(this.dutyBoundNames?.() ?? []), ...(this.neverSoldNames?.() ?? [])];
+      for (const d of stock) {
+        if (dead.length >= 3) break;
+        if (kept(d.id) || skills.itemIsProtected(d.name, own)) continue;
+        if (await skills.confirmBroken(s, d.id).catch(() => 'unknown') === 'broken') dead = [...dead, d];
+      }
+    }
     if (!dead.length) return null;
     const dropped = [];
     for (const d of dead.slice(0, 3)) {
+      if (skills.equippedNow(c)?.has(d.id) !== false) continue;   // put on while we were looking
       await s.pacer.submit('drop', () => c.drop([this.dropSpec(d)])).catch(() => {});
       await new Promise(r => setTimeout(r, 700));
       dropped.push(d.name);
     }
+    if (!dropped.length) return null;
     await s.pacer.submit('read', () => c.requestInventory()).catch(() => {});
     await c.waitFor({ kinds: ['inventory'], timeoutMs: 3000 }).catch(() => {});
     this.note('dropped broken gear', { dropped, still_broken: Math.max(0, dead.length - dropped.length),

@@ -3710,6 +3710,10 @@ export class Autopilot {
     await this.useHealingWand();
     await this.sweepSpoiledPotions();
     this.jointCurseUpkeep();
+    // A POSTED PRACTISER NEVER REACHES THE FARM PASS, where the broken-gear sweep lives, so its ruined armour stayed for
+    // ever. Not awaited (looks are slow), and never during a trade, a fight or in the Underworld.
+    if (this.policy?.mode !== 'farm' && !c?.trade && !s.combat?.active && s.world?.room?.num !== 1)
+      this.sweepBroken().catch(() => {});
     // ------------------------------------------------------------------
     // GOAP KEEPER (opt-in via policy.useGOAP)
     //

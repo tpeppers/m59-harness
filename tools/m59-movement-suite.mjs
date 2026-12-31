@@ -163,6 +163,7 @@ const SUITES = [
   ['m59-pivot-crowd-test.mjs', 'real optimized rail and pivot routes detour before confirmation waits; paced blockers and ownership remain guarded'],
   ['m59-travel-continuity-test.mjs', 'a recovering walk retains its objective, refused edges, mandatory avoidance and survival ownership'],
   ['m59-convoy-traffic-test.mjs','ordinary fleet convoys share an entrance only after native confirmation, opposing mouths remain exclusive and lanes retain their line'],
+  ['m59-passage-stall-test.mjs','a keeper that stops moving gives a narrow passage back on a fresh read outside it, and never while its body is inside'],
   ['m59-passage-admission-test.mjs', 'narrow passages exclude unrelated traffic, share explicit same-destination convoys across processes, and release only confirmed individual exits'],
   ['m59-island-composition-test.mjs', 'Island work compiles before departure and required safe chains refuse direct fallback'],
   ['m59-traffic-blink-test.mjs', 'short driver-owned body refusals retain their age; Blink awaits its trance and preserves doors, health and cancellation'],
