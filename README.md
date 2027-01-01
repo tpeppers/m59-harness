@@ -59,7 +59,8 @@ hold real passwords, so `shortcuts/` is gitignored; the details are in
 | Python 3 | the sprite puller and the source-analysis scripts. Optional |
 | the source tree | set `M59_ROOT` (default `C:/code/Meridian59`). The compendium's citations point into it |
 
-One dependency exists, for the chat responder only: `npm install`.
+There are no required npm dependencies. Two opt-in features, model-written chat replies and the AI
+director, use the Anthropic SDK: `npm install --no-save @anthropic-ai/sdk@0.117.1`.
 
 ## Start here
 

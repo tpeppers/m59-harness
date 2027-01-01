@@ -211,8 +211,8 @@ the checkpoints went; do not delete old ones unasked.
 
 ## Working here
 
-- Every tool in `tools/` is standalone `.mjs`, zero dependencies. Only the chat
-  responder needs `npm install`.
+- Every tool in `tools/` is standalone `.mjs`, zero dependencies. Only the
+  chat responder and AI director use the SDK, opt-in: `npm install --no-save @anthropic-ai/sdk@0.117.1`.
 - `M59_ROOT` points at the Meridian 59 source tree.
 - Offline tests, safe any time: `node tools/m59-safespot-test.mjs` (91),
   `node tools/m59-chat-test.mjs` (102) and `node tools/m59-rest-test.mjs` (6) and

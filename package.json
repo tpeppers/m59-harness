@@ -2,12 +2,9 @@
   "name": "m59-harness",
   "private": true,
   "type": "module",
-  "description": "Play Meridian 59 as a real player character, from an agent. Only the chat responder needs a dependency \u2014 every other tool in tools/ is standalone .mjs and runs with `node tools/<name>.mjs` against a bare Node install.",
+  "description": "Play Meridian 59 as a real player character, from an agent. No required dependencies: every tool in tools/ is standalone .mjs and runs with `node tools/<name>.mjs` against a bare Node install. The model-written chat replies and the AI director are opt-in and use the Anthropic SDK.",
   "engines": {
     "node": ">=22"
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "0.117.1"
   },
   "scripts": {
     "terminal": "node tools/m59-tui.mjs",

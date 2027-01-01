@@ -134,16 +134,18 @@ export const userBlock = (m) => [
 
 // -------------------------------------------------------------------- the call
 
-// The SDK is imported lazily and only here. Every other tool in this repo runs on a bare
-// Node install with no node_modules, and turning on the model tier should be the only
-// thing that changes that.
+// The SDK is opt-in, so package.json does not list it and this line is where its version is
+// pinned. Do not "fix" that with an optional peerDependency: npm 11 then answers the command
+// below by installing everything except the SDK. A later plain `npm install` removes the SDK.
+// It is imported lazily and only here (m59-ai-director.mjs calls this too).
+export const SDK_INSTALL = 'npm install --no-save @anthropic-ai/sdk@0.117.1';
 let _Anthropic = null;
-async function sdk() {
+export async function sdk() {
   if (_Anthropic) return _Anthropic;
   try { _Anthropic = (await import('@anthropic-ai/sdk')).default; }
   catch {
-    throw new Error('the model tier needs @anthropic-ai/sdk — run `npm install` in the ' +
-                    'repository root. Tier 0 (`converse`) needs no dependency and is unaffected.');
+    throw new Error(`this opt-in feature needs @anthropic-ai/sdk — run \`${SDK_INSTALL}\` in the ` +
+                    'repository root. Everything else, Tier 0 (`converse`) included, is unaffected.');
   }
   return _Anthropic;
 }

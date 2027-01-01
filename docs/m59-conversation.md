@@ -65,7 +65,7 @@ converse {action: "stop_responding"}        # Tier 0 keeps going; nothing calls 
 It refuses to start rather than pretending, if the model tier is not usable:
 
 ```
-error: the model tier needs @anthropic-ai/sdk — run `npm install` ...
+error: this opt-in feature needs @anthropic-ai/sdk — run `npm install --no-save ...`
 error: no Anthropic credentials — set ANTHROPIC_API_KEY, or run `ant auth login`.
        Tier 0 (`converse`) needs no credentials and is unaffected.
 ```
@@ -99,7 +99,7 @@ Both runners import their instructions, schema, and model call from
 quietly becomes wrong.
 
 ```bash
-npm install                                  # only Tier 1 needs a dependency
+npm install --no-save @anthropic-ai/sdk@0.117.1   # opt-in: only Tier 1 needs it
 export ANTHROPIC_API_KEY=...                 # or `ant auth login`
 node tools/m59-responder.mjs --once --dry-run --verbose   # decide, print, say nothing
 ```
