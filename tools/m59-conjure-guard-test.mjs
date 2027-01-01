@@ -55,6 +55,7 @@ const rig = ({ style = 'normal', room = 38, assigned = 38, mode = 'farm',
         },
       },
     },
+    touchTrainingHere: () => false,
     looked,
     declinedCast: (spell, why, facts) => { declined.push({ spell, why, facts }); return false; },
     note: (what, facts) => { notes.push({ what, facts }); },
@@ -229,6 +230,18 @@ console.log('\n--- fists are an answer, not a failure ---');
   ok('an empty pack ranks nothing, so escalation returns null and the swing goes bare',
      ranked.length === 0,
      'defendAgainstPlayers proceeds either way — standing still is the only wrong answer');
+}
+
+console.log('\n--- a cast rite took the weapon off and will put it back ---');
+{
+  const mage = rig({ pack: ['long sword'] });
+  const a = mage.self ?? mage; a.s._rite = { stash: [{ id: 1, name: 'long sword' }] };
+  const r = await Autopilot.prototype.makeWeapon.call(a, 'about to fight with nothing in hand').catch(e => 'threw ' + e.message);
+  const d = mage.declined ?? a.declined;
+  ok('no conjure while the rite holds the weapon', r === false && d.some(x => /cast rite/.test(x.why)), JSON.stringify(d.map(x => x.why)));
+  const bare = rig({ pack: [] }); const b = bare.self ?? bare; b.s._rite = { stash: [] };
+  await Autopilot.prototype.makeWeapon.call(b, 'no weapon').catch(() => {});
+  ok('a rite over an empty pack does not block the conjure', !(bare.declined ?? b.declined).some(x => /cast rite/.test(x.why)));
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall good');

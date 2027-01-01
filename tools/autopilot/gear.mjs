@@ -206,6 +206,12 @@ export class GearPart {
   async makeWeapon(why = 'no weapon in the pack') {
     const s = this.s, c = s.client;
     if (!c) return false;
+    // A CAST RITE EMPTIED THIS HAND AND WILL FILL IT AGAIN (m59-castrite.mjs). equipBest stands down for it, and this read
+    // that refusal as "unarmed": Janice paid 696 mana and Bunsen 566 in six hours for weapons (2027-01-01). A rite over a pack
+    // with no weapon at all puts nothing back, so that body may still conjure.
+    if (s._rite && skills.weaponsOf(c).length)
+      return this.declinedCast('create weapon', 'a cast rite holds the weapon',
+        { why: 'the rite takes the weapon off for the spell and puts it back itself' });
     // THE SERVER CHECKS VIGOR BEFORE MANA, SO THIS DOES TOO. Checking mana first reports
     // "not enough mana" to a character holding a full bar of it, which is precisely the
     // misdiagnosis that hid this for 5194 casts.
