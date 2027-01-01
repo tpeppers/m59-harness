@@ -324,6 +324,16 @@ await t('no rite is asked while a trance already charges', async () => {
   assert.equal(s.asked.length, 0);
   s.pacer.releaseCastHold();
 });
+await t('a rite that falls due while the body is logged off is given back after the relogin', async () => {
+  const s = fakeSession({ answer: () => ({ strategy: 'test', answer: { steps: [{ equip: ROBE }, { equip: HAMMER }], restore: 'linger', linger_ms: 60 } }) });
+  const c = s.client;
+  await withCastRite(s, { spell: null }, async () => true);
+  s.client = null; await new Promise(r => setTimeout(r, 500));
+  assert.ok(s._rite, 'still owed while offline');
+  s.client = c; await new Promise(r => setTimeout(r, 2600));
+  assert.equal(s._rite, null, 'given back once the client is in again');
+});
+
 await t('linger: a second cast keeps the first snapshot, and the restore puts back the plate', async () => {
   const s = fakeSession({ answer: ctx => ({ strategy: 'test', answer: { steps: [{ equip: ROBE }, { equip: HAMMER }], restore: 'linger', linger_ms: 150 } }) });
   const c = s.client; c.using = new Set([PLATE, BOW]);

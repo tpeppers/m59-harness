@@ -297,6 +297,8 @@ export async function withCastRite(s, { spell = null, pvp = null, why = null, ta
   } finally { release(); }
 }
 
+const RITE_RETRY_MS = 2_000, RITE_TRY_MS = 20_000;
+
 function scheduleRestore(s) {
   clearTimeout(s._riteTimer);
   const tick = () => {
@@ -306,7 +308,17 @@ function scheduleRestore(s) {
       : (r.restore === 'linger' && r.while_fighting && s.combat?.active) ? 1000
       : Math.max(0, (r.restoreAt ?? 0) - now());
     if (wait > 0) { s._riteTimer = setTimeout(tick, Math.min(wait, 1000)); s._riteTimer.unref?.(); return; }
-    restoreRite(s, 'rite over').catch(() => {});
+    // THE GEAR IS OWED UNTIL IT IS BACK (2027-01-01). A rite that fell due while the body was logged off found no client, returned,
+    // and was never asked again: Bunsen stood unarmed beside one spider for 17 minutes and Janice for 40. Nothing else re-arms a
+    // body whose rite is open, so an attempt that failed, hung or found nobody in is made again.
+    const timer = s._riteTimer;
+    const again = () => {
+      if (s._rite !== r || s._riteTimer !== timer) return;      // given back, or already rescheduled (a trance, a newer cast)
+      s._riteTimer = setTimeout(tick, RITE_RETRY_MS); s._riteTimer.unref?.();
+    };
+    let limit;
+    Promise.race([restoreRite(s, 'rite over'), new Promise(res => { limit = setTimeout(res, RITE_TRY_MS); limit.unref?.(); })])
+      .catch(() => {}).finally(() => { clearTimeout(limit); again(); });
   };
   s._riteTimer = setTimeout(tick, 0);
   s._riteTimer.unref?.();
