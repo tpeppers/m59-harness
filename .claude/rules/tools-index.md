@@ -23,7 +23,8 @@ paths:
   `node tools/m59-index.mjs` rewrites it; `--check` fails a stale one.
 
 - Every tool in `tools/` is standalone `.mjs`, zero dependencies, run with
-  `node tools/<name>.mjs`. Only the chat responder needs `npm install`.
+  `node tools/<name>.mjs`. Only the chat responder and AI director use the SDK, opt-in:
+  `npm install --no-save @anthropic-ai/sdk@0.117.1`.
 - `M59_ROOT` points at the Meridian 59 source tree. The compendium's citations
   and the Python analysis scripts both read it.
 - **The offline tests are safe to run any time** — they open no socket and touch no

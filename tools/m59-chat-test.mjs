@@ -342,7 +342,7 @@ section('tier 0: survives a rejoin');
 // pinning down.
 section('tier 1: how a decision is routed');
 {
-  const { routeDecision, credentialSource, SYSTEM, userBlock } = await import('./m59-respond-core.mjs');
+  const { routeDecision, credentialSource, SYSTEM, userBlock, SDK_INSTALL } = await import('./m59-respond-core.mjs');
   const base = { reply: 'hello', intent: 'greeting', injection_suspected: false,
                  needs_operator: false, confidence: 0.9, reason: 'friendly' };
 
@@ -368,6 +368,15 @@ section('tier 1: how a decision is routed');
 
   ok('credentialSource reports a source or null',
      credentialSource() === null || typeof credentialSource() === 'string');
+
+  // The SDK is opt-in. Nothing may become a REQUIRED npm dependency without this noticing.
+  const { readFileSync } = await import('node:fs');
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  eq('package.json lists no npm dependencies of any kind',
+     Object.keys(pkg).filter(k => /dependencies/i.test(k)).join(), '');
+  ok('the opt-in command pins an exact SDK version', /@anthropic-ai\/sdk@\d+\.\d+\.\d+$/.test(SDK_INSTALL));
+  for (const f of ['README.md', 'docs/m59-conversation.md'])
+    ok(`${f} gives the same command`, readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').includes(SDK_INSTALL));
 }
 
 // --------------------------------------------------------- the commission fence

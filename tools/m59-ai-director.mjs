@@ -29,6 +29,7 @@ import { sanitizeOutbound } from './m59-inbox.mjs';
 import { conflictsPath } from './m59-intel.mjs';
 import { rowHumanHeld } from './m59-spectate-route.mjs';
 import { callerHeaders } from './m59-caller.mjs';
+import { sdk } from './m59-respond-core.mjs';
 
 // ============================================================================
 // CONFIG
@@ -186,7 +187,7 @@ export function readJsonOrEmpty(path) {
 // ============================================================================
 
 export async function callLLM(routerBase, model, summary) {
-  const Anthropic = (await import('@anthropic-ai/sdk')).default;
+  const Anthropic = await sdk();
   // The Anthropic SDK appends /v1 itself, so strip it from the base URL if present.
   const base = routerBase.replace(/\/v1\/?$/, '');
   const client = new Anthropic({ apiKey: 'local', baseURL: base });
